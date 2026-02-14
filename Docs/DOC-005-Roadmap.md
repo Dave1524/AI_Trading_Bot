@@ -2,7 +2,7 @@
 
 Concise, task-driven sequence across Architecture and Strategy specs. Strategy features are called out explicitly.
 
-**Testing:** At each gate, review [Testing_Strategy.md](./Testing_Strategy.md), define gate-specific UAT scenarios, and run technical + UAT before sign-off.
+**Testing:** At each gate, review [DOC-006-Testing_Strategy.md](./DOC-006-Testing_Strategy.md), define gate-specific UAT scenarios, and run technical + UAT before sign-off.
 
 ---
 

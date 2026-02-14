@@ -2,7 +2,7 @@
 
 **Purpose:** System-level view of how components connect, data flows, and failure cascades. Bridges PRDs/specs and implementation.
 
-**References:** [SPEC-000](../Architecture_Specs/SPEC-000-architecture-foundation.md), [Architecture PRD](./PolyScalper_Architecture_PRD.md), [Strategy PRD](./PolyScalper_Strategy_PRD.md).
+**References:** [SPEC-000](./Architecture_Specs/SPEC-000-architecture-foundation.md), [DOC-002 Architecture PRD](./DOC-002-PolyScalper_Architecture_PRD.md), [DOC-003 Strategy PRD](./DOC-003-PolyScalper_Strategy_PRD.md).
 
 ---
 
@@ -193,9 +193,9 @@ All agents     →  system:health:{agent}     →  Monitoring
 
 | Topic | Document |
 |-------|----------|
-| Redis key schema, config, failure table | [SPEC-000](../Architecture_Specs/SPEC-000-architecture-foundation.md) |
-| Data Pipeline | [SPEC-001](../Architecture_Specs/SPEC-001-data-acquisition-pipeline.md) |
+| Redis key schema, config, failure table | [SPEC-000](./Architecture_Specs/SPEC-000-architecture-foundation.md) |
+| Data Pipeline | [SPEC-001](./Architecture_Specs/SPEC-001-data-acquisition-pipeline.md) |
 | TA, Risk, Executor, Narrative, Learner | SPEC-002 through SPEC-006 |
-| OpenRouter | [SPEC-007](../Architecture_Specs/SPEC-007-openrouter-integration.md) |
-| Infrastructure | [SPEC-008](../Architecture_Specs/SPEC-008-infrastructure-deployment.md) |
-| Strategy signal contract | [Strategy PRD](./PolyScalper_Strategy_PRD.md) §2 |
+| OpenRouter | [SPEC-007](./Architecture_Specs/SPEC-007-openrouter-integration.md) |
+| Infrastructure | [SPEC-008](./Architecture_Specs/SPEC-008-infrastructure-deployment.md) |
+| Strategy signal contract | [DOC-003 Strategy PRD](./DOC-003-PolyScalper_Strategy_PRD.md) §2 |

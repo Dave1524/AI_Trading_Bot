@@ -1,6 +1,6 @@
 # PolyScalper AI — Specs
 
-Technical specifications derived from the [PolyScalper Architecture PRD](../Docs/PolyScalper_Architecture_PRD.md). For signal contract, cost model, and playbook, see the [Strategy PRD](../Docs/PolyScalper_Strategy_PRD.md).
+Technical specifications derived from the [DOC-002 PolyScalper Architecture PRD](../DOC-002-PolyScalper_Architecture_PRD.md). For signal contract, cost model, and playbook, see the [DOC-003 Strategy PRD](../DOC-003-PolyScalper_Strategy_PRD.md).
 
 ## Spec Index
 

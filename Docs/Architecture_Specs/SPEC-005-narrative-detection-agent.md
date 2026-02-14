@@ -3,7 +3,7 @@
 > **Status:** Draft
 > **Author:** PolyScalper Team
 > **Date:** 2026-02-14
-> **PRD Reference:** [PolyScalper Architecture PRD](../Docs/PolyScalper_Architecture_PRD.md) §4.5 (Feature 5)
+> **PRD Reference:** [DOC-002 PolyScalper Architecture PRD](../DOC-002-PolyScalper_Architecture_PRD.md) §4.5 (Feature 5)
 
 ---
 

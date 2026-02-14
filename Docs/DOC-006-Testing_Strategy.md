@@ -2,7 +2,7 @@
 
 **Purpose:** Define the testing approach, gate types, and phase-by-phase UAT framework for PolyScalper. Gate-specific test scenarios are built and reviewed as each phase is reached.
 
-**Companion:** [Roadmap](./Roadmap.md) (phase order and gates); [SPEC-000](../Architecture_Specs/SPEC-000-architecture-foundation.md) (NFR-08: 100% critical paths, > 80% overall coverage).
+**Companion:** [DOC-005-Roadmap](./DOC-005-Roadmap.md) (phase order and gates); [SPEC-000](./Architecture_Specs/SPEC-000-architecture-foundation.md) (NFR-08: 100% critical paths, > 80% overall coverage).
 
 ---
 

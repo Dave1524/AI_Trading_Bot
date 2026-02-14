@@ -3,7 +3,7 @@
 > **Status:** Draft
 > **Author:** PolyScalper Team
 > **Date:** 2026-02-14
-> **PRD Reference:** [PolyScalper Architecture PRD](../Docs/PolyScalper_Architecture_PRD.md) §4.6 (Feature 6); [Strategy PRD](../Docs/PolyScalper_Strategy_PRD.md) §3, §5 (cost/edge, backtester metrics)
+> **PRD Reference:** [DOC-002 PolyScalper Architecture PRD](../DOC-002-PolyScalper_Architecture_PRD.md) §4.6 (Feature 6); [DOC-003 Strategy PRD](../DOC-003-PolyScalper_Strategy_PRD.md) §3, §5 (cost/edge, backtester metrics)
 
 ---
 

@@ -129,7 +129,7 @@ class TradeLog:
 
 ## 2. Implementation Order
 
-14 tasks across 6 phases. Order matches [Roadmap.md](./Roadmap.md).
+14 tasks across 6 phases. Order matches [DOC-005-Roadmap.md](./DOC-005-Roadmap.md).
 
 | # | Phase | Spec | Task | Dependencies |
 |---|-------|------|------|-------------|
@@ -255,7 +255,7 @@ Updated after each Claude Code session.
 
 | Date | Session | Spec(s) | What Was Built | Files Created/Modified | Deviations | Decisions |
 |------|---------|---------|----------------|----------------------|------------|-----------|
-| 2026-02-14 | 0 | — | Created Development_Plan.md, updated CLAUDE.md | `Docs/Development_Plan.md`, `CLAUDE.md` | None | Per-spec plans created JIT, not pre-written |
+| 2026-02-14 | 0 | — | Created DOC-004-Development_Plan.md, updated CLAUDE.md | `Docs/DOC-004-Development_Plan.md`, `CLAUDE.md` | None | Per-spec plans created JIT, not pre-written |
 | 2026-02-14 | 1 | SPEC-000 | Architecture foundation: contracts, config, redis_layer, base agent, utils, tests (106 tests, 84% coverage) | `.gitignore`, `.env.example`, `requirements.txt`, `requirements-dev.txt`, `setup.py`, `config/defaults.yaml`, `src/contracts/`, `src/config/`, `src/redis_layer/`, `src/agents/base.py`, `src/utils/`, `tests/` | Renamed `src/redis/` to `src/redis_layer/` to avoid collision with `redis` pip package; used absolute imports within `src/` | Dataclasses for contracts, fakeredis for unit tests, background thread for heartbeat |
 | 2026-02-14 | 2 | SPEC-001 | Data acquisition pipeline: Polymarket Gamma client, Binance WebSocket price feed, PipelineAgent, staleness handling, config extensions | `config/defaults.yaml`, `src/config/`, `src/redis_layer/keys.py`, `src/data_pipeline/`, `requirements.txt`, `pyproject.toml`, `tests/unit/test_*.py`, `tests/integration/test_data_pipeline*.py` | Gamma API used (TheGraph deferred); Binance primary price feed | 141 tests pass; system:data_stale key for halt signal |
 | 2026-02-14 | 3 | SPEC-007 | OpenRouter integration: API wrapper, task-type routing (regime/sentiment/reflection), daily spend cap, timeout/fallback, exponential backoff, alert >5 min unreachable | `config/defaults.yaml`, `src/config/schema.py`, `src/openrouter/`, `tests/unit/test_openrouter_*.py`, `tests/integration/test_openrouter.py` | In-memory daily spend (Redis optional later); alert via log for now | 164 tests pass; Phase 1 gate 4 YES |
@@ -268,9 +268,9 @@ Standard steps for each spec implementation session:
 
 ### Before Coding
 
-1. **Read target spec** — the Architecture_Specs/ or Strategy_Specs/ file for the current task
+1. **Read target spec** — from `Docs/Architecture_Specs/` (SPEC-000–008) or `Docs/Strategy_Specs/` (STRAT-001–005) for the current task
 2. **Read CLAUDE.md** — for project conventions and critical parameters
-3. **Read this Development_Plan.md** — for contracts, dependencies, and prior session context
+3. **Read this DOC-004-Development_Plan.md** — for contracts, dependencies, and prior session context
 4. **Read existing `src/contracts/`** — to use established data shapes
 5. **Create session plan** — identify acceptance criteria, files to create/modify, test approach
 
@@ -285,6 +285,6 @@ Standard steps for each spec implementation session:
 
 10. **Update `src/contracts/`** — if new shared types were needed
 11. **Run full test suite** — `pytest tests/` to catch regressions
-12. **Update this Development_Plan.md** — add entry to Implementation Log (§5), update Shared Infrastructure (§4), mark Phase Gate checks (§3)
-13. **Update `Docs/Lessons_Learned.md`** — add entry for this spec (what worked, avoid next time, context/token tips, for next spec)
+12. **Update this DOC-004-Development_Plan.md** — add entry to Implementation Log (§5), update Shared Infrastructure (§4), mark Phase Gate checks (§3)
+13. **Update `Docs/DOC-009-Lessons_Learned.md`** — add entry for this spec (what worked, avoid next time, context/token tips, for next spec)
 14. **Update CLAUDE.md** — add new source paths if modules were created

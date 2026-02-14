@@ -1,7 +1,7 @@
 # PolyScalper AI — Architecture PRD
 
 **Purpose:** How the system is built, who does what, and how we deploy/operate.  
-**Companion:** [Strategy PRD](./PolyScalper_Strategy_PRD.md) = what we trade, why, at what cost, and the signal contract.
+**Companion:** [DOC-003 Strategy PRD](./DOC-003-PolyScalper_Strategy_PRD.md) = what we trade, why, at what cost, and the signal contract.
 
 **Use for spec writing:** Pull this doc when writing specs for: agents, data pipeline, Redis, Executor/CLOB, Risk Manager, Meta-Learner, OpenRouter, Docker/monitoring, failure modes, NFRs, roadmap, or Appendix (keys, config). For signal contract, cost model, playbook, or liquidity rules, cite Strategy PRD (§1–§5).
 

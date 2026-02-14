@@ -2,7 +2,7 @@
 
 **Gate:** Data pipeline and config available for cost model and playbook.  
 **Specs:** SPEC-000, SPEC-001, SPEC-007.  
-**Reference:** [Testing_Strategy.md](../Testing_Strategy.md) §4 Phase 1.
+**Reference:** [DOC-006-Testing_Strategy.md](../DOC-006-Testing_Strategy.md) §4 Phase 1.
 
 ---
 
@@ -119,7 +119,7 @@ python -m pytest tests/unit/test_config.py \
 
 ## Execution checklist (record in Testing Log)
 
-Record each run in [Phase1-UAT-Log.md](Phase1-UAT-Log.md).
+Record each run in [DOC-012-Phase1-UAT-Log.md](DOC-012-Phase1-UAT-Log.md).
 
 | Scenario ID | Pass? | Date | Tester | Notes |
 |-------------|-------|------|--------|-------|
@@ -134,6 +134,6 @@ Record each run in [Phase1-UAT-Log.md](Phase1-UAT-Log.md).
 
 ## After running UAT
 
-1. **Testing log** — Record all scenario outcomes (pass/fail, date, tester, notes) in [Phase1-UAT-Log.md](Phase1-UAT-Log.md).
-2. **Snag list** — Add any failures, blockers, or deviations to [../Snag_List.md](../Snag_List.md) (severity, spec, item, notes).
-3. **Lessons learned** — Add a Phase 1 UAT entry to [../Lessons_Learned.md](../Lessons_Learned.md): what worked, what to avoid, tips for Phase 2+ UAT.
+1. **Testing log** — Record all scenario outcomes (pass/fail, date, tester, notes) in [DOC-012-Phase1-UAT-Log.md](DOC-012-Phase1-UAT-Log.md).
+2. **Snag list** — Add any failures, blockers, or deviations to [../DOC-010-Snag_List.md](../DOC-010-Snag_List.md) (severity, spec, item, notes).
+3. **Lessons learned** — Add a Phase 1 UAT entry to [../DOC-009-Lessons_Learned.md](../DOC-009-Lessons_Learned.md): what worked, what to avoid, tips for Phase 2+ UAT.

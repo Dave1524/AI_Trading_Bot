@@ -2,7 +2,7 @@
 
 Record each Phase 1 UAT run here. One table per run; append new runs below.
 
-**Reference:** [Phase1-UAT.md](Phase1-UAT.md) | [Testing_Strategy.md](../Testing_Strategy.md) §4 Phase 1.
+**Reference:** [DOC-011-Phase1-UAT.md](DOC-011-Phase1-UAT.md) | [DOC-006-Testing_Strategy.md](../DOC-006-Testing_Strategy.md) §4 Phase 1.
 
 ---
 

@@ -1,7 +1,7 @@
 # PolyScalper AI — Strategy PRD
 
 **Purpose:** What we trade, why, at what cost, and what the signal contract is.  
-**Companion:** [Architecture PRD](./PolyScalper_Architecture_PRD.md) = how the system is built and operated.
+**Companion:** [DOC-002 Architecture PRD](./DOC-002-PolyScalper_Architecture_PRD.md) = how the system is built and operated.
 
 **Use for spec writing:** Pull this doc when writing specs for: alpha hypotheses validation, Strategy Signal Contract, PA/Wyckoff playbook, cost/fee/spread/fill model, CLOB replay backtester, liquidity rules, or any component that computes `expected_edge_bps` / `expected_cost_bps` / `expected_fill_prob`. For Executor or pipeline integration points, cite Architecture PRD (e.g. §4 Feature 4, §9 Appendix).
 

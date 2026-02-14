@@ -1,6 +1,6 @@
 # PolyScalper AI — Lessons Learned
 
-**Purpose:** Compound learning across spec implementations so each new spec needs less context, fewer tokens, and produces higher-quality output. **Read at session start** (with CLAUDE.md, Development_Plan, Snag_List). **Update at session end** (after tests pass).
+**Purpose:** Compound learning across spec implementations so each new spec needs less context, fewer tokens, and produces higher-quality output. **Read at session start** (with CLAUDE.md, DOC-004 Development Plan, DOC-010 Snag List). **Update at session end** (after tests pass).
 
 ---
 
@@ -41,7 +41,7 @@
 |--------|--------|
 | **What worked** | Reusing `redis_layer` key helpers and contracts kept Redis keys consistent; PipelineAgent followed BaseAgent lifecycle and heartbeat pattern |
 | **Avoid next time** | Don’t guess Gamma API query params — confirm `condition_ids`/`market_ids` format against live API when adding options |
-| **Context/tokens** | Development_Plan §4 (Shared Infrastructure) listed existing modules; checking it first avoided re-implementing config/Redis |
+| **Context/tokens** | DOC-004 Development_Plan §4 (Shared Infrastructure) listed existing modules; checking it first avoided re-implementing config/Redis |
 | **For next spec** | `system:data_stale` is the single source of truth for “halt trading”; any agent that can declare data stale must set it |
 
 ### SPEC-007 — OpenRouter integration
@@ -57,9 +57,9 @@
 
 | Aspect | Notes |
 |--------|--------|
-| **What worked** | Running full test suite (`make test` / `python -m pytest tests/ -v`) covered all 6 UAT scenarios; runbook + testing log gave clear pass/fail record; no Snag_List updates needed when all pass |
+| **What worked** | Running full test suite (`make test` / `python -m pytest tests/ -v`) covered all 6 UAT scenarios; runbook + testing log gave clear pass/fail record; no DOC-010 Snag_List updates needed when all pass |
 | **Avoid next time** | Ensure venv exists before UAT (e.g. `python3 -m venv .venv` and install deps); system Python may be externally managed and block pip install |
-| **Context/tokens** | Phase 1 UAT maps 1:1 to Development_Plan §3 gate checks (config, data_pipeline, latency, openrouter, heartbeat, stale); use Testing_Strategy §4 Phase 1 table as checklist |
-| **For next phase** | After every UAT run: (1) Record outcomes in Phase1-UAT-Log.md (or Phase N log); (2) Add failures to Snag_List.md; (3) Add Lessons_Learned entry for the gate |
+| **Context/tokens** | Phase 1 UAT maps 1:1 to DOC-004 Development_Plan §3 gate checks (config, data_pipeline, latency, openrouter, heartbeat, stale); use Testing_Strategy §4 Phase 1 table as checklist |
+| **For next phase** | After every UAT run: (1) Record outcomes in DOC-012 Phase1-UAT-Log (or Phase N log); (2) Add failures to DOC-010 Snag_List; (3) Add DOC-009 Lessons_Learned entry for the gate |
 
 *(Add new entries below this line after each spec session.)*

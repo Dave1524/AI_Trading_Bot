@@ -1,6 +1,6 @@
 # PolyScalper AI — Strategy Specs
 
-Technical specifications derived from the [PolyScalper Strategy PRD](../Docs/PolyScalper_Strategy_PRD.md). For system architecture, data pipeline, and agents see the [Architecture PRD](../Docs/PolyScalper_Architecture_PRD.md) and [Architecture Specs](../Architecture_Specs/README.md).
+Technical specifications derived from the [DOC-003 PolyScalper Strategy PRD](../DOC-003-PolyScalper_Strategy_PRD.md). For system architecture, data pipeline, and agents see the [DOC-002 Architecture PRD](../DOC-002-PolyScalper_Architecture_PRD.md) and [Architecture Specs](../Architecture_Specs/README.md).
 
 ## Spec Index
 

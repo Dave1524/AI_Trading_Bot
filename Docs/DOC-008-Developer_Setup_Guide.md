@@ -2,7 +2,7 @@
 
 **Purpose:** Get a new developer running the stack and tests quickly. No keys or secrets in repo.
 
-**References:** [SPEC-008](../Architecture_Specs/SPEC-008-infrastructure-deployment.md), [SPEC-000](../Architecture_Specs/SPEC-000-architecture-foundation.md), [Integration Technical Document](./Integration_Technical_Document.md).
+**References:** [SPEC-008](./Architecture_Specs/SPEC-008-infrastructure-deployment.md), [SPEC-000](./Architecture_Specs/SPEC-000-architecture-foundation.md), [DOC-007 Integration Technical Document](./DOC-007-Integration_Technical_Document.md).
 
 ---
 
@@ -31,14 +31,9 @@
 ```
 AI_Trading_Bot/
 ├── Docs/                    # PRDs, specs, this guide
-│   ├── PolyScalper_Architecture_PRD.md
-│   ├── PolyScalper_Strategy_PRD.md
-│   ├── Integration_Technical_Document.md
-│   ├── Developer_Setup_Guide.md
-│   ├── Testing_Strategy.md
-│   └── Roadmap.md
-├── Architecture_Specs/      # SPEC-000 through SPEC-008
-├── Strategy_Specs/          # STRAT-001 through STRAT-005
+│   ├── DOC-000-PRD-Index.md … DOC-010-Snag_List.md
+│   ├── Architecture_Specs/   # SPEC-000 through SPEC-008
+│   └── Strategy_Specs/      # STRAT-001 through STRAT-005
 ├── src/                     # (Implementation)
 │   ├── agents/
 │   ├── pipeline/
@@ -129,7 +124,7 @@ MODE=paper docker-compose up
 
 ## 5. Running Tests
 
-Per [Testing_Strategy.md](./Testing_Strategy.md) and SPEC-000 NFR-08:
+Per [DOC-006-Testing_Strategy.md](./DOC-006-Testing_Strategy.md) and SPEC-000 NFR-08:
 
 - **Unit:** `pytest tests/unit/`
 - **Integration:** `pytest tests/integration/` (requires Redis)
@@ -182,9 +177,9 @@ Per PRD §1.2 and SPEC-008 NFR-02:
 
 | Goal | Document |
 |------|----------|
-| Understand system flows | [Integration_Technical_Document.md](./Integration_Technical_Document.md) |
-| Implement an agent | [Architecture_Specs/](../Architecture_Specs/) (SPEC-001 through SPEC-008) |
-| Strategy / signal contract | [Strategy_Specs/](../Strategy_Specs/), [PolyScalper_Strategy_PRD.md](./PolyScalper_Strategy_PRD.md) |
-| Testing at gates | [Testing_Strategy.md](./Testing_Strategy.md) |
-| Phase order | [Roadmap.md](./Roadmap.md) |
+| Understand system flows | [DOC-007 Integration Technical Document](./DOC-007-Integration_Technical_Document.md) |
+| Implement an agent | [Architecture_Specs/](./Architecture_Specs/) (SPEC-001 through SPEC-008) |
+| Strategy / signal contract | [Strategy_Specs/](./Strategy_Specs/), [DOC-003 Strategy PRD](./DOC-003-PolyScalper_Strategy_PRD.md) |
+| Testing at gates | [DOC-006 Testing Strategy](./DOC-006-Testing_Strategy.md) |
+| Phase order | [DOC-005 Roadmap](./DOC-005-Roadmap.md) |
 | Technical decisions | [ADRs/](./ADRs/) |

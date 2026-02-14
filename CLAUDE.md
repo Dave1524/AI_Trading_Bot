@@ -51,28 +51,32 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 
 ## Development Rules
 
-- Always reference the Architecture_Specs (SPEC-000 through SPEC-008) and Strategy_Specs (STRAT-001 through STRAT-005) when implementing features
-- Follow the implementation roadmap in `Docs/Roadmap.md` (Phase 1 -> Phase 6)
+- Always reference the Architecture Specs in `Docs/Architecture_Specs/` (SPEC-000–008) and Strategy Specs in `Docs/Strategy_Specs/` (STRAT-001–005) when implementing features
+- Follow the implementation roadmap in `Docs/DOC-005-Roadmap.md` (Phase 1 -> Phase 6)
 - Check ADRs in `Docs/ADRs/` for architectural decisions before proposing alternatives
-- Check `Docs/Snag_List.md` at session start; add new items discovered during implementation
+- Check `Docs/DOC-010-Snag_List.md` at session start; add new items discovered during implementation
 - Run `make test` (not raw pytest) to ensure correct PYTHONPATH
 - Never bypass risk management checks or circuit breakers
 - All agents must publish heartbeats to `system:health:{agent}`
 - LLM calls must have timeouts (3s max) with rule-based fallback
 - Data staleness > 30s = halt
 
-## Documentation Index
+## Documentation Index (DOC-XXX)
 
-- `Docs/PRD_Index.md` - Master document index
-- `Docs/PolyScalper_AI_PRD_v2.md` - Full product requirements
-- `Docs/PolyScalper_Architecture_PRD.md` - Architecture PRD
-- `Docs/PolyScalper_Strategy_PRD.md` - Strategy PRD
-- `Docs/Integration_Technical_Document.md` - Integration details
-- `Docs/Testing_Strategy.md` - Testing approach
-- `Docs/Developer_Setup_Guide.md` - Dev environment setup
-- `Docs/Development_Plan.md` - Living development plan (contracts, phase gates, implementation log)
-- `Docs/Lessons_Learned.md` - Per-spec learnings (read at session start; update at session end after tests pass)
-- `Docs/Snag_List.md` - Outstanding items, tech debt, deviations (check at session start)
+- `Docs/DOC-000-PRD-Index.md` - Master document index
+- `Docs/DOC-001-PolyScalper_AI_PRD_v2.md` - Full product requirements
+- `Docs/DOC-002-PolyScalper_Architecture_PRD.md` - Architecture PRD
+- `Docs/Architecture_Specs/` - Architecture specs (SPEC-000 through SPEC-008)
+- `Docs/Strategy_Specs/` - Strategy specs (STRAT-001 through STRAT-005)
+- `Docs/DOC-003-PolyScalper_Strategy_PRD.md` - Strategy PRD
+- `Docs/DOC-004-Development_Plan.md` - Living development plan (contracts, phase gates, implementation log)
+- `Docs/DOC-005-Roadmap.md` - Phase order and gates
+- `Docs/DOC-006-Testing_Strategy.md` - Testing approach
+- `Docs/DOC-007-Integration_Technical_Document.md` - Integration details
+- `Docs/DOC-008-Developer_Setup_Guide.md` - Dev environment setup
+- `Docs/DOC-009-Lessons_Learned.md` - Per-spec learnings (read at session start; update at session end after tests pass)
+- `Docs/DOC-010-Snag_List.md` - Outstanding items, tech debt, deviations (check at session start)
+- `Docs/UAT/DOC-011-Phase1-UAT.md`, `DOC-012-Phase1-UAT-Log.md` - Phase 1 UAT runbook and log
 
 ## Source Paths (SPEC-000)
 
@@ -100,10 +104,10 @@ from openrouter import OpenRouterWrapper
 
 ## Session Workflow
 
-Each Claude Code implementation session follows these steps (see `Docs/Development_Plan.md` §6 for full details):
+Each Claude Code implementation session follows these steps (see `Docs/DOC-004-Development_Plan.md` §6 for full details):
 
-1. **Read** target spec + `CLAUDE.md` + `Docs/Development_Plan.md` + `Docs/Lessons_Learned.md` + `Docs/Snag_List.md` for open issues and prior learnings + existing `src/contracts/`
+1. **Read** target spec + `CLAUDE.md` + `Docs/DOC-004-Development_Plan.md` + `Docs/DOC-009-Lessons_Learned.md` + `Docs/DOC-010-Snag_List.md` for open issues and prior learnings + existing `src/contracts/`
 2. **Plan** — identify acceptance criteria, files to create/modify, test approach
 3. **Build** against acceptance criteria; use shared contracts, never redefine data shapes locally
 4. **Test** — write tests alongside code, run `pytest tests/` before finishing
-5. **Update** — log session in `Development_Plan.md` (§5), update shared infra inventory (§4), mark gate checks (§3), add lessons learned to `Docs/Lessons_Learned.md`, add new source paths to this file if needed
+5. **Update** — log session in `DOC-004-Development_Plan.md` (§5), update shared infra inventory (§4), mark gate checks (§3), add lessons learned to `Docs/DOC-009-Lessons_Learned.md`, add new source paths to this file if needed
