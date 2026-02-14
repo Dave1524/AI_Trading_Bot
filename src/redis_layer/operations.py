@@ -1,0 +1,136 @@
+"""Redis CRUD operations wrapping hash/string/sorted-set/list types."""
+
+import logging
+from typing import Any
+
+import redis
+
+from redis_layer.client import RedisClient
+
+logger = logging.getLogger("polyscalper.redis.ops")
+
+
+class RedisOperations:
+    """High-level Redis CRUD with error handling."""
+
+    def __init__(self, client: RedisClient) -> None:
+        self._client = client
+
+    @property
+    def _r(self) -> redis.Redis:
+        return self._client.client
+
+    # --- Hash operations ---
+
+    def hash_set(self, key: str, mapping: dict[str, str]) -> None:
+        try:
+            self._r.hset(key, mapping=mapping)
+        except redis.RedisError as e:
+            logger.error("hash_set failed for %s: %s", key, e)
+            raise
+
+    def hash_get(self, key: str) -> dict[str, str]:
+        try:
+            return self._r.hgetall(key)
+        except redis.RedisError as e:
+            logger.error("hash_get failed for %s: %s", key, e)
+            raise
+
+    def hash_get_field(self, key: str, field: str) -> str | None:
+        try:
+            return self._r.hget(key, field)
+        except redis.RedisError as e:
+            logger.error("hash_get_field failed for %s.%s: %s", key, field, e)
+            raise
+
+    # --- String operations ---
+
+    def string_set(self, key: str, value: str, ttl: int | None = None) -> None:
+        try:
+            self._r.set(key, value, ex=ttl)
+        except redis.RedisError as e:
+            logger.error("string_set failed for %s: %s", key, e)
+            raise
+
+    def string_get(self, key: str) -> str | None:
+        try:
+            return self._r.get(key)
+        except redis.RedisError as e:
+            logger.error("string_get failed for %s: %s", key, e)
+            raise
+
+    # --- Sorted set operations ---
+
+    def sorted_set_add(self, key: str, mapping: dict[str, float]) -> None:
+        """Add members with scores (e.g., timestamp -> value)."""
+        try:
+            self._r.zadd(key, mapping)
+        except redis.RedisError as e:
+            logger.error("sorted_set_add failed for %s: %s", key, e)
+            raise
+
+    def sorted_set_range(
+        self, key: str, start: float, end: float
+    ) -> list[tuple[str, float]]:
+        """Get members by score range, returned with scores."""
+        try:
+            return self._r.zrangebyscore(key, start, end, withscores=True)
+        except redis.RedisError as e:
+            logger.error("sorted_set_range failed for %s: %s", key, e)
+            raise
+
+    def sorted_set_trim(self, key: str, max_count: int) -> None:
+        """Keep only the latest `max_count` entries."""
+        try:
+            current = self._r.zcard(key)
+            if current > max_count:
+                self._r.zremrangebyrank(key, 0, current - max_count - 1)
+        except redis.RedisError as e:
+            logger.error("sorted_set_trim failed for %s: %s", key, e)
+            raise
+
+    # --- List operations ---
+
+    def list_push(self, key: str, value: str) -> None:
+        try:
+            self._r.rpush(key, value)
+        except redis.RedisError as e:
+            logger.error("list_push failed for %s: %s", key, e)
+            raise
+
+    def list_range(self, key: str, start: int = 0, end: int = -1) -> list[str]:
+        try:
+            return self._r.lrange(key, start, end)
+        except redis.RedisError as e:
+            logger.error("list_range failed for %s: %s", key, e)
+            raise
+
+    def list_trim(self, key: str, start: int, end: int) -> None:
+        try:
+            self._r.ltrim(key, start, end)
+        except redis.RedisError as e:
+            logger.error("list_trim failed for %s: %s", key, e)
+            raise
+
+    # --- General ---
+
+    def delete(self, key: str) -> None:
+        try:
+            self._r.delete(key)
+        except redis.RedisError as e:
+            logger.error("delete failed for %s: %s", key, e)
+            raise
+
+    def exists(self, key: str) -> bool:
+        try:
+            return bool(self._r.exists(key))
+        except redis.RedisError as e:
+            logger.error("exists failed for %s: %s", key, e)
+            raise
+
+    def set_ttl(self, key: str, ttl_sec: int) -> None:
+        try:
+            self._r.expire(key, ttl_sec)
+        except redis.RedisError as e:
+            logger.error("set_ttl failed for %s: %s", key, e)
+            raise

@@ -1,0 +1,109 @@
+# PolyScalper AI - Claude Code Instructions
+
+## Project Overview
+
+PolyScalper AI is an autonomous multi-agent trading system that scalps binary markets on Polymarket using price action (Wyckoff) analysis and AI-driven decision-making.
+
+**Tech stack:** Python 3.10+, Redis (message bus & state), Docker, OpenRouter (LLM routing), Polymarket CLOB API, Polygon RPC, TA-Lib, pandas, Streamlit (optional UI).
+
+## Architecture
+
+Multi-agent system with Redis-only inter-agent communication (no in-process calls). 7 core agents:
+
+1. **Data Pipeline** (SPEC-001) - Ingests market odds, liquidity, price feeds
+2. **Technical Analyst** (SPEC-002) - Wyckoff patterns, price action signals
+3. **Risk Manager** (SPEC-003) - Position sizing, loss caps, liquidity checks
+4. **Trader/Executor** (SPEC-004) - Signal fusion, CLOB order execution
+5. **Narrative Detection** (SPEC-005) - LLM-driven sentiment/narrative analysis (async)
+6. **Meta-Learner & Backtester** (SPEC-006) - Learning from outcomes, weight calibration
+7. **Monitoring/Dashboard** - Health tracking, metrics
+
+**Critical path** (sync, <500ms): Data Ingestion -> TA -> Risk Manager -> Executor. LLM/Narrative/Meta-Learner are async and never on the critical path.
+
+**Decision cycle:** 5-minute cadence, one decision per cycle.
+
+## Key Conventions
+
+- **Redis message-driven:** All agent communication via Redis pub/sub events (`cycle:data_ready`, `cycle:ta_ready`, `cycle:risk_ready`)
+- **Failure-safe defaults:** Any failure -> HALT (no trades)
+- **Cold start weights:** TA=1.0, Narrative=0, Learner=0 until first learning window
+- **Configuration:** Use canonical parameter names from SPEC-000 (never hardcode values)
+- **Paper mode first:** Full pipeline runs without placing real orders; 500+ simulated trades required before live
+
+## Critical Parameters (defaults from SPEC-000)
+
+- `max_position_pct`: 0.3% | `daily_loss_cap_pct`: 3% | `drawdown_circuit_breaker`: 5%
+- `min_confidence_threshold`: 0.58
+- `min_market_liquidity`: $5k | `max_slippage_pct`: 1%
+- `llm_daily_spend_cap_usd`: $1.00
+- `learning_update_interval`: 50 trades | `learning_max_weight_delta`: 0.05
+
+## Redis Key Schema
+
+- `market:{id}:odds`, `market:{id}:liquidity` - Market state
+- `price:btc:1m` - Price history (sorted sets)
+- `signal:ta:{market_id}`, `signal:narrative:{market_id}` - Agent signals
+- `risk:portfolio` - Risk approval/veto
+- `trade:log:{trade_id}` - Trade execution log
+- `learner:weights:current` - Current learning weights
+- `system:health:{agent}` - Agent heartbeats (1s)
+- `system:data_stale` - Data staleness flag ("0" = fresh, "1" = halt trading)
+
+## Development Rules
+
+- Always reference the Architecture_Specs (SPEC-000 through SPEC-008) and Strategy_Specs (STRAT-001 through STRAT-005) when implementing features
+- Follow the implementation roadmap in `Docs/Roadmap.md` (Phase 1 -> Phase 6)
+- Check ADRs in `Docs/ADRs/` for architectural decisions before proposing alternatives
+- Check `Docs/Snag_List.md` at session start; add new items discovered during implementation
+- Run `make test` (not raw pytest) to ensure correct PYTHONPATH
+- Never bypass risk management checks or circuit breakers
+- All agents must publish heartbeats to `system:health:{agent}`
+- LLM calls must have timeouts (3s max) with rule-based fallback
+- Data staleness > 30s = halt
+
+## Documentation Index
+
+- `Docs/PRD_Index.md` - Master document index
+- `Docs/PolyScalper_AI_PRD_v2.md` - Full product requirements
+- `Docs/PolyScalper_Architecture_PRD.md` - Architecture PRD
+- `Docs/PolyScalper_Strategy_PRD.md` - Strategy PRD
+- `Docs/Integration_Technical_Document.md` - Integration details
+- `Docs/Testing_Strategy.md` - Testing approach
+- `Docs/Developer_Setup_Guide.md` - Dev environment setup
+- `Docs/Development_Plan.md` - Living development plan (contracts, phase gates, implementation log)
+- `Docs/Lessons_Learned.md` - Per-spec learnings (read at session start; update at session end after tests pass)
+- `Docs/Snag_List.md` - Outstanding items, tech debt, deviations (check at session start)
+
+## Source Paths (SPEC-000)
+
+- `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log)
+- `src/config/` — Config schema + loader (YAML + env overrides)
+- `src/redis_layer/` — Redis client, operations, pub/sub, key templates (NOTE: named `redis_layer` not `redis` to avoid pip package collision)
+- `src/agents/base.py` — BaseAgent abstract class (lifecycle, heartbeat, latency guard, safe state)
+- `src/utils/` — Time utilities, structured logging
+- `src/data_pipeline/` — Polymarket Gamma client, Binance price feed, PipelineAgent (SPEC-001)
+- `src/openrouter/` — OpenRouter API wrapper, task routing, spend tracker (SPEC-007)
+- `tests/conftest.py` — Shared fixtures (fakeredis, sample contracts, config)
+- `config/defaults.yaml` — Canonical config defaults from SPEC-000 Appendix
+
+## Imports
+
+When importing across packages with `PYTHONPATH=src`, use absolute imports:
+```python
+from contracts import StrategySignal, MarketState
+from config import load_config, GlobalConfig
+from redis_layer import RedisClient, RedisOperations
+from agents import BaseAgent
+from utils.time import now_timestamp, elapsed_ms
+from openrouter import OpenRouterWrapper
+```
+
+## Session Workflow
+
+Each Claude Code implementation session follows these steps (see `Docs/Development_Plan.md` §6 for full details):
+
+1. **Read** target spec + `CLAUDE.md` + `Docs/Development_Plan.md` + `Docs/Lessons_Learned.md` + `Docs/Snag_List.md` for open issues and prior learnings + existing `src/contracts/`
+2. **Plan** — identify acceptance criteria, files to create/modify, test approach
+3. **Build** against acceptance criteria; use shared contracts, never redefine data shapes locally
+4. **Test** — write tests alongside code, run `pytest tests/` before finishing
+5. **Update** — log session in `Development_Plan.md` (§5), update shared infra inventory (§4), mark gate checks (§3), add lessons learned to `Docs/Lessons_Learned.md`, add new source paths to this file if needed

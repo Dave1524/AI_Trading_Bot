@@ -1,0 +1,80 @@
+"""Unit tests for Redis key generation and registry."""
+
+from redis_layer.keys import (
+    market_odds, market_liquidity, price_feed,
+    signal_ta, signal_narrative, risk_portfolio,
+    trade_log, learner_weights_current, learner_weights_history,
+    learner_baseline, learner_health, system_health,
+    system_data_stale,
+    KEY_REGISTRY,
+)
+
+
+class TestKeyGeneration:
+    def test_market_odds(self):
+        assert market_odds("abc123") == "market:abc123:odds"
+
+    def test_market_liquidity(self):
+        assert market_liquidity("abc123") == "market:abc123:liquidity"
+
+    def test_price_feed(self):
+        assert price_feed("btc", "1m") == "price:btc:1m"
+        assert price_feed("eth", "5m") == "price:eth:5m"
+
+    def test_signal_ta(self):
+        assert signal_ta("m1") == "signal:ta:m1"
+
+    def test_signal_narrative(self):
+        assert signal_narrative("m1") == "signal:narrative:m1"
+
+    def test_risk_portfolio(self):
+        assert risk_portfolio() == "risk:portfolio"
+
+    def test_trade_log(self):
+        assert trade_log("t001") == "trade:log:t001"
+
+    def test_learner_keys(self):
+        assert learner_weights_current() == "learner:weights:current"
+        assert learner_weights_history() == "learner:weights:history"
+        assert learner_baseline() == "learner:baseline"
+        assert learner_health() == "learner:health"
+
+    def test_system_health(self):
+        assert system_health("data_pipeline") == "system:health:data_pipeline"
+        assert system_health("ta_agent") == "system:health:ta_agent"
+
+    def test_system_data_stale(self):
+        assert system_data_stale() == "system:data_stale"
+
+
+class TestKeyRegistry:
+    def test_registry_has_all_patterns(self):
+        expected_patterns = [
+            "system:data_stale",
+            "market:{id}:odds",
+            "market:{id}:liquidity",
+            "price:{symbol}:{interval}",
+            "signal:ta:{market_id}",
+            "signal:narrative:{market_id}",
+            "risk:portfolio",
+            "trade:log:{trade_id}",
+            "learner:weights:current",
+            "learner:weights:history",
+            "learner:baseline",
+            "learner:health",
+            "system:health:{agent}",
+        ]
+        for pattern in expected_patterns:
+            assert pattern in KEY_REGISTRY, f"Missing pattern: {pattern}"
+
+    def test_registry_types(self):
+        assert KEY_REGISTRY["market:{id}:odds"] == "hash"
+        assert KEY_REGISTRY["price:{symbol}:{interval}"] == "sorted_set"
+        assert KEY_REGISTRY["system:health:{agent}"] == "string"
+        assert KEY_REGISTRY["learner:weights:history"] == "list"
+
+    def test_registry_count(self):
+        assert len(KEY_REGISTRY) == 13
+
+    def test_system_data_stale_in_registry(self):
+        assert KEY_REGISTRY["system:data_stale"] == "string"

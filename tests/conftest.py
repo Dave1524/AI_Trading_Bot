@@ -1,0 +1,131 @@
+"""Shared test fixtures for PolyScalper AI."""
+
+import os
+import sys
+import pytest
+import fakeredis
+
+# Ensure src is importable
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from contracts import (
+    MarketState, OrderIntent, TradeOutcome, AgentStatus,
+    CostModelInput, CostModelOutput,
+    LiquiditySnapshot, LiquidityConfig,
+    StrategySignal, InvalidationRules,
+    TradeLog,
+)
+from config.schema import GlobalConfig, RedisConfig
+from config.loader import load_config
+from redis_layer.client import RedisClient
+from redis_layer.operations import RedisOperations
+
+
+@pytest.fixture
+def fake_redis_server():
+    """Create a fakeredis server (shared across client instances in a test)."""
+    return fakeredis.FakeServer()
+
+
+@pytest.fixture
+def fake_redis(fake_redis_server):
+    """Provide a fakeredis client with decode_responses=True."""
+    return fakeredis.FakeRedis(server=fake_redis_server, decode_responses=True)
+
+
+@pytest.fixture
+def redis_client(fake_redis_server):
+    """Provide a RedisClient backed by fakeredis."""
+    config = RedisConfig()
+    client = RedisClient(config)
+    # Override internals to use fakeredis
+    client._client = fakeredis.FakeRedis(server=fake_redis_server, decode_responses=True)
+    client._connected = True
+    return client
+
+
+@pytest.fixture
+def redis_ops(redis_client):
+    """Provide RedisOperations backed by fakeredis."""
+    return RedisOperations(redis_client)
+
+
+@pytest.fixture
+def default_config(tmp_path):
+    """Load default configuration from the project's defaults.yaml."""
+    return load_config()
+
+
+@pytest.fixture
+def sample_strategy_signal():
+    """A valid StrategySignal for testing."""
+    return StrategySignal(
+        market_state=MarketState.RANGE,
+        setup_id="wyckoff_spring",
+        direction="YES",
+        probability=0.65,
+        confidence=0.70,
+        expected_edge_bps=150.0,
+        expected_cost_bps=50.0,
+        ev_after_costs_bps=100.0,
+        expected_fill_prob=0.85,
+        time_horizon_sec=300,
+        invalidations=InvalidationRules(
+            price_below=0.45,
+            price_above=0.75,
+            time_expiry_sec=600,
+        ),
+        order_intent=OrderIntent.MAKER_LIMIT,
+        tags=["wyckoff_spring", "range_bound"],
+    )
+
+
+@pytest.fixture
+def sample_trade_log():
+    """A valid TradeLog for testing."""
+    return TradeLog(
+        market_id="market_abc_123",
+        direction="YES",
+        size=10.0,
+        outcome=TradeOutcome.WIN,
+        pnl_pct=0.02,
+        timestamp_placed=1700000000.0,
+        expected_cost_bps=50.0,
+        realized_cost_bps=45.0,
+        order_intent=OrderIntent.MAKER_LIMIT,
+        filled=True,
+        timestamp_fill=1700000005.0,
+    )
+
+
+@pytest.fixture
+def sample_cost_model_input():
+    return CostModelInput(
+        book_depth_bps=25.0,
+        book_imbalance=0.55,
+        order_size=100.0,
+        order_intent=OrderIntent.TAKER_MARKET,
+    )
+
+
+@pytest.fixture
+def sample_cost_model_output():
+    return CostModelOutput(
+        spread_bps=10.0,
+        fee_bps=5.0,
+        slippage_bps=8.0,
+        impact_bps=3.0,
+        gas_usd=0.50,
+        gas_bps=2.0,
+        expected_cost_bps=28.0,
+    )
+
+
+@pytest.fixture
+def sample_liquidity_snapshot():
+    return LiquiditySnapshot(
+        mid_price=0.55,
+        available_liquidity_usd=12000.0,
+        depth_bps=50.0,
+        imbalance=0.6,
+    )

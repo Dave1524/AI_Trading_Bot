@@ -1,0 +1,112 @@
+"""Config loader — YAML defaults + POLYSCALPER_* env overrides."""
+
+import os
+from pathlib import Path
+
+import yaml
+from dotenv import load_dotenv
+
+from .schema import (
+    GlobalConfig,
+    RiskConfig,
+    LiquidityConfig,
+    LearningConfig,
+    SystemConfig,
+    LLMConfig,
+    LoggingConfig,
+    RedisConfig,
+    DataPipelineConfig,
+)
+
+_DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
+
+# Maps env var suffix -> (section, field, type)
+_ENV_OVERRIDES: dict[str, tuple[str, str, type]] = {
+    "MAX_POSITION_PCT": ("risk", "max_position_pct", float),
+    "MAX_POSITION_PCT_HARD_CAP": ("risk", "max_position_pct_hard_cap", float),
+    "DAILY_LOSS_CAP_PCT": ("risk", "daily_loss_cap_pct", float),
+    "CONSECUTIVE_LOSS_COOLDOWN_COUNT": ("risk", "consecutive_loss_cooldown_count", int),
+    "CONSECUTIVE_LOSS_COOLDOWN_MIN": ("risk", "consecutive_loss_cooldown_min", int),
+    "MIN_CONFIDENCE_THRESHOLD": ("risk", "min_confidence_threshold", float),
+    "DRAWDOWN_CIRCUIT_BREAKER": ("risk", "drawdown_circuit_breaker", float),
+    "STALE_DATA_THRESHOLD_SEC": ("risk", "stale_data_threshold_sec", int),
+    "MIN_LIQUIDITY_USD": ("liquidity", "min_liquidity_usd", float),
+    "MAX_POSITION_PCT_OF_LIQUIDITY": ("liquidity", "max_position_pct_of_liquidity", float),
+    "MAX_IMPACT_PCT": ("liquidity", "max_impact_pct", float),
+    "MAX_SLIPPAGE_PCT": ("liquidity", "max_slippage_pct", float),
+    "LEARNING_WINDOW_TRADES": ("learning", "learning_window_trades", int),
+    "LEARNING_UPDATE_INTERVAL": ("learning", "learning_update_interval", int),
+    "LEARNING_MAX_WEIGHT_DELTA": ("learning", "learning_max_weight_delta", float),
+    "CYCLE_INTERVAL_SEC": ("system", "cycle_interval_sec", int),
+    "CRITICAL_PATH_BUDGET_MS": ("system", "critical_path_budget_ms", int),
+    "HEARTBEAT_INTERVAL_SEC": ("system", "heartbeat_interval_sec", int),
+    "LLM_DAILY_SPEND_CAP_USD": ("llm", "llm_daily_spend_cap_usd", float),
+    "LLM_TIMEOUT_SEC": ("llm", "llm_timeout_sec", int),
+    "LOG_LEVEL": ("logging", "log_level", str),
+    "LOG_FORMAT": ("logging", "log_format", str),
+    "REDIS_HOST": ("redis", "host", str),
+    "REDIS_PORT": ("redis", "port", int),
+    "REDIS_DB": ("redis", "db", int),
+    "REDIS_PASSWORD": ("redis", "password", str),
+}
+
+_SECTION_CLASSES = {
+    "risk": RiskConfig,
+    "liquidity": LiquidityConfig,
+    "learning": LearningConfig,
+    "system": SystemConfig,
+    "llm": LLMConfig,
+    "logging": LoggingConfig,
+    "redis": RedisConfig,
+    "data_pipeline": DataPipelineConfig,
+}
+
+
+def _validate_config(config: GlobalConfig) -> None:
+    """Validate config values. Raises ValueError on invalid values."""
+    if not (0 < config.risk.max_position_pct <= 1):
+        raise ValueError(f"max_position_pct must be in (0, 1], got {config.risk.max_position_pct}")
+    if config.risk.max_position_pct > config.risk.max_position_pct_hard_cap:
+        raise ValueError("max_position_pct cannot exceed max_position_pct_hard_cap")
+    if not (0 < config.risk.daily_loss_cap_pct <= 1):
+        raise ValueError(f"daily_loss_cap_pct must be in (0, 1], got {config.risk.daily_loss_cap_pct}")
+    if not (0 < config.risk.min_confidence_threshold <= 1):
+        raise ValueError(f"min_confidence_threshold must be in (0, 1], got {config.risk.min_confidence_threshold}")
+    if config.liquidity.min_liquidity_usd <= 0:
+        raise ValueError(f"min_liquidity_usd must be positive, got {config.liquidity.min_liquidity_usd}")
+    if config.system.critical_path_budget_ms <= 0:
+        raise ValueError(f"critical_path_budget_ms must be positive, got {config.system.critical_path_budget_ms}")
+    if config.llm.llm_daily_spend_cap_usd < 0:
+        raise ValueError(f"llm_daily_spend_cap_usd must be non-negative, got {config.llm.llm_daily_spend_cap_usd}")
+
+
+def load_config(path: str | Path | None = None) -> GlobalConfig:
+    """Load configuration from YAML file with env var overrides.
+
+    1. Load YAML defaults from `path` (or config/defaults.yaml).
+    2. Apply POLYSCALPER_* env overrides.
+    3. Validate and return GlobalConfig.
+    """
+    load_dotenv()
+
+    config_path = Path(path) if path else _DEFAULT_CONFIG_PATH
+    raw: dict = {}
+    if config_path.exists():
+        with open(config_path) as f:
+            raw = yaml.safe_load(f) or {}
+
+    # Apply env overrides
+    for suffix, (section, field_name, cast) in _ENV_OVERRIDES.items():
+        env_val = os.environ.get(f"POLYSCALPER_{suffix}")
+        if env_val is not None:
+            raw.setdefault(section, {})[field_name] = cast(env_val)
+
+    # Build section configs
+    sections = {}
+    for section_name, cls in _SECTION_CLASSES.items():
+        section_data = raw.get(section_name, {})
+        sections[section_name] = cls(**section_data)
+
+    config = GlobalConfig(**sections)
+    _validate_config(config)
+    return config

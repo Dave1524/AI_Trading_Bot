@@ -1,0 +1,68 @@
+# PolyScalper AI — Canonical Configuration Defaults
+# Source of truth: SPEC-000 Appendix
+
+risk:
+  max_position_pct: 0.003              # 0.3% of capital
+  max_position_pct_hard_cap: 0.005     # 0.5% hard cap
+  daily_loss_cap_pct: 0.03             # 3% daily loss before halt
+  consecutive_loss_cooldown_count: 5   # losses before cooldown
+  consecutive_loss_cooldown_min: 15    # cooldown duration in minutes
+  min_confidence_threshold: 0.58       # min aggregated confidence to trade
+  drawdown_circuit_breaker: 0.05       # 5% 24h drawdown -> safe mode
+  stale_data_threshold_sec: 30         # halt if data older than 30s
+
+liquidity:
+  min_liquidity_usd: 5000.0            # $5k min within 2% of mid
+  max_position_pct_of_liquidity: 0.01  # 1% of available liquidity
+  max_impact_pct: 0.005                # 0.5% max market impact
+  max_slippage_pct: 0.01               # 1% max acceptable slippage
+  slippage_rolling_window_trades: 50
+  slippage_alert_pct: 0.01
+  liquidity_increase_on_breach_multiplier: 1.25
+
+learning:
+  learning_window_trades: 250          # optimization window
+  learning_update_interval: 50         # bounded weight update frequency
+  learning_max_weight_delta: 0.05      # max per-update weight change
+
+system:
+  cycle_interval_sec: 300              # 5-minute decision cycle
+  critical_path_budget_ms: 500         # max sync path latency
+  heartbeat_interval_sec: 1            # agent heartbeat frequency
+  heartbeat_ttl_sec: 5                 # heartbeat key TTL
+  redis_reconnect_base_delay_sec: 1.0  # exponential backoff base
+  redis_reconnect_max_delay_sec: 30.0  # max backoff delay
+
+llm:
+  llm_daily_spend_cap_usd: 1.00       # $1/day LLM budget
+  llm_timeout_sec: 3                   # max LLM call duration
+  llm_fallback: "rule_based"           # fallback when LLM unavailable
+  openrouter_base_url: "https://openrouter.ai/api/v1"
+  alert_unreachable_min: 5             # minutes before alert when unreachable
+  backoff_base_sec: 1.0
+  backoff_max_sec: 60.0
+  task_type_to_model:                  # regime_detection=complex, sentiment/reflection=light
+    regime_detection: anthropic/claude-3.5-sonnet
+    sentiment: anthropic/claude-3-haiku
+    reflection: anthropic/claude-3-haiku
+
+logging:
+  log_level: "INFO"
+  log_format: "json"                   # json (prod) or console (dev)
+
+data_pipeline:
+  gamma_api_base_url: "https://gamma-api.polymarket.com"
+  price_feed_primary: "binance"
+  price_feed_fallback: null
+  market_ids: []
+  price_history_max_points: 1000
+
+redis:
+  host: "localhost"
+  port: 6379
+  db: 0
+  password: null
+  socket_timeout: 5
+  socket_connect_timeout: 5
+  retry_on_timeout: true
+  max_connections: 10

@@ -1,0 +1,128 @@
+"""Unit tests for config loader — defaults, env overrides, validation (AC-04)."""
+
+import os
+import pytest
+from config.loader import load_config
+from config.schema import GlobalConfig
+
+
+class TestConfigDefaults:
+    """AC-04: Verify canonical parameter names and defaults from SPEC-000."""
+
+    def test_load_defaults(self, default_config):
+        cfg = default_config
+        assert isinstance(cfg, GlobalConfig)
+
+        # Risk defaults
+        assert cfg.risk.max_position_pct == 0.003
+        assert cfg.risk.max_position_pct_hard_cap == 0.005
+        assert cfg.risk.daily_loss_cap_pct == 0.03
+        assert cfg.risk.consecutive_loss_cooldown_count == 5
+        assert cfg.risk.consecutive_loss_cooldown_min == 15
+        assert cfg.risk.min_confidence_threshold == 0.58
+        assert cfg.risk.drawdown_circuit_breaker == 0.05
+        assert cfg.risk.stale_data_threshold_sec == 30
+
+    def test_liquidity_defaults(self, default_config):
+        cfg = default_config
+        assert cfg.liquidity.min_liquidity_usd == 5000.0
+        assert cfg.liquidity.max_position_pct_of_liquidity == 0.01
+        assert cfg.liquidity.max_impact_pct == 0.005
+        assert cfg.liquidity.max_slippage_pct == 0.01
+
+    def test_learning_defaults(self, default_config):
+        cfg = default_config
+        assert cfg.learning.learning_window_trades == 250
+        assert cfg.learning.learning_update_interval == 50
+        assert cfg.learning.learning_max_weight_delta == 0.05
+
+    def test_system_defaults(self, default_config):
+        cfg = default_config
+        assert cfg.system.cycle_interval_sec == 300
+        assert cfg.system.critical_path_budget_ms == 500
+        assert cfg.system.heartbeat_interval_sec == 1
+        assert cfg.system.heartbeat_ttl_sec == 5
+
+    def test_llm_defaults(self, default_config):
+        cfg = default_config
+        assert cfg.llm.llm_daily_spend_cap_usd == 1.00
+        assert cfg.llm.llm_timeout_sec == 3
+        assert cfg.llm.llm_fallback == "rule_based"
+        assert cfg.llm.openrouter_base_url == "https://openrouter.ai/api/v1"
+        assert cfg.llm.alert_unreachable_min == 5
+        assert cfg.llm.task_type_to_model["regime_detection"] == "anthropic/claude-3.5-sonnet"
+        assert cfg.llm.task_type_to_model["sentiment"] == "anthropic/claude-3-haiku"
+
+    def test_redis_defaults(self, default_config):
+        cfg = default_config
+        assert cfg.redis.host == "localhost"
+        assert cfg.redis.port == 6379
+        assert cfg.redis.max_connections == 10
+
+    def test_data_pipeline_defaults(self, default_config):
+        cfg = default_config
+        assert cfg.data_pipeline.gamma_api_base_url == "https://gamma-api.polymarket.com"
+        assert cfg.data_pipeline.price_feed_primary == "binance"
+        assert cfg.data_pipeline.price_feed_fallback is None
+        assert cfg.data_pipeline.market_ids == []
+        assert cfg.data_pipeline.price_history_max_points == 1000
+
+
+class TestEnvOverrides:
+    def test_env_override_risk(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_MAX_POSITION_PCT", "0.001")
+        monkeypatch.setenv("POLYSCALPER_DAILY_LOSS_CAP_PCT", "0.02")
+        cfg = load_config()
+        assert cfg.risk.max_position_pct == 0.001
+        assert cfg.risk.daily_loss_cap_pct == 0.02
+
+    def test_env_override_redis(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_REDIS_HOST", "redis.example.com")
+        monkeypatch.setenv("POLYSCALPER_REDIS_PORT", "6380")
+        cfg = load_config()
+        assert cfg.redis.host == "redis.example.com"
+        assert cfg.redis.port == 6380
+
+    def test_env_override_llm(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_LLM_DAILY_SPEND_CAP_USD", "2.50")
+        cfg = load_config()
+        assert cfg.llm.llm_daily_spend_cap_usd == 2.50
+
+
+class TestConfigValidation:
+    def test_invalid_position_pct(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_MAX_POSITION_PCT", "0")
+        with pytest.raises(ValueError, match="max_position_pct"):
+            load_config()
+
+    def test_position_exceeds_hard_cap(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_MAX_POSITION_PCT", "0.01")
+        monkeypatch.setenv("POLYSCALPER_MAX_POSITION_PCT_HARD_CAP", "0.005")
+        with pytest.raises(ValueError, match="cannot exceed"):
+            load_config()
+
+    def test_invalid_confidence(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_MIN_CONFIDENCE_THRESHOLD", "1.5")
+        with pytest.raises(ValueError, match="min_confidence_threshold"):
+            load_config()
+
+    def test_negative_liquidity(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_MIN_LIQUIDITY_USD", "-100")
+        with pytest.raises(ValueError, match="min_liquidity_usd"):
+            load_config()
+
+    def test_load_from_custom_path(self, tmp_path):
+        yaml_content = """
+risk:
+  max_position_pct: 0.002
+  max_position_pct_hard_cap: 0.004
+"""
+        config_file = tmp_path / "custom.yaml"
+        config_file.write_text(yaml_content)
+        cfg = load_config(config_file)
+        assert cfg.risk.max_position_pct == 0.002
+        assert cfg.risk.max_position_pct_hard_cap == 0.004
+
+    def test_missing_yaml_uses_defaults(self, tmp_path):
+        cfg = load_config(tmp_path / "nonexistent.yaml")
+        assert cfg.risk.max_position_pct == 0.003  # default
