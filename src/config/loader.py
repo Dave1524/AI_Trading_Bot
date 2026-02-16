@@ -119,8 +119,24 @@ def load_config(path: str | Path | None = None) -> GlobalConfig:
         with open(config_path) as f:
             raw = yaml.safe_load(f) or {}
 
-    # Apply env overrides
+    # REDIS_URL overrides redis section (Docker: redis://redis:6379/0)
+    # When set, POLYSCALPER_REDIS_* must not override (Docker uses REDIS_URL)
+    redis_url = os.environ.get("REDIS_URL")
+    redis_from_url = False
+    if redis_url and redis_url.startswith("redis://"):
+        from urllib.parse import urlparse
+        parsed = urlparse(redis_url)
+        raw.setdefault("redis", {})["host"] = parsed.hostname or "localhost"
+        raw.setdefault("redis", {})["port"] = parsed.port or 6379
+        raw.setdefault("redis", {})["db"] = int((parsed.path or "/0").lstrip("/") or 0)
+        raw.setdefault("redis", {})["password"] = parsed.password
+        redis_from_url = True
+
+    # Apply env overrides (skip redis section when REDIS_URL was used)
+    _redis_suffixes = {"REDIS_HOST", "REDIS_PORT", "REDIS_DB", "REDIS_PASSWORD"}
     for suffix, (section, field_name, cast) in _ENV_OVERRIDES.items():
+        if redis_from_url and suffix in _redis_suffixes:
+            continue
         env_val = os.environ.get(f"POLYSCALPER_{suffix}")
         if env_val is not None:
             raw.setdefault(section, {})[field_name] = cast(env_val)

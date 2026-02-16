@@ -1,0 +1,18 @@
+# Do not copy secrets or dev artifacts
+.env
+.env.*
+!.env.example
+*.pyc
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+.git/
+.gitignore
+
+# Exclude tests and docs from image (keep image small)
+tests/
+Docs/
+docs/
+*.md
+!config/

@@ -1,0 +1,105 @@
+# PolyScalper AI — Full stack (SPEC-008)
+# Usage: docker compose up -d
+# Env: REDIS_URL, MODE=paper, OPENROUTER_API_KEY (optional for Narrative)
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+
+  data_pipeline:
+    build: .
+    command: ["python", "scripts/run_agent.py"]
+    environment:
+      AGENT: data_pipeline
+      REDIS_URL: redis://redis:6379/0
+      MODE: paper
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: on-failure
+
+  ta_agent:
+    build: .
+    command: ["python", "scripts/run_agent.py"]
+    environment:
+      AGENT: ta
+      REDIS_URL: redis://redis:6379/0
+      MODE: paper
+    depends_on:
+      - redis
+      - data_pipeline
+    restart: on-failure
+
+  risk_agent:
+    build: .
+    command: ["python", "scripts/run_agent.py"]
+    environment:
+      AGENT: risk
+      REDIS_URL: redis://redis:6379/0
+      MODE: paper
+    depends_on:
+      - redis
+      - data_pipeline
+    restart: on-failure
+
+  executor_agent:
+    build: .
+    command: ["python", "scripts/run_agent.py"]
+    environment:
+      AGENT: executor
+      REDIS_URL: redis://redis:6379/0
+      MODE: paper
+    depends_on:
+      - redis
+      - data_pipeline
+    restart: on-failure
+
+  narrative_agent:
+    build: .
+    command: ["python", "scripts/run_agent.py"]
+    environment:
+      AGENT: narrative
+      REDIS_URL: redis://redis:6379/0
+      MODE: paper
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - data_pipeline
+    restart: on-failure
+
+  learner_agent:
+    build: .
+    command: ["python", "scripts/run_agent.py"]
+    environment:
+      AGENT: learner
+      REDIS_URL: redis://redis:6379/0
+      MODE: paper
+    depends_on:
+      - redis
+    restart: on-failure
+
+  dashboard_api:
+    build: .
+    entrypoint: ["python", "-m", "dashboard_api.main"]
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DASHBOARD_PORT: 8000
+    depends_on:
+      - redis
+    restart: on-failure
+
+volumes:
+  redis_data:

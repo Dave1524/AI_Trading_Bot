@@ -5,6 +5,7 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 ## Open
 
 | # | Severity | Spec | Item | Notes |
+| 21 | Info | S-008 | Alert sender (LogAlertSender) implemented; not yet wired into OpenRouter >5min, Executor place failure, Risk drawdown | Dashboard and alerting module ready; integration in callers is follow-up |
 |---|----------|------|------|-------|
 | 1 | Low | SPEC-000 | `src/redis/` renamed to `src/redis_layer/` to avoid pip collision | Works but unconventional; revisit if we add a top-level package wrapper |
 | 2 | Low | SPEC-000 | `redis_layer/operations.py` coverage at 57% | Error-handling branches untested; needs fakeredis error injection |
@@ -25,6 +26,7 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 17 | Info | SPEC-004 | Paper outcome = random win/loss by signal probability; trade_id = `{market_id}:{timestamp_ms}`; document if formal MC-based outcome desired later | DOC-004 Session 13. **Paper PnL is simulated** (outcome drawn from signal probability each cycle), not backtest-quality; interpret Phase 5 metrics accordingly (DOC-017 Fix Now #2). |
 | 18 | Info | SPEC-004 | Estimated slippage in agent = 0 (paper); real slippage check requires liquidity/order book at submit; MockClobAdapter used in tests for slippage reject | E2E test_slippage_exceeds_one_percent_reject_100_percent |
 | 19 | Info | SPEC-004 | **Broker reconciliation (design):** When a real CLOB adapter is added, Executor SHALL reconcile open orders/positions vs broker state every cycle (or every N cycles) and align Risk/Executor state to broker; paper mode unchanged. No code change in Phase 5 (DOC-017 Fix Now #5). | DOC-002 PRD 4.2a |
+| 20 | Info | STRAT-005 | FR-09 / AC-06–07: Walk-forward backtest and out-of-sample (20% held out) with CLOB replay deferred to post-MVP | DOC-017 post-MVP #1; metrics (win rate, cost per trade, etc.) implemented and testable |
 
 ## Resolved
 

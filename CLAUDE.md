@@ -80,7 +80,7 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 
 ## Source Paths (SPEC-000)
 
-- `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log, risk_portfolio, hypothesis, narrative_signal)
+- `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log, risk_portfolio, hypothesis, narrative_signal, success_metrics)
 - `src/config/` — Config schema + loader (YAML + env overrides)
 - `src/redis_layer/` — Redis client, operations, pub/sub, key templates (NOTE: named `redis_layer` not `redis` to avoid pip package collision)
 - `src/agents/base.py` — BaseAgent abstract class (lifecycle, heartbeat, latency guard, safe state)
@@ -100,6 +100,10 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 - `src/agents/learner_agent.py` — MetaLearnerAgent (S-006)
 - `src/executor/` — Executor (S-004): fusion, consumption_rule, slippage_check, trade_log_writer, clob_adapter (paper + mock)
 - `src/agents/executor_agent.py` — ExecutorAgent (S-004)
+- `src/metrics/` — Success metrics (ST-005): win_rate, profitability, cost_per_trade, learning_improvement, reliability, daily_trades, pipeline (compute_all_metrics)
+- `src/dashboard_api/` — SPEC-008: FastAPI read-only API (health, metrics, trade-log, positions, learner, risk)
+- `src/alerting/` — SPEC-008: payload builder, LogAlertSender, WebhookAlertSender (ALERT_WEBHOOK_URL)
+- `dashboard/` — React (Vite) frontend; built and served by FastAPI when dist exists
 - `tests/conftest.py` — Shared fixtures (fakeredis, sample contracts, config)
 - `config/defaults.yaml` — Canonical config defaults from SPEC-000 Appendix
 

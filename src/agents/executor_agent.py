@@ -8,6 +8,7 @@ import time
 
 from config.schema import GlobalConfig
 from contracts import (
+    ExitReasonCode,
     LearnerWeights,
     NarrativeSignal,
     RiskPortfolioState,
@@ -176,10 +177,12 @@ class ExecutorAgent(BaseAgent):
             self._alert_after_failure(market_id, result.error_message)
             return
 
-        # Write trade log (AC-05)
+        # Write trade log (AC-05, STRAT-005 FR-08)
         outcome = self._paper_outcome(ta_signal.probability)
         pnl_pct = 0.01 if outcome == TradeOutcome.WIN else -0.01 if outcome == TradeOutcome.LOSS else 0.0
         realized_bps = ta_signal.expected_cost_bps  # Paper: use expected
+        exit_reason = ExitReasonCode.FILLED_TP if outcome == TradeOutcome.WIN else ExitReasonCode.FILLED_SL
+        gas_usd = getattr(self.config.cost_model, "gas_usd_per_trade", 0.01)
         trade_id = f"{market_id}:{int(now_ts * 1000)}"
         log = build_trade_log(
             market_id=market_id,
@@ -193,6 +196,10 @@ class ExecutorAgent(BaseAgent):
             order_intent=ta_signal.order_intent,
             filled=True,
             timestamp_fill=now_ts,
+            setup_id=getattr(ta_signal, "setup_id", "unknown"),
+            exit_reason_code=exit_reason,
+            gas_usd=gas_usd,
+            llm_usd=0.0,
         )
         try:
             write_trade_log_to_redis(self.redis_ops, trade_id, log)

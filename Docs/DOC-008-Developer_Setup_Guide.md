@@ -13,9 +13,10 @@
 | **Python** | 3.10+ | Agent runtime |
 | **Redis** | 6.x+ | Message bus and shared state |
 | **Docker** (optional) | 20.x+ | Full-stack deployment; Redis + agents |
+| **Node.js** (optional) | 18+ | Dashboard frontend build (for Docker) |
 | **Git** | — | Repository |
 
-**Optional (for full integration):** Node.js (JS tooling), Polygon RPC URL, OpenRouter API key, Polymarket wallet (live execution only; paper mode doesn't need)
+**Optional (for full integration):** Polygon RPC URL, OpenRouter API key, Polymarket wallet (live execution only; paper mode doesn't need)
 
 ---
 
@@ -27,13 +28,17 @@ AI_Trading_Bot/
 │   ├── DOC-000-PRD-Index.md … DOC-010-Snag_List.md
 │   ├── Architecture_Specs/   # S-000 through S-008
 │   └── Strategy_Specs/      # ST-001 through ST-005
-├── src/                     # (Implementation)
-│   ├── agents/
-│   ├── pipeline/
-│   ├── shared/
+├── src/                     # Implementation
+│   ├── agents/              # TA, Risk, Executor, Narrative, Learner
+│   ├── dashboard_api/       # FastAPI backend (SPEC-008)
+│   ├── alerting/            # Alert sender (log, webhook)
+│   ├── metrics/             # STRAT-005 success metrics
 │   └── ...
+├── dashboard/               # React frontend (Vite)
+├── scripts/                 # run_agent.py, benchmark
 ├── tests/
-├── docker-compose.yml       # (Phase 6)
+├── docker-compose.yml       # Full stack (SPEC-008)
+├── Dockerfile
 ├── .env.example             # Template; never commit .env
 └── requirements.txt
 ```
@@ -46,14 +51,18 @@ Create `.env` from `.env.example`. **Never commit `.env` or any file containing 
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `REDIS_URL` | Yes | Redis connection (e.g. `redis://localhost:6379/0`) |
-| `OPENROUTER_API_KEY` | For TA/Narrative | OpenRouter API key |
+| `REDIS_URL` | Docker / override | Redis connection (e.g. `redis://localhost:6379/0` or `redis://redis:6379/0` in compose) |
+| `POLYSCALPER_REDIS_HOST` | No (default localhost) | Override Redis host |
+| `POLYSCALPER_REDIS_PORT` | No (default 6379) | Override Redis port |
+| `OPENROUTER_API_KEY` | For Narrative | OpenRouter API key |
 | `POLYGON_RPC_URL` | For Polymarket | Polygon RPC endpoint |
-| `POLYMARKET_CLOB_API_URL` | For Executor | CLOB API base URL |
-| `WALLET_PRIVATE_KEY` | For live only | User wallet (keystore or env); paper mode does not need |
+| `POLYMARKET_CLOB_API_URL` | For Executor (live) | CLOB API base URL |
+| `WALLET_PRIVATE_KEY` | For live only | User wallet; paper mode does not need |
 | `MODE` | No | `paper` (default) \| `backtest` \| `live` |
+| `ALERT_WEBHOOK_URL` | No | Optional webhook for alerts (POST JSON payload) |
+| `DASHBOARD_PORT` | No (default 8000) | Dashboard API port |
 
-**Config file:** Per S-000, config uses canonical parameter names. Example: `config/defaults.yaml` or env overrides. Key params: `max_position_pct`, `daily_loss_cap_pct`, `min_confidence_threshold`, `min_market_liquidity`, etc.
+**Config file:** Per S-000, config uses canonical parameter names. Example: `config/defaults.yaml` or env overrides.
 
 ---
 
@@ -74,37 +83,47 @@ Create `.env` from `.env.example`. **Never commit `.env` or any file containing 
    ```bash
    git clone <repo-url>
    cd AI_Trading_Bot
-   python -m venv venv
-   source venv/bin/activate   # Windows: venv\Scripts\activate
+   python -m venv .venv
+   source .venv/bin/activate   # Windows: .venv\Scripts\activate
    pip install -r requirements.txt
+   pip install -r requirements-dev.txt   # for tests
    ```
 
 3. **Set env**
    ```bash
    cp .env.example .env
-   # Edit .env: set REDIS_URL, OPENROUTER_API_KEY (if using TA/Narrative)
+   # Edit .env: set POLYSCALPER_REDIS_* or REDIS_URL, OPENROUTER_API_KEY (if using Narrative)
    ```
 
-4. **Run agents** (when implemented)
+4. **Run agents**
    ```bash
-   # Single agent (e.g. Data Pipeline)
-   python -m src.agents.data_pipeline
-   
-   # Or via runner script
-   python scripts/run_pipeline.py
+   # Single agent (AGENT env selects which)
+   AGENT=data_pipeline python scripts/run_agent.py
+   AGENT=ta python scripts/run_agent.py
+   AGENT=risk python scripts/run_agent.py
+   AGENT=executor python scripts/run_agent.py
+   AGENT=narrative python scripts/run_agent.py
+   AGENT=learner python scripts/run_agent.py
+   ```
+
+5. **Run dashboard API**
+   ```bash
+   python -m dashboard_api.main
+   # Open http://localhost:8000
+   # API: http://localhost:8000/api/health, /api/metrics, /api/trade-log, etc.
    ```
 
 ### Option B: Docker (full stack)
 
 ```bash
-# Bring up Redis + all agents
-docker-compose up -d
+# Build and bring up Redis + all agents + dashboard
+docker compose up -d
 
 # View logs
-docker-compose logs -f
+docker compose logs -f
 
-# Run in paper mode (default)
-MODE=paper docker-compose up
+# Dashboard at http://localhost:8000
+# Paper mode is default (MODE=paper)
 ```
 
 ---
@@ -113,20 +132,23 @@ MODE=paper docker-compose up
 
 Per DOC-006-Testing_Strategy.md and S-000 NFR-08:
 
-- **Unit:** `pytest tests/unit/`
-- **Integration:** `pytest tests/integration/` (requires Redis)
-- **E2E:** `pytest tests/e2e/` (full pipeline; mock or testnet)
-
 ```bash
-# All unit tests
-pytest tests/unit/ -v
+# All tests (unit + integration + e2e)
+make test
 
-# Integration (Redis must be running)
-pytest tests/integration/ -v
+# Unit only
+make test-unit
 
-# With coverage
-pytest tests/ --cov=src --cov-report=term-missing
+# Integration
+make test-integration
+
+# Coverage
+make coverage
 ```
+
+- **Unit:** `tests/unit/` — use fakeredis, no real Redis
+- **Integration:** `tests/integration/` — use fakeredis
+- **E2E:** `tests/e2e/` — full pipeline, dashboard API
 
 ---
 
@@ -160,6 +182,7 @@ Per PRD §1.2 and S-008 NFR-02: **CPU:** Quad-core | **RAM:** 8GB | **Network:**
 
 | Goal | Document |
 |------|----------|
+| **Config, keys, wallet, go-live** | [DOC-019 Readiness Checklist](DOC-019-Readiness-Checklist.md) |
 | Understand system flows | DOC-007 Integration Technical Document |
 | Implement an agent | Architecture_Specs/ (S-001 through S-008) |
 | Strategy / signal contract | Strategy_Specs/, DOC-003 Strategy PRD |

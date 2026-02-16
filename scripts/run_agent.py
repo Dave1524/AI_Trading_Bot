@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Run a PolyScalper agent by name. Dispatches via AGENT env var.
+
+Usage:
+  AGENT=data_pipeline python scripts/run_agent.py
+  AGENT=ta python scripts/run_agent.py
+  ...
+"""
+
+import os
+import sys
+
+# Ensure src is on path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from config.loader import load_config
+from redis_layer.client import RedisClient
+
+
+def main() -> None:
+    agent_name = os.environ.get("AGENT", "").strip().lower()
+    if not agent_name:
+        print("Error: AGENT env var required (data_pipeline, ta, risk, executor, narrative, learner)")
+        sys.exit(1)
+
+    config = load_config()
+    redis_config = config.redis
+    client = RedisClient(redis_config)
+    client.connect()
+
+    try:
+        agent = _create_agent(agent_name, config, client)
+        agent.start()
+    finally:
+        client.disconnect()
+
+
+def _create_agent(name: str, config, redis_client):
+    """Create agent instance by name."""
+    if name == "data_pipeline":
+        from data_pipeline.pipeline_agent import PipelineAgent
+        return PipelineAgent(config, redis_client)
+    if name == "ta":
+        from agents.ta_agent import TechnicalAnalystAgent
+        return TechnicalAnalystAgent(config, redis_client)
+    if name == "risk":
+        from agents.risk_agent import RiskManagerAgent
+        return RiskManagerAgent(config, redis_client)
+    if name == "executor":
+        from agents.executor_agent import ExecutorAgent
+        return ExecutorAgent(config, redis_client)
+    if name == "narrative":
+        from agents.narrative_agent import NarrativeDetectionAgent
+        return NarrativeDetectionAgent(config, redis_client)
+    if name == "learner":
+        from agents.learner_agent import MetaLearnerAgent
+        return MetaLearnerAgent(config, redis_client)
+    print(f"Error: unknown agent '{name}'")
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

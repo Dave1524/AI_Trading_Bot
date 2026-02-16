@@ -101,6 +101,24 @@
 📖 AC-01–AC-08 map to unit (fusion, consumption, slippage, trade_log, clob) + integration (executor_agent) + e2e (full_pipeline, slippage reject); paper outcome simulated by probability in agent
 ➜ CLOB/signing testnet or test_clob_signing integration when moving to live; ExecutorConfig.paper_mode stays True until gate
 
+## ST-005 — Success metrics
+
+✓ Contract-first: ExitReasonCode + TradeLog extensions + success_metrics dataclasses in contracts; metrics package is pure readers (trade log + config + learner health) → easy unit tests
+✓ Backward compat: TradeLog.from_redis_hash defaults for missing setup_id/exit_reason_code/gas_usd/llm_usd; existing tests and callers unchanged
+✗ Don't add metrics config section for MVP — use existing cost_model, playbook.daily_trade_cap
+📖 FR-01–FR-07 map to six metric types + pipeline; FR-09 (walk-forward/OOS) post-MVP; baseline from learner:health
+➜ S-008 dashboard will call compute_all_metrics(redis_ops, config, period_end_ts); Phase 6 gates 2 and 4 pass with tests/unit/test_metrics.py
+
+## S-008 — Infrastructure & Deployment
+
+✓ Dockerfile multi-stage (Node for dashboard build) + docker-compose; REDIS_URL in config loader for Docker
+✓ FastAPI routes use inline _get_redis_ops(); tests patch these to inject fakeredis → no DI refactor needed
+✓ React dashboard minimal (health, metrics, trade log, light/dark); FastAPI serves dist when present
+✓ Alerting: payload builder + LogAlertSender always; WebhookAlertSender optional via ALERT_WEBHOOK_URL
+✗ Don't run `pytest` raw — use `make test` for PYTHONPATH
+📖 Plan §3.1–3.5 task order; dashboard depends on compute_all_metrics, get_trade_logs_since, redis keys
+➜ Integrate LogAlertSender into OpenRouter (S-007), Executor (place failure), Risk (drawdown) when wiring alerts; benchmark script documents expected latencies
+
 ---
 
 *(Add new entries above this line after each spec session.)*

@@ -1,6 +1,6 @@
 """PolyScalper AI shared contracts — single source of truth for all data shapes."""
 
-from .enums import MarketState, OrderIntent, TradeOutcome, AgentStatus
+from .enums import MarketState, OrderIntent, TradeOutcome, ExitReasonCode, AgentStatus
 from .cost_model import CostModelInput, CostModelOutput
 from .liquidity import LiquiditySnapshot, LiquidityConfig, SlippageRecord, LiquidityCheckResult
 from .signal import StrategySignal, InvalidationRules
@@ -18,6 +18,14 @@ from .narrative_signal import (
     VALID_SOURCES,
 )
 from .learner_weights import LearnerWeights, WEIGHT_TA, WEIGHT_NARRATIVE, WEIGHT_LEARNER, WEIGHT_KEYS
+from .success_metrics import (
+    WinRateMetric,
+    ProfitabilityMetric,
+    CostPerTradeMetric,
+    LearningImprovementMetric,
+    ReliabilityMetric,
+    DailyTradesMetric,
+)
 from .hypothesis import (
     SETUP_IDS,
     SETUP_REGISTRY,
@@ -38,6 +46,7 @@ __all__ = [
     "MarketState",
     "OrderIntent",
     "TradeOutcome",
+    "ExitReasonCode",
     "AgentStatus",
     "CostModelInput",
     "CostModelOutput",
@@ -76,4 +85,10 @@ __all__ = [
     "WEIGHT_NARRATIVE",
     "WEIGHT_LEARNER",
     "WEIGHT_KEYS",
+    "WinRateMetric",
+    "ProfitabilityMetric",
+    "CostPerTradeMetric",
+    "LearningImprovementMetric",
+    "ReliabilityMetric",
+    "DailyTradesMetric",
 ]

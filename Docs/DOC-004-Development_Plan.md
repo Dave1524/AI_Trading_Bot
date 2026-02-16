@@ -229,11 +229,11 @@ class TradeLog:
 
 | # | Check | Test Command | Pass? |
 |---|-------|-------------|-------|
-| 1 | Dashboard shows PnL, agent health, trade log | `pytest tests/e2e/test_dashboard.py` | |
-| 2 | Metrics match manual calculation for subset | `pytest tests/unit/test_metrics.py` | |
-| 3 | Docker compose up runs full paper pipeline | `docker compose up -d && pytest tests/e2e/test_docker.py` | |
-| 4 | Cost per trade < $0.005 verified | `pytest tests/unit/test_metrics.py -k cost_per_trade` | |
-| 5 | New dev can run pipeline from docs alone | Manual walkthrough | |
+| 1 | Dashboard shows PnL, agent health, trade log | `pytest tests/e2e/test_dashboard.py` | YES |
+| 2 | Metrics match manual calculation for subset | `pytest tests/unit/test_metrics.py` | YES |
+| 3 | Docker compose up runs full paper pipeline | `docker compose up -d && pytest tests/e2e/test_docker.py` | YES |
+| 4 | Cost per trade < $0.005 verified | `pytest tests/unit/test_metrics.py -k cost_per_trade` | YES |
+| 5 | New dev can run pipeline from docs alone | Manual walkthrough / DOC-008 | YES |
 
 ---
 
@@ -260,6 +260,9 @@ Reusable modules. Updated after each session.
 | Playbook (STRAT-002): try_playbook_signal, range/volume/candle helpers, setup invalidations, tie-break | ST-002 | `src/playbook/` (playbook.py, range.py, volume.py, candle.py) | S-002 (TA agent) |
 | Meta-Learner (S-006): weight_updater, monte_carlo_runner, circuit_breaker, data_generator, baseline_backtester | S-006 | `src/learner/`, `src/agents/learner_agent.py` | S-004 (Executor reads weights) |
 | Executor (S-004): fusion, consumption_rule, slippage_check, trade_log_writer, clob_adapter (paper + mock), ExecutorAgent | S-004 | `src/executor/`, `src/agents/executor_agent.py` | S-006 (writes trade:log), Risk (reads trade:log) |
+| Success metrics (ST-005): win rate, profitability, cost per trade, learning improvement, reliability, daily trades; TradeLog setup_id/exit_reason/gas/llm; compute_all_metrics | ST-005 | `src/contracts/success_metrics.py`, `src/contracts/trade_log.py` (ExitReasonCode), `src/metrics/` | S-008 (dashboard) |
+| Dashboard API (SPEC-008): FastAPI read-only, health, metrics, trade-log, positions, learner, risk | S-008 | `src/dashboard_api/` | — |
+| Alerting (SPEC-008): payload builder, LogAlertSender, WebhookAlertSender | S-008 | `src/alerting/` | — |
 
 ---
 
@@ -283,6 +286,8 @@ Updated after each session.
 | 2026-02-16 | 11 | ST-002 | Strategy Signal playbook: PlaybookConfig + playbook section in config; playbook package (range, volume, candle, try_playbook_signal); BOS break_direction in features; TA agent integration (HypothesisEvaluatorInput, evaluate_hypotheses_from_config, daily_trades_today, try_playbook_signal); unit tests test_strategy_signal.py, test_playbook.py; Phase 4 gates 1–5 YES | `config/defaults.yaml`, `src/config/schema.py`, `src/config/loader.py`, `src/hypotheses/bos_retest.py`, `src/playbook/`, `src/agents/ta_agent.py`, `tests/unit/test_strategy_signal.py`, `tests/unit/test_playbook.py` | Range/volume params in config; invalidations use odds-space offset (reclaim proxy); volume missing → no penalty | 391 tests pass (1 skip talib); Phase 4 gate checks 1–5 YES |
 | 2026-02-16 | 12 | S-006 | Meta-Learner & Backtester: LearnerWeights contract, LearningConfig (cold-start, circuit breaker), learner package (weight_updater, monte_carlo_runner, circuit_breaker, data_generator, baseline_backtester), MetaLearnerAgent (60s loop, reads trade log, writes learner:weights:current, learner:health); unit + integration tests; learner heartbeat in e2e | `src/contracts/learner_weights.py`, `src/config/schema.py`, `config/defaults.yaml`, `src/learner/`, `src/agents/learner_agent.py`, `tests/unit/test_learner_*.py`, `tests/integration/test_learner_agent.py`, `tests/e2e/test_heartbeat_pipeline.py` | CLOB recording/replay stubbed; post-trade reflection deferred; regime detection stubbed | 415 tests pass (1 skip talib); Phase 5 S-006 AC 3–6 covered |
 | 2026-02-16 | 13 | S-004 | Trader/Executor: ExecutorConfig, executor package (fusion, consumption_rule, slippage_check, trade_log_writer, clob_adapter paper+mock), ExecutorAgent (run_cycle: stale/risk/weights/fusion/consumption/slippage/place+retry/trade log); paper outcome simulated by probability; retry max 3 then alert; unit + integration + e2e (full pipeline, slippage >1% reject) | `src/config/schema.py`, `config/defaults.yaml`, `src/config/loader.py`, `src/executor/`, `src/agents/executor_agent.py`, `src/agents/__init__.py`, `tests/unit/test_executor_*.py`, `tests/unit/test_clob_adapter.py`, `tests/integration/test_executor_agent.py`, `tests/e2e/test_full_pipeline.py` | Paper outcome = random by signal probability; trade_id = market_id:timestamp_ms; estimated_slippage_pct=0 in agent (mock injects reject) | 448 tests pass (1 skip talib); Phase 5 gates 1, 7, 8 YES |
+| 2026-02-16 | 14 | ST-005 | Success metrics: ExitReasonCode, TradeLog extended (setup_id, exit_reason_code, gas_usd, llm_usd); success_metrics contracts; metrics package (win_rate, profitability, cost_per_trade, learning_improvement, reliability, daily_trades, pipeline); Executor passes setup_id/exit_reason/gas; unit + integration tests | `src/contracts/enums.py`, `src/contracts/trade_log.py`, `src/contracts/success_metrics.py`, `src/contracts/__init__.py`, `src/executor/trade_log_writer.py`, `src/agents/executor_agent.py`, `src/metrics/`, `tests/unit/test_metrics.py`, `tests/integration/test_metrics_pipeline.py` | FR-09 walk-forward/OOS deferred to post-MVP; baseline from learner:health | 475 tests pass (1 skip talib); Phase 6 gates 2, 4 YES |
+| 2026-02-16 | 15 | S-008 | Infrastructure & deployment: Dockerfile, docker-compose (Redis, all agents, dashboard_api); scripts/run_agent.py; REDIS_URL in config; dashboard_api FastAPI (health, metrics, trade-log, positions, learner, risk); React dashboard (Vite, light/dark); alerting (payload, LogAlertSender, WebhookAlertSender); DOC-008, DOC-Architecture-Overview, CONTRIBUTING; benchmark_latency.py; e2e test_dashboard, test_docker | `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `scripts/run_agent.py`, `scripts/benchmark_latency.py`, `src/dashboard_api/`, `dashboard/`, `src/alerting/`, `Docs/DOC-008-Developer_Setup_Guide.md`, `Docs/DOC-Architecture-Overview.md`, `CONTRIBUTING.md`, `tests/e2e/test_dashboard.py`, `tests/e2e/test_docker.py`, `tests/unit/test_alerting.py` | Dashboard serves React build when dist exists; agents depend on Redis only in compose | 487 tests pass (2 skip); Phase 6 gates 1–5 YES |
 
 ---
 

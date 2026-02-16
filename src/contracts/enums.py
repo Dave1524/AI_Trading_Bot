@@ -23,6 +23,16 @@ class TradeOutcome(str, Enum):
     ABSTAIN = "abstain"
 
 
+class ExitReasonCode(str, Enum):
+    """STRAT-005 FR-08: exit reason for every trade."""
+    FILLED_TP = "filled_tp"
+    FILLED_SL = "filled_sl"
+    TIME_STOP = "time_stop"
+    INVALIDATION = "invalidation"
+    MANUAL = "manual"
+    ERROR = "error"
+
+
 class AgentStatus(str, Enum):
     INIT = "INIT"
     STARTING = "STARTING"

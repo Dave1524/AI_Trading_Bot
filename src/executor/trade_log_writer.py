@@ -1,6 +1,6 @@
-"""Build TradeLog and write to Redis (trade:log:{trade_id})."""
+"""Build TradeLog and write to Redis (trade:log:{trade_id}). STRAT-005 FR-08: setup_id, exit_reason_code, gas_usd, llm_usd."""
 
-from contracts import TradeLog, OrderIntent, TradeOutcome
+from contracts import TradeLog, OrderIntent, TradeOutcome, ExitReasonCode
 from redis_layer.keys import trade_log as trade_log_key
 from redis_layer.operations import RedisOperations
 
@@ -17,8 +17,12 @@ def build_trade_log(
     order_intent: OrderIntent,
     filled: bool,
     timestamp_fill: float | None = None,
+    setup_id: str = "unknown",
+    exit_reason_code: ExitReasonCode = ExitReasonCode.MANUAL,
+    gas_usd: float = 0.0,
+    llm_usd: float = 0.0,
 ) -> TradeLog:
-    """Build a TradeLog instance with all SPEC-000 §5.1 fields."""
+    """Build a TradeLog instance with all SPEC-000 §5.1 and STRAT-005 FR-08 fields."""
     return TradeLog(
         market_id=market_id,
         direction=direction,
@@ -31,6 +35,10 @@ def build_trade_log(
         order_intent=order_intent,
         filled=filled,
         timestamp_fill=timestamp_fill,
+        setup_id=setup_id,
+        exit_reason_code=exit_reason_code,
+        gas_usd=gas_usd,
+        llm_usd=llm_usd,
     )
 
 

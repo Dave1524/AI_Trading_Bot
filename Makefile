@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-integration test-phase5-uat coverage lint clean
+.PHONY: test test-unit test-integration test-phase5-uat coverage lint clean run-local
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
@@ -29,6 +29,10 @@ test-phase5-uat:
 
 coverage:
 	$(PYTHON) -m pytest tests/ --cov=src --cov-report=term-missing --cov-fail-under=80
+
+# Run all agents locally (requires Redis + venv + .env). Ctrl+C to stop.
+run-local:
+	./scripts/run_all_agents.sh
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; true
