@@ -21,6 +21,9 @@
 | `risk:portfolio` | Hash | Risk Manager | Executor |
 | `trade:log:{trade_id}` | Hash | Executor | Risk, Meta-Learner |
 | `learner:weights:current` | Hash | Meta-Learner | Executor |
+| `learner:weights:history` | List | Meta-Learner | — |
+| `learner:baseline` | Hash | Meta-Learner | — |
+| `learner:health` | String (JSON) | Meta-Learner | Risk, Monitor |
 | `system:health:{agent}` | String (TTL) | All agents | Monitor |
 
 ### 1.2 CostModelInput/Output (ST-003 §5 → ST-002, S-004, S-006)
@@ -99,7 +102,18 @@ class StrategySignal:
     tags: list[str]                         # MUST include setup_id
 ```
 
-### 1.5 TradeLog (S-000 §5 + S-004 §5 → S-006, ST-005, ST-003)
+### 1.5 LearnerWeights (S-006 → S-004)
+
+```python
+@dataclass
+class LearnerWeights:
+    ta: float
+    narrative: float
+    learner: float
+# Redis hash learner:weights:current fields: ta, narrative, learner
+```
+
+### 1.6 TradeLog (S-000 §5 + S-004 §5 → S-006, ST-005, ST-003)
 
 ```python
 @dataclass
@@ -188,26 +202,26 @@ class TradeLog:
 
 | # | Check | Test Command | Pass? |
 |---|-------|-------------|-------|
-| 1 | StrategySignal contract fields all populated | `pytest tests/unit/test_strategy_signal.py` | |
-| 2 | Wyckoff Spring playbook produces valid signals | `pytest tests/unit/test_playbook.py -k spring` | |
-| 3 | Upthrust playbook produces valid signals | `pytest tests/unit/test_playbook.py -k upthrust` | |
-| 4 | BOS+Retest playbook produces valid signals | `pytest tests/unit/test_playbook.py -k bos_retest` | |
-| 5 | ev_after_costs_bps = expected_edge_bps - expected_cost_bps | `pytest tests/unit/test_strategy_signal.py -k ev` | |
+| 1 | StrategySignal contract fields all populated | `pytest tests/unit/test_strategy_signal.py` | YES |
+| 2 | Wyckoff Spring playbook produces valid signals | `pytest tests/unit/test_playbook.py -k spring` | YES |
+| 3 | Upthrust playbook produces valid signals | `pytest tests/unit/test_playbook.py -k upthrust` | YES |
+| 4 | BOS+Retest playbook produces valid signals | `pytest tests/unit/test_playbook.py -k bos_retest` | YES |
+| 5 | ev_after_costs_bps = expected_edge_bps - expected_cost_bps | `pytest tests/unit/test_strategy_signal.py -k ev` | YES |
 
 ### Phase 5 — Backtester & Executor
 
-**Gate:** 500+ paper trades, go-live criteria met.
+**Gate:** 500+ paper trades, go-live criteria met. **Plans (one spec per session):** [Phase 5 overview](dev-plans/DEV-PLAN-002-Phase5-Backtester-Executor.md), [SPEC-006 only](dev-plans/DEV-PLAN-002a-SPEC-006-Meta-Learner-Backtester.md), [SPEC-004 only](dev-plans/DEV-PLAN-002b-SPEC-004-Trader-Executor.md).
 
 | # | Check | Test Command | Pass? |
 |---|-------|-------------|-------|
-| 1 | End-to-end: signals → orders → fills → trade log | `pytest tests/e2e/test_full_pipeline.py` | |
+| 1 | End-to-end: signals → orders → fills → trade log | `pytest tests/e2e/test_full_pipeline.py` | YES |
 | 2 | Critical path < 500ms | `pytest tests/e2e/test_full_pipeline.py -k latency` | |
 | 3 | 500+ paper trades completed | `pytest tests/e2e/test_paper_trading.py -k trade_count` | |
 | 4 | Win rate > break-even (53-54%) over 500 trades | `pytest tests/e2e/test_paper_trading.py -k win_rate` | |
 | 5 | Monte Carlo 95th %ile EV > 0 | `pytest tests/e2e/test_monte_carlo.py` | |
 | 6 | 100-trade reliability: zero unrecoverable errors | `pytest tests/e2e/test_reliability.py` | |
-| 7 | CLOB/signing validated (testnet or mock) | `pytest tests/integration/test_clob_signing.py` | |
-| 8 | Executor enforces `ev_after_costs_bps > min_buffer` | `pytest tests/unit/test_executor_rules.py` | |
+| 7 | CLOB/signing validated (testnet or mock) | `pytest tests/unit/test_clob_adapter.py` | YES |
+| 8 | Executor enforces `ev_after_costs_bps > min_buffer` | `pytest tests/unit/test_executor_consumption_rule.py` | YES |
 
 ### Phase 6 — Metrics & Infrastructure
 
@@ -243,6 +257,9 @@ Reusable modules. Updated after each session.
 | TA agent (indicators, contrarian, signal builder), ta_indicators, ta_contrarian, ta_signal_builder | S-002 | `src/agents/ta_agent.py`, `ta_indicators.py`, `ta_contrarian.py`, `ta_signal_builder.py` | S-003, S-004 |
 | Risk Manager (position sizing, loss caps, exposure, evaluator), risk_portfolio contract, trade_log_reader | S-003 | `src/risk/`, `src/contracts/risk_portfolio.py`, `src/agents/risk_agent.py`, `src/redis_layer/operations.py` (keys_scan) | S-004 |
 | Narrative Detection (sentiment, social_search stub, signal_writer), NarrativeSignal contract, NarrativeAgentConfig | S-005 | `src/narrative/`, `src/contracts/narrative_signal.py`, `src/agents/narrative_agent.py` | S-004 (optional, weight 0) |
+| Playbook (STRAT-002): try_playbook_signal, range/volume/candle helpers, setup invalidations, tie-break | ST-002 | `src/playbook/` (playbook.py, range.py, volume.py, candle.py) | S-002 (TA agent) |
+| Meta-Learner (S-006): weight_updater, monte_carlo_runner, circuit_breaker, data_generator, baseline_backtester | S-006 | `src/learner/`, `src/agents/learner_agent.py` | S-004 (Executor reads weights) |
+| Executor (S-004): fusion, consumption_rule, slippage_check, trade_log_writer, clob_adapter (paper + mock), ExecutorAgent | S-004 | `src/executor/`, `src/agents/executor_agent.py` | S-006 (writes trade:log), Risk (reads trade:log) |
 
 ---
 
@@ -263,6 +280,9 @@ Updated after each session.
 | 2026-02-16 | 8 | S-003 | Risk Manager agent: RiskPortfolioState contract, keys_scan, position_sizing (Kelly + caps), loss_limits (daily, consecutive, drawdown), exposure (10% cap, decay), evaluator, RiskManagerAgent; max_exposure_pct config; unit + integration tests | `src/contracts/risk_portfolio.py`, `src/contracts/__init__.py`, `src/config/schema.py`, `config/defaults.yaml`, `src/redis_layer/operations.py`, `src/risk/`, `src/agents/risk_agent.py`, `tests/unit/test_risk_*.py`, `tests/integration/test_risk_agent.py`, `tests/conftest.py` | SCAN for trade:log:*; capital_usd MVP default 1.0; exposure decay MVP linear; open_positions empty until Executor | 298 tests pass; Phase 3 gates 2, 5 YES |
 | 2026-02-16 | 9 | S-005 | Narrative Detection agent: NarrativeSignal contract, NarrativeAgentConfig, sentiment analyzer (LLM via OpenRouter), social search stub (MVP), signal writer (Redis Hash + TTL), NarrativeDetectionAgent (async timer loop, 30s); 73 new tests | `src/contracts/narrative_signal.py`, `src/contracts/__init__.py`, `src/config/schema.py`, `config/defaults.yaml`, `src/narrative/__init__.py`, `src/narrative/sentiment.py`, `src/narrative/social_search.py`, `src/narrative/signal_writer.py`, `src/agents/narrative_agent.py`, `src/agents/__init__.py`, `tests/unit/test_narrative_signal.py`, `tests/unit/test_narrative_sentiment.py`, `tests/unit/test_narrative_social_search.py`, `tests/unit/test_narrative_signal_writer.py`, `tests/integration/test_narrative_agent.py`, `tests/conftest.py` | Social search is MVP stub (no active scraping); agent uses own 30s timer loop instead of 5-min system cycle; resolved SPEC-005 §10 Q1 (NarrativeSignal fields) | 373 tests pass (1 skip talib); Phase 3 gates 3, 4 YES; Phase 3 technical complete |
 | 2026-02-16 | 10 | Phase 3 UAT | Phase 3 UAT documentation and execution: 12 UAT scenarios (5 TA, 4 Risk, 3 Narrative) covering all SPEC-002, SPEC-003, SPEC-005 acceptance criteria; UAT runbook, execution log, Testing Strategy update | `Docs/UAT/DOC-015-Phase3-UAT.md`, `Docs/UAT/DOC-016-Phase3-UAT-Log.md`, `Docs/DOC-006-Testing_Strategy.md` (Phase 3 scenarios filled), `Makefile` (python → python3) | UAT scenarios: TA signal contract write, indicators, latency < 100ms, contrarian logic, cost integration; Risk portfolio write < 50ms, daily loss cap, consecutive loss + drawdown, position caps; Narrative async signal < 5000ms, weight 0, critical path isolation | 134 tests pass (1 skip talib) in 1.77s; All 12 UAT scenarios PASS; Phase 3 UAT gate YES; **Phase 3 COMPLETE** |
+| 2026-02-16 | 11 | ST-002 | Strategy Signal playbook: PlaybookConfig + playbook section in config; playbook package (range, volume, candle, try_playbook_signal); BOS break_direction in features; TA agent integration (HypothesisEvaluatorInput, evaluate_hypotheses_from_config, daily_trades_today, try_playbook_signal); unit tests test_strategy_signal.py, test_playbook.py; Phase 4 gates 1–5 YES | `config/defaults.yaml`, `src/config/schema.py`, `src/config/loader.py`, `src/hypotheses/bos_retest.py`, `src/playbook/`, `src/agents/ta_agent.py`, `tests/unit/test_strategy_signal.py`, `tests/unit/test_playbook.py` | Range/volume params in config; invalidations use odds-space offset (reclaim proxy); volume missing → no penalty | 391 tests pass (1 skip talib); Phase 4 gate checks 1–5 YES |
+| 2026-02-16 | 12 | S-006 | Meta-Learner & Backtester: LearnerWeights contract, LearningConfig (cold-start, circuit breaker), learner package (weight_updater, monte_carlo_runner, circuit_breaker, data_generator, baseline_backtester), MetaLearnerAgent (60s loop, reads trade log, writes learner:weights:current, learner:health); unit + integration tests; learner heartbeat in e2e | `src/contracts/learner_weights.py`, `src/config/schema.py`, `config/defaults.yaml`, `src/learner/`, `src/agents/learner_agent.py`, `tests/unit/test_learner_*.py`, `tests/integration/test_learner_agent.py`, `tests/e2e/test_heartbeat_pipeline.py` | CLOB recording/replay stubbed; post-trade reflection deferred; regime detection stubbed | 415 tests pass (1 skip talib); Phase 5 S-006 AC 3–6 covered |
+| 2026-02-16 | 13 | S-004 | Trader/Executor: ExecutorConfig, executor package (fusion, consumption_rule, slippage_check, trade_log_writer, clob_adapter paper+mock), ExecutorAgent (run_cycle: stale/risk/weights/fusion/consumption/slippage/place+retry/trade log); paper outcome simulated by probability; retry max 3 then alert; unit + integration + e2e (full pipeline, slippage >1% reject) | `src/config/schema.py`, `config/defaults.yaml`, `src/config/loader.py`, `src/executor/`, `src/agents/executor_agent.py`, `src/agents/__init__.py`, `tests/unit/test_executor_*.py`, `tests/unit/test_clob_adapter.py`, `tests/integration/test_executor_agent.py`, `tests/e2e/test_full_pipeline.py` | Paper outcome = random by signal probability; trade_id = market_id:timestamp_ms; estimated_slippage_pct=0 in agent (mock injects reject) | 448 tests pass (1 skip talib); Phase 5 gates 1, 7, 8 YES |
 
 ---
 

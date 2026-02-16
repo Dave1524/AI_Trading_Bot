@@ -6,13 +6,14 @@ from config.schema import HypothesisConfig
 
 def _break_and_retest(
     price_series: list[tuple[float, float]], min_bars: int
-) -> tuple[float, float, int]:
+) -> tuple[float, float, int, float]:
     """
     Detect break of prior high/low and retest. Oldest first.
-    Returns (break_magnitude_bps, retest_ratio, bar_count).
+    Returns (break_magnitude_bps, retest_ratio, bar_count, break_direction).
+    break_direction: 1.0 = break up (bullish/YES), 0.0 = break down (bearish/NO).
     """
     if len(price_series) < min_bars:
-        return 0.0, 0.0, 0
+        return 0.0, 0.0, 0, 0.5
     n = min(min_bars * 3, len(price_series))
     window = price_series[-n:]
     prices = [p[1] for p in window]
@@ -30,7 +31,7 @@ def _break_and_retest(
         retest_low = min(after_high) if after_high else second_high
         retrace = (second_high - retest_low) / (break_up or 1e-9)
         retest_ratio = min(1.0, max(0.0, retrace))
-        return break_magnitude_bps, retest_ratio, n
+        return break_magnitude_bps, retest_ratio, n, 1.0  # break up -> YES
     if break_down > 0 and first_low > 0:
         break_magnitude_bps = break_down / first_low * 10_000.0
         low_idx = half + min(range(len(prices[half:])), key=lambda i: prices[half:][i])
@@ -38,8 +39,8 @@ def _break_and_retest(
         retest_high = max(after_low) if after_low else second_low
         retrace = (retest_high - second_low) / (break_down or 1e-9)
         retest_ratio = min(1.0, max(0.0, retrace))
-        return break_magnitude_bps, retest_ratio, n
-    return 0.0, 0.0, n
+        return break_magnitude_bps, retest_ratio, n, 0.0  # break down -> NO
+    return 0.0, 0.0, n, 0.5
 
 
 def evaluate_bos_retest(
@@ -48,11 +49,12 @@ def evaluate_bos_retest(
     min_bars: int,
 ) -> HypothesisResult:
     """Evaluate BOS+retest: break of structure with retest above threshold."""
-    break_bps, retest_ratio, bar_count = _break_and_retest(price_series, config.bos_min_bars)
+    break_bps, retest_ratio, bar_count, break_direction = _break_and_retest(price_series, config.bos_min_bars)
     features: dict[str, float] = {
         "break_magnitude_bps": break_bps,
         "retest_ratio": retest_ratio,
         "bar_count": float(bar_count),
+        "break_direction": break_direction,  # 1.0 = up/YES, 0.0 = down/NO (for playbook)
     }
     active = (
         len(price_series) >= min_bars

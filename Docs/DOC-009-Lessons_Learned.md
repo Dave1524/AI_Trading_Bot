@@ -77,6 +77,30 @@
 📖 OpenRouterWrapper already enforces daily cap + fallback → no extra cost cap logic needed; from_fallback=True → write neutral signal
 ➜ Executor (S-004) reads `signal:narrative:{market_id}` when fusing signals; default weight 0.0 means no impact until validated; social search adapters (X/Reddit) are post-MVP
 
+## ST-002 — Strategy Signal playbook
+
+✓ PlaybookConfig + playbook section in config first; then playbook module (range, volume, candle, try_playbook_signal); TA calls evaluate_hypotheses_from_config + try_playbook_signal, falls back to build_ta_signal  
+✓ BOS break_direction in hypothesis features (1.0=YES, 0.0=NO) keeps playbook direction logic simple  
+✗ At-boundary test: use prices clearly inside tolerance (e.g. 100.1 not 100.2) to avoid float edge 0.002  
+📖 AC-07: range gating = is_at_range_boundary(price_series last, support, resistance, tolerance); mid-range → no Spring/Upthrust  
+➜ Executor (S-004) will consume StrategySignal from Redis; invalidations (price_below/above, time_expiry_sec, time_in_trade_exit_sec) enforced there
+
+## S-006 — Meta-Learner & Backtester
+
+✓ Pure modules (weight_updater, monte_carlo_runner, circuit_breaker, data_generator, baseline_backtester) → fast unit tests; MetaLearnerAgent overrides _run_loop for 60s interval (async like Narrative)
+✓ Reuse get_trade_logs_since from risk; LearnerWeights contract; edge_model.monte_carlo_gate_passed for go-live gate
+✗ Hold-out split sensitive to win/loss ordering — tests need shuffled outcomes so both train and holdout have valid win rates; avoid contiguous wins then losses
+📖 AC-04 (bounded delta), AC-06 (circuit breaker), AC-08 (hold-out) are must-haves; CLOB recording/replay stubbed for MVP
+➜ Executor (S-004) reads learner:weights:current for signal fusion; run_monte_carlo_cycle / run_baseline_backtest_cycle callable on demand
+
+## S-004 — Trader/Executor
+
+✓ Pure executor modules (fusion, consumption_rule, slippage_check, trade_log_writer) → fast unit tests; ClobAdapter interface + Paper + Mock keeps paper path and tests simple
+✓ Integration tests seed Redis (signal:ta, risk:portfolio, learner:weights); assert trade log or abstain paths; consumption rule and low-confidence abstain covered
+✗ Don't assume config has narrative_agent in loader — ensure _SECTION_CLASSES includes all sections that appear in defaults.yaml (narrative_agent, executor)
+📖 AC-01–AC-08 map to unit (fusion, consumption, slippage, trade_log, clob) + integration (executor_agent) + e2e (full_pipeline, slippage reject); paper outcome simulated by probability in agent
+➜ CLOB/signing testnet or test_clob_signing integration when moving to live; ExecutorConfig.paper_mode stays True until gate
+
 ---
 
 *(Add new entries above this line after each spec session.)*

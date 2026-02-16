@@ -1,0 +1,211 @@
+"""Meta-Learner and Backtester agent (SPEC-006).
+
+Reads trade log from Executor, updates weights (bounded), runs Monte Carlo,
+circuit breaker on divergence. Writes learner:weights:current, learner:health.
+Async — not on critical path.
+"""
+
+import json
+import logging
+import time
+
+from agents.base import BaseAgent
+from config.schema import GlobalConfig
+from contracts import LearnerWeights
+from redis_layer.client import RedisClient
+from redis_layer.keys import (
+    learner_weights_current,
+    learner_weights_history,
+    learner_baseline,
+    learner_health,
+)
+from redis_layer.operations import RedisOperations
+from risk.trade_log_reader import get_trade_logs_since
+from learner import (
+    compute_weight_update,
+    run_monte_carlo,
+    should_revert,
+    run_baseline_backtest,
+)
+from utils.time import now_timestamp
+
+logger = logging.getLogger("polyscalper.agent.learner")
+
+LEARNER_LOOP_INTERVAL_SEC = 60
+LOOKBACK_SEC = 7 * 24 * 3600  # 7 days
+
+
+class MetaLearnerAgent(BaseAgent):
+    """Meta-Learner agent — weight calibration from trade outcomes, Monte Carlo, circuit breaker."""
+
+    def __init__(self, config: GlobalConfig, redis_client: RedisClient) -> None:
+        super().__init__(name="learner", config=config, redis_client=redis_client)
+        self._learning = config.learning
+
+    def _initialize(self) -> None:
+        """Ensure cold-start weights exist if key empty."""
+        try:
+            data = self.redis_ops.hash_get(learner_weights_current())
+            if not data:
+                cold = LearnerWeights(
+                    ta=self._learning.ta_default,
+                    narrative=self._learning.narrative_default,
+                    learner=self._learning.learner_default,
+                )
+                self.redis_ops.hash_set(learner_weights_current(), cold.to_redis_hash())
+                self._write_health(baseline_win_rate=0.53, frozen=False, last_update_trade_count=0)
+        except Exception as e:
+            logger.warning("[learner] Init: %s", e)
+
+    def _cleanup(self) -> None:
+        pass
+
+    def run_cycle(self) -> None:
+        """Read trade log, update weights (bounded), check circuit breaker (AC-05)."""
+        try:
+            since = now_timestamp() - LOOKBACK_SEC
+            logs = get_trade_logs_since(self.redis_ops, since, max_keys=500)
+            if not logs:
+                return
+
+            current = self._get_current_weights()
+            health = self._read_health()
+
+            if health.get("frozen", False):
+                if self._check_resume(logs, health):
+                    self._write_health(
+                        baseline_win_rate=health.get("baseline_win_rate", 0.53),
+                        frozen=False,
+                        last_update_trade_count=health.get("last_update_trade_count", 0),
+                    )
+                return
+
+            # Circuit breaker check (AC-06)
+            baseline_wr = health.get("baseline_win_rate", 0.53)
+            if should_revert(logs[-100:], baseline_wr, self.config):
+                self._revert_weights(current)
+                self._write_health(
+                    baseline_win_rate=baseline_wr,
+                    frozen=True,
+                    last_update_trade_count=health.get("last_update_trade_count", 0),
+                    reason="circuit_breaker",
+                )
+                return
+
+            # Weight update (AC-04)
+            last_n = health.get("last_update_trade_count", 0)
+            result, new_last = compute_weight_update(current, logs, self.config, last_n)
+            if result is not None:
+                self.redis_ops.hash_set(learner_weights_current(), result.to_redis_hash())
+                self._append_history(result)
+                self._write_health(
+                    baseline_win_rate=baseline_wr,
+                    frozen=False,
+                    last_update_trade_count=new_last,
+                )
+        except Exception as e:
+            logger.error("[learner] Cycle error: %s", e)
+
+    def _get_current_weights(self) -> LearnerWeights:
+        data = self.redis_ops.hash_get(learner_weights_current())
+        if data:
+            return LearnerWeights.from_redis_hash(data)
+        return LearnerWeights(
+            ta=self._learning.ta_default,
+            narrative=self._learning.narrative_default,
+            learner=self._learning.learner_default,
+        )
+
+    def _read_health(self) -> dict:
+        try:
+            raw = self.redis_ops.string_get(learner_health())
+            if raw:
+                return json.loads(raw)
+        except Exception as e:
+            logger.debug("[learner] Read health: %s", e)
+        return {}
+
+    def _write_health(
+        self,
+        baseline_win_rate: float = 0.53,
+        frozen: bool = False,
+        last_update_trade_count: int = 0,
+        reason: str | None = None,
+    ) -> None:
+        payload = {
+            "baseline_win_rate": baseline_win_rate,
+            "frozen": frozen,
+            "last_update_trade_count": last_update_trade_count,
+            "timestamp": now_timestamp(),
+            "agent": "learner",
+        }
+        if reason:
+            payload["reason"] = reason
+        self.redis_ops.string_set(learner_health(), json.dumps(payload))
+
+    def _check_resume(self, logs: list, health: dict) -> bool:
+        """Return True if N stable trades passed to resume after circuit breaker."""
+        n_required = self._learning.circuit_breaker_stable_trades_to_resume
+        last_update = health.get("last_update_trade_count", 0)
+        return len(logs) - last_update >= n_required
+
+    def _revert_weights(self, current: LearnerWeights) -> None:
+        """Revert to previous history entry or cold start."""
+        try:
+            hist = self.redis_ops.list_range(learner_weights_history(), -2, -1)
+            if hist:
+                prev = json.loads(hist[0])
+                reverted = LearnerWeights(
+                    ta=float(prev.get("ta", current.ta)),
+                    narrative=float(prev.get("narrative", current.narrative)),
+                    learner=float(prev.get("learner", current.learner)),
+                )
+                self.redis_ops.hash_set(learner_weights_current(), reverted.to_redis_hash())
+            else:
+                cold = LearnerWeights(
+                    ta=self._learning.ta_default,
+                    narrative=self._learning.narrative_default,
+                    learner=self._learning.learner_default,
+                )
+                self.redis_ops.hash_set(learner_weights_current(), cold.to_redis_hash())
+        except Exception as e:
+            logger.warning("[learner] Revert failed: %s", e)
+
+    def _append_history(self, w: LearnerWeights) -> None:
+        try:
+            raw = json.dumps(w.to_redis_hash())
+            self.redis_ops.list_push(learner_weights_history(), raw)
+            # Keep last 100 entries
+            self.redis_ops.list_trim(learner_weights_history(), -100, -1)
+        except Exception as e:
+            logger.debug("[learner] Append history: %s", e)
+
+    def run_monte_carlo_cycle(self) -> tuple[float, float, bool]:
+        """Run Monte Carlo for go-live gate. Call periodically or on demand."""
+        since = now_timestamp() - LOOKBACK_SEC
+        logs = get_trade_logs_since(self.redis_ops, since, max_keys=500)
+        return run_monte_carlo(logs, n_sims=1000)
+
+    def run_baseline_backtest_cycle(self) -> dict:
+        """Run baseline backtester (AC-03)."""
+        return run_baseline_backtest(n_bars=500)
+
+    def _run_loop(self) -> None:
+        """Override: use learner loop interval (60s), not system cycle."""
+        while self._running and not self._shutdown_event.is_set():
+            cycle_start = time.time()
+            if not self._check_redis_health():
+                self._pause()
+                self._wait_for_redis()
+                self._resume()
+                continue
+            try:
+                self.run_cycle()
+            except Exception as e:
+                logger.error("[learner] Cycle error: %s", e)
+                self._enter_safe_state(f"cycle_error: {e}")
+                break
+            elapsed = time.time() - cycle_start
+            remaining = LEARNER_LOOP_INTERVAL_SEC - elapsed
+            if remaining > 0:
+                self._shutdown_event.wait(timeout=remaining)

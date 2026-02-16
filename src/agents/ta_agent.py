@@ -11,12 +11,16 @@ import pandas as pd
 
 from config.schema import GlobalConfig
 from contracts import CostModelInput, CostModelOutput, LiquidityCheckResult, LiquiditySnapshot
-from contracts.enums import OrderIntent
+from contracts.enums import MarketState, OrderIntent
+from contracts.hypothesis import HypothesisEvaluatorInput
 from edge_model.cost import compute_cost
+from hypotheses.evaluator import evaluate_hypotheses_from_config
 from liquidity.checker import check_eligibility
+from playbook.playbook import try_playbook_signal
 from redis_layer.client import RedisClient
 from redis_layer.keys import market_liquidity, market_odds, price_feed, signal_ta, system_data_stale
 from redis_layer.operations import RedisOperations
+from risk.trade_log_reader import get_trade_logs_since
 
 from agents.base import BaseAgent
 from .ta_contrarian import apply_contrarian_logic
@@ -71,18 +75,23 @@ class TechnicalAnalystAgent(BaseAgent):
             logger.warning("[TA] Data stale — skipping cycle")
             return
 
-        # Read price series (primary feed)
+        # Read price series (primary feed) with timestamps for hypotheses + playbook
         price_key = price_feed(
             getattr(self._ta_config, "primary_price_feed", "btc"),
             getattr(self._ta_config, "price_interval", "1m"),
         )
-        prices, _ = self._read_price_series(price_key, max_points=200)
+        prices, timestamps = self._read_price_series(price_key, max_points=200)
         if prices is None or len(prices) < self._ta_config.rsi_period + 1:
             logger.warning("[TA] Insufficient price data; need at least %d points", self._ta_config.rsi_period + 1)
             return
 
+        price_series = list(zip(timestamps or [], prices)) if (timestamps and prices) else []
         prices_series = pd.Series(prices)
         volumes_series: pd.Series | None = None  # Pipeline does not write volume; optional
+
+        # Daily trade count for playbook G4
+        start_of_day_ts = (int(time.time()) // 86400) * 86400
+        daily_trades_today = len(get_trade_logs_since(self.redis_ops, float(start_of_day_ts)))
 
         # Latency guard: try full set first, then fallback if over budget
         budget_ms = getattr(self._ta_config, "max_latency_ms", 100)
@@ -104,7 +113,14 @@ class TechnicalAnalystAgent(BaseAgent):
 
         for market_id in self._market_ids:
             try:
-                self._run_cycle_for_market(market_id, indicators, ta_probability, prices_series)
+                self._run_cycle_for_market(
+                    market_id,
+                    indicators,
+                    ta_probability,
+                    prices_series,
+                    price_series,
+                    daily_trades_today,
+                )
             except Exception as e:
                 logger.exception("[TA] Error for market %s: %s", market_id, e)
 
@@ -149,8 +165,10 @@ class TechnicalAnalystAgent(BaseAgent):
         indicators: dict[str, Any],
         ta_probability: float,
         prices_series: pd.Series,
+        price_series: list[tuple[float, float]],
+        daily_trades_today: int,
     ) -> None:
-        """Read odds/liquidity for one market, apply contrarian, cost, fill prob, build signal, write Redis."""
+        """Read odds/liquidity for one market, run hypotheses + playbook or baseline TA, write signal to Redis."""
         odds_key = market_odds(market_id)
         liq_key = market_liquidity(market_id)
         try:
@@ -170,6 +188,16 @@ class TechnicalAnalystAgent(BaseAgent):
             logger.warning("[TA] Invalid odds hash for %s", market_id)
             return
 
+        # Market state from EMA (same as ta_signal_builder)
+        market_state = MarketState.RANGE
+        if "ema_fast" in indicators and "ema_slow" in indicators:
+            fast = indicators["ema_fast"]
+            slow = indicators["ema_slow"]
+            if fast > slow * 1.001:
+                market_state = MarketState.TREND_UP
+            elif fast < slow * 0.999:
+                market_state = MarketState.TREND_DOWN
+
         # Contrarian
         adj_prob, conf_adj, contrarian_divergence = apply_contrarian_logic(
             ta_probability,
@@ -177,7 +205,7 @@ class TechnicalAnalystAgent(BaseAgent):
             self._ta_config.divergence_threshold_pct,
             self._ta_config.contrarian_enabled,
         )
-        base_confidence = 0.6  # Could derive from indicator agreement; use constant for MVP
+        base_confidence = 0.6
         confidence = max(0.0, min(1.0, base_confidence + conf_adj))
         tags_extra = ["contrarian_divergence"] if contrarian_divergence else []
 
@@ -191,7 +219,7 @@ class TechnicalAnalystAgent(BaseAgent):
                 snapshot = LiquiditySnapshot.from_dict(liq_data)
                 result: LiquidityCheckResult = check_eligibility(
                     snapshot,
-                    order_size_usd=100.0,  # Nominal size for fill prob
+                    order_size_usd=100.0,
                     liquidity_config=self.config.liquidity,
                     market_id=market_id,
                 )
@@ -200,11 +228,13 @@ class TechnicalAnalystAgent(BaseAgent):
             except Exception as e:
                 logger.debug("[TA] Liquidity check failed for %s: %s", market_id, e)
 
+        imbalance = snapshot.imbalance if snapshot is not None else 0.5
+
         # Cost model
         order_size = min(100.0, available_liquidity_usd * 0.01) if available_liquidity_usd > 0 else 100.0
         cost_input = CostModelInput(
             book_depth_bps=abs(best_ask - best_bid) * 10_000 if (best_bid and best_ask) else 25.0,
-            book_imbalance=0.5,
+            book_imbalance=imbalance,
             order_size=order_size,
             order_intent=OrderIntent.MAKER_LIMIT,
         )
@@ -219,17 +249,49 @@ class TechnicalAnalystAgent(BaseAgent):
                 self.config.liquidity,
             )
 
-        signal = build_ta_signal(
+        # Playbook path: hypotheses -> try_playbook_signal
+        hypothesis_input = HypothesisEvaluatorInput(
             market_id=market_id,
-            indicators=indicators,
-            market_odds=mid,
-            probability=adj_prob,
-            confidence=confidence,
+            market_state=market_state,
+            mid_price=mid,
+            best_bid=best_bid,
+            best_ask=best_ask,
+            imbalance=imbalance,
+            price_series=price_series,
+            liquidity_snapshot=snapshot,
+        )
+        hypothesis_results = evaluate_hypotheses_from_config(hypothesis_input, self.config)
+        volume_series: list[float] | None = None  # Pipeline does not provide volume yet
+        playbook_signal = try_playbook_signal(
+            market_id=market_id,
+            market_state=market_state,
+            hypothesis_results=hypothesis_results,
             cost_output=cost_output,
             fill_prob=fill_prob,
-            config=self._ta_config,
-            tags_extra=tags_extra,
+            market_odds=mid,
+            daily_trades_today=daily_trades_today,
+            config=self.config,
+            price_series=price_series if price_series else None,
+            volume_series=volume_series,
+            ta_probability=adj_prob,
+            ta_confidence=confidence,
         )
+
+        if playbook_signal is not None:
+            signal = playbook_signal
+        else:
+            signal = build_ta_signal(
+                market_id=market_id,
+                indicators=indicators,
+                market_odds=mid,
+                probability=adj_prob,
+                confidence=confidence,
+                cost_output=cost_output,
+                fill_prob=fill_prob,
+                config=self._ta_config,
+                tags_extra=tags_extra,
+            )
+
         key = signal_ta(market_id)
         try:
             self.redis_ops.hash_set(key, signal.to_redis_hash())

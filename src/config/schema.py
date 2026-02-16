@@ -32,6 +32,12 @@ class LearningConfig:
     learning_window_trades: int = 250
     learning_update_interval: int = 50
     learning_max_weight_delta: float = 0.05
+    ta_default: float = 1.0
+    narrative_default: float = 0.0
+    learner_default: float = 0.0
+    circuit_breaker_win_rate_drop_pct: float = 0.10
+    circuit_breaker_stable_trades_to_resume: int = 20
+    hold_out_fraction: float = 0.2
 
 
 @dataclass
@@ -124,6 +130,31 @@ class TAAgentConfig:
 
 
 @dataclass
+class PlaybookConfig:
+    """STRAT-002: Playbook — setup priority, daily cap, range/volume/failed-breakout params."""
+    setup_priority_order: list[str] = field(default_factory=lambda: ["wyckoff_spring", "upthrust", "bos_retest"])
+    daily_trade_cap: int = 50
+    min_edge_buffer_bps: float = 5.0
+    range_min_bars: int = 5
+    range_atr_compression_threshold: float = 0.7
+    range_boundary_tolerance_pct: float = 0.002
+    range_min_touch_count: int = 2
+    breakout_threshold_atr_mult: float = 0.5
+    k_bars: int = 3
+    breakout_skepticism_factor: float = 0.8
+    volume_ma_multiplier: float = 1.0
+    volume_ma_bars: int = 20
+    low_volume_penalty: float = 0.7
+    spring_time_expiry_sec: int = 300
+    spring_time_in_trade_exit_sec: int = 120
+    upthrust_time_expiry_sec: int = 300
+    upthrust_time_in_trade_exit_sec: int = 120
+    bos_time_expiry_sec: int = 300
+    bos_time_in_trade_exit_sec: int = 120
+    default_time_horizon_sec: int = 300
+
+
+@dataclass
 class NarrativeAgentConfig:
     """SPEC-005: Narrative Detection — async LLM sentiment, social search stub."""
     loop_interval_sec: int = 30             # FR-02: 30-60s async loop
@@ -133,6 +164,14 @@ class NarrativeAgentConfig:
     sentiment_temperature: float = 0.3      # Low creativity for classification
     signal_ttl_sec: int = 90                # 3x loop interval; stale signals expire
     enabled: bool = True                    # Can disable entire agent
+
+
+@dataclass
+class ExecutorConfig:
+    """SPEC-004: Trader/Executor — paper mode, retry, CLOB adapter control."""
+    paper_mode: bool = True                  # FR-09: log only; no CLOB submit
+    retry_max: int = 3                       # FR-04, AC-08: max retries then alert
+    retry_backoff_base_sec: float = 1.0      # Exponential backoff base
 
 
 @dataclass
@@ -160,4 +199,6 @@ class GlobalConfig:
     hypotheses: HypothesisConfig = field(default_factory=HypothesisConfig)
     cost_model: CostModelConfig = field(default_factory=CostModelConfig)
     ta_agent: TAAgentConfig = field(default_factory=TAAgentConfig)
+    playbook: PlaybookConfig = field(default_factory=PlaybookConfig)
     narrative_agent: NarrativeAgentConfig = field(default_factory=NarrativeAgentConfig)
+    executor: ExecutorConfig = field(default_factory=ExecutorConfig)

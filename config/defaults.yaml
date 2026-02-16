@@ -25,6 +25,12 @@ learning:
   learning_window_trades: 250          # optimization window
   learning_update_interval: 50         # bounded weight update frequency
   learning_max_weight_delta: 0.05      # max per-update weight change
+  ta_default: 1.0                     # cold start (SPEC-000 §5.3)
+  narrative_default: 0.0
+  learner_default: 0.0
+  circuit_breaker_win_rate_drop_pct: 0.10   # 10% drop triggers revert
+  circuit_breaker_stable_trades_to_resume: 20
+  hold_out_fraction: 0.2              # 20% for overfitting check
 
 system:
   cycle_interval_sec: 300              # 5-minute decision cycle
@@ -91,6 +97,12 @@ narrative_agent:
   signal_ttl_sec: 90                       # 3x loop interval; stale signals expire
   enabled: true                            # can disable entire agent
 
+# SPEC-004: Trader/Executor
+executor:
+  paper_mode: true                          # FR-09: log intent only; no CLOB submit
+  retry_max: 3                             # FR-04, AC-08: retries then alert
+  retry_backoff_base_sec: 1.0              # exponential backoff base
+
 hypotheses:
   odds_lag_min_move_bps: 10.0
   odds_lag_imbalance_min: 0.35
@@ -102,6 +114,36 @@ hypotheses:
   bos_min_retest_ratio: 0.5
   bos_min_bars: 5
   min_price_bars: 10
+
+# STRAT-002: Playbook — setup priority, daily cap, range/volume/failed-breakout
+playbook:
+  setup_priority_order:
+    - wyckoff_spring
+    - upthrust
+    - bos_retest
+  daily_trade_cap: 50
+  min_edge_buffer_bps: 5
+  # Formal range (AC-07)
+  range_min_bars: 5
+  range_atr_compression_threshold: 0.7
+  range_boundary_tolerance_pct: 0.002
+  range_min_touch_count: 2
+  # Failed-breakout / BOS
+  breakout_threshold_atr_mult: 0.5
+  k_bars: 3
+  breakout_skepticism_factor: 0.8
+  # Volume (FR-17): confidence modifier only
+  volume_ma_multiplier: 1.0
+  volume_ma_bars: 20
+  low_volume_penalty: 0.7
+  # Per-setup defaults (time in sec)
+  spring_time_expiry_sec: 300
+  spring_time_in_trade_exit_sec: 120
+  upthrust_time_expiry_sec: 300
+  upthrust_time_in_trade_exit_sec: 120
+  bos_time_expiry_sec: 300
+  bos_time_in_trade_exit_sec: 120
+  default_time_horizon_sec: 300
 
 redis:
   host: "localhost"

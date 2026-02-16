@@ -31,7 +31,7 @@ class HeartbeatTestAgent(BaseAgent):
         pass
 
 
-AGENT_NAMES = ["data_pipeline", "ta_agent", "risk_manager", "executor", "narrative"]
+AGENT_NAMES = ["data_pipeline", "ta_agent", "risk_manager", "executor", "narrative", "learner"]
 
 
 class TestHeartbeatPipeline:

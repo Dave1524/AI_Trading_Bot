@@ -91,10 +91,15 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 - `src/data_pipeline/` — Polymarket Gamma client, Binance price feed, PipelineAgent (SPEC-001)
 - `src/openrouter/` — OpenRouter API wrapper, task routing, spend tracker (SPEC-007)
 - `src/hypotheses/` — Hypothesis evaluator (odds-lag, Wyckoff spring/upthrust, BOS+retest), STRAT-001
+- `src/playbook/` — Playbook (STRAT-002): try_playbook_signal, range/volume/candle helpers, setup invalidations
 - `src/edge_model/` — Cost model, break-even, EV validation, Monte Carlo gate (STRAT-003)
 - `src/narrative/` — Narrative Detection modules: sentiment (LLM), social_search (stub), signal_writer (SPEC-005)
 - `src/agents/narrative_agent.py` — NarrativeDetectionAgent (SPEC-005); async 30s timer loop, LLM sentiment via OpenRouter
 - `src/liquidity/` — Liquidity checker (eligibility, position cap, impact), slippage tracker (STRAT-004)
+- `src/learner/` — Meta-Learner (S-006): weight_updater, monte_carlo_runner, circuit_breaker, data_generator, baseline_backtester
+- `src/agents/learner_agent.py` — MetaLearnerAgent (S-006)
+- `src/executor/` — Executor (S-004): fusion, consumption_rule, slippage_check, trade_log_writer, clob_adapter (paper + mock)
+- `src/agents/executor_agent.py` — ExecutorAgent (S-004)
 - `tests/conftest.py` — Shared fixtures (fakeredis, sample contracts, config)
 - `config/defaults.yaml` — Canonical config defaults from SPEC-000 Appendix
 

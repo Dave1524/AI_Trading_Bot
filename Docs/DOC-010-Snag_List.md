@@ -19,6 +19,11 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 11 | Low | STRAT-004 | Slippage tracker per-market state isolated; no cross-market adaptive thresholds yet | MVP per STRAT-004; system-wide learning deferred to Phase 5 (Meta-Learner) |
 | 12 | Info | SPEC-003 | Exposure decay formula is MVP linear; refinement deferred to UAT | Documented in risk/exposure.py |
 | 13 | Info | SPEC-003 | trade:log:* discovered via SCAN; optional trade:log:index in SPEC-004 if SCAN slow at scale | Document in DOC-010; add index when Executor writes logs |
+| 14 | Info | STRAT-002 | Playbook volume confidence modifier (FR-17) is no-op until pipeline provides volume series | missing_volume_no_penalty=True; when volume available, low_volume_penalty applies |
+| 15 | Info | SPEC-006 | CLOB recording and replay backtester stubbed; full implementation when CLOB pipeline exists | DEV-PLAN-002a scope |
+| 16 | Info | SPEC-006 | Circuit breaker N (stable trades to resume) = 20 per config; exact threshold for "divergence" documented in DOC-004 | Revisit per product feedback |
+| 17 | Info | SPEC-004 | Paper outcome = random win/loss by signal probability; trade_id = `{market_id}:{timestamp_ms}`; document if formal MC-based outcome desired later | DOC-004 Session 13 |
+| 18 | Info | SPEC-004 | Estimated slippage in agent = 0 (paper); real slippage check requires liquidity/order book at submit; MockClobAdapter used in tests for slippage reject | E2E test_slippage_exceeds_one_percent_reject_100_percent |
 
 ## Resolved
 

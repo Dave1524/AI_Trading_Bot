@@ -17,6 +17,7 @@ from .narrative_signal import (
     SOURCE_FALLBACK,
     VALID_SOURCES,
 )
+from .learner_weights import LearnerWeights, WEIGHT_TA, WEIGHT_NARRATIVE, WEIGHT_LEARNER, WEIGHT_KEYS
 from .hypothesis import (
     SETUP_IDS,
     SETUP_REGISTRY,
@@ -70,4 +71,9 @@ __all__ = [
     "HYPOTHESIS_WYCKOFF_SPRING",
     "HYPOTHESIS_WYCKOFF_UPTHRUST",
     "HYPOTHESIS_BOS_RETEST",
+    "LearnerWeights",
+    "WEIGHT_TA",
+    "WEIGHT_NARRATIVE",
+    "WEIGHT_LEARNER",
+    "WEIGHT_KEYS",
 ]

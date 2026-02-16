@@ -19,6 +19,9 @@ from .schema import (
     HypothesisConfig,
     CostModelConfig,
     TAAgentConfig,
+    PlaybookConfig,
+    NarrativeAgentConfig,
+    ExecutorConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -69,6 +72,9 @@ _SECTION_CLASSES = {
     "hypotheses": HypothesisConfig,
     "cost_model": CostModelConfig,
     "ta_agent": TAAgentConfig,
+    "playbook": PlaybookConfig,
+    "narrative_agent": NarrativeAgentConfig,
+    "executor": ExecutorConfig,
 }
 
 
