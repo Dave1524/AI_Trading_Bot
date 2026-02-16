@@ -77,6 +77,22 @@ class TestConfigDefaults:
         assert cfg.cost_model.target_r_min == 0.2
         assert cfg.cost_model.target_r_max == 0.6
 
+    def test_ta_agent_defaults(self, default_config):
+        """SPEC-002: ta_agent section loads with canonical defaults."""
+        cfg = default_config
+        ta = cfg.ta_agent
+        assert ta.rsi_period == 14
+        assert ta.ema_fast_period == 9
+        assert ta.ema_slow_period == 21
+        assert ta.volume_lookback_bars == 20
+        assert ta.contrarian_enabled is True
+        assert ta.divergence_threshold_pct == 0.05
+        assert ta.max_latency_ms == 100
+        assert ta.fallback_indicators == ["rsi"]
+        assert ta.default_time_horizon_sec == 300
+        assert ta.default_order_intent == "MAKER_LIMIT"
+        assert ta.min_confidence_threshold == 0.58
+
 
 class TestEnvOverrides:
     def test_env_override_risk(self, monkeypatch):

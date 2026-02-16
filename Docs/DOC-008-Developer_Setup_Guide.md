@@ -1,8 +1,8 @@
 # PolyScalper AI — Developer Setup Guide
 
-**Purpose:** Get a new developer running the stack and tests quickly. No keys or secrets in repo.
+**Purpose:** Get new developer running stack and tests quickly. No keys/secrets in repo.
 
-**References:** [SPEC-008](./Architecture_Specs/SPEC-008-infrastructure-deployment.md), [SPEC-000](./Architecture_Specs/SPEC-000-architecture-foundation.md), [DOC-007 Integration Technical Document](./DOC-007-Integration_Technical_Document.md).
+**References:** S-008, S-000, DOC-007.
 
 ---
 
@@ -15,14 +15,7 @@
 | **Docker** (optional) | 20.x+ | Full-stack deployment; Redis + agents |
 | **Git** | — | Repository |
 
-### Optional (for full integration)
-
-| Requirement | Purpose |
-|-------------|---------|
-| **Node.js** (if using JS tooling) | Some Polymarket/CLOB clients |
-| **Polygon RPC URL** | TheGraph, Polymarket subgraph |
-| **OpenRouter API key** | LLM routing (TA regime, Narrative) |
-| **Polymarket wallet** | Live execution (paper mode does not require) |
+**Optional (for full integration):** Node.js (JS tooling), Polygon RPC URL, OpenRouter API key, Polymarket wallet (live execution only; paper mode doesn't need)
 
 ---
 
@@ -32,8 +25,8 @@
 AI_Trading_Bot/
 ├── Docs/                    # PRDs, specs, this guide
 │   ├── DOC-000-PRD-Index.md … DOC-010-Snag_List.md
-│   ├── Architecture_Specs/   # SPEC-000 through SPEC-008
-│   └── Strategy_Specs/      # STRAT-001 through STRAT-005
+│   ├── Architecture_Specs/   # S-000 through S-008
+│   └── Strategy_Specs/      # ST-001 through ST-005
 ├── src/                     # (Implementation)
 │   ├── agents/
 │   ├── pipeline/
@@ -60,11 +53,7 @@ Create `.env` from `.env.example`. **Never commit `.env` or any file containing 
 | `WALLET_PRIVATE_KEY` | For live only | User wallet (keystore or env); paper mode does not need |
 | `MODE` | No | `paper` (default) \| `backtest` \| `live` |
 
-### Config file
-
-Per SPEC-000, config uses canonical parameter names. Example location: `config/defaults.yaml` or env overrides. Key params (see SPEC-000 Appendix):
-
-- `max_position_pct`, `daily_loss_cap_pct`, `min_confidence_threshold`, `min_market_liquidity`, etc.
+**Config file:** Per S-000, config uses canonical parameter names. Example: `config/defaults.yaml` or env overrides. Key params: `max_position_pct`, `daily_loss_cap_pct`, `min_confidence_threshold`, `min_market_liquidity`, etc.
 
 ---
 
@@ -75,12 +64,10 @@ Per SPEC-000, config uses canonical parameter names. Example location: `config/d
 1. **Install Redis**
    ```bash
    # macOS (Homebrew)
-   brew install redis
-   brew services start redis
-
+   brew install redis && brew services start redis
+   
    # Linux (apt)
-   sudo apt install redis-server
-   sudo systemctl start redis
+   sudo apt install redis-server && sudo systemctl start redis
    ```
 
 2. **Clone and install**
@@ -102,7 +89,7 @@ Per SPEC-000, config uses canonical parameter names. Example location: `config/d
    ```bash
    # Single agent (e.g. Data Pipeline)
    python -m src.agents.data_pipeline
-
+   
    # Or via runner script
    python scripts/run_pipeline.py
    ```
@@ -124,7 +111,7 @@ MODE=paper docker-compose up
 
 ## 5. Running Tests
 
-Per [DOC-006-Testing_Strategy.md](./DOC-006-Testing_Strategy.md) and SPEC-000 NFR-08:
+Per DOC-006-Testing_Strategy.md and S-000 NFR-08:
 
 - **Unit:** `pytest tests/unit/`
 - **Integration:** `pytest tests/integration/` (requires Redis)
@@ -147,17 +134,13 @@ pytest tests/ --cov=src --cov-report=term-missing
 
 - **Default:** `MODE=paper` — Full pipeline runs; Executor logs only; no CLOB submit.
 - **Safe:** No real orders; Meta-Learner still receives trade log; learning loop exercises.
-- **Gate:** 500+ paper trades before live (per SPEC-000, STRAT-003).
+- **Gate:** 500+ paper trades before live (per S-000, ST-003).
 
 ---
 
 ## 7. Minimum Local Deployment
 
-Per PRD §1.2 and SPEC-008 NFR-02:
-
-- **CPU:** Quad-core
-- **RAM:** 8GB
-- **Network:** Stable broadband
+Per PRD §1.2 and S-008 NFR-02: **CPU:** Quad-core | **RAM:** 8GB | **Network:** Stable broadband
 
 ---
 
@@ -168,7 +151,7 @@ Per PRD §1.2 and SPEC-008 NFR-02:
 | Redis connection refused | Ensure Redis is running; check `REDIS_URL` |
 | OpenRouter timeout | Check API key; fallback to rule-based (LLM weight 0) |
 | Polymarket data stale | Check Polygon RPC; `stale_data_threshold` (30s) triggers halt |
-| Config not found | Use `config/defaults.yaml` or env; canonical names per SPEC-000 §9.2 |
+| Config not found | Use `config/defaults.yaml` or env; canonical names per S-000 §9.2 |
 | Keys in repo | Never commit `.env`; use `.env.example` as template |
 
 ---
@@ -177,9 +160,9 @@ Per PRD §1.2 and SPEC-008 NFR-02:
 
 | Goal | Document |
 |------|----------|
-| Understand system flows | [DOC-007 Integration Technical Document](./DOC-007-Integration_Technical_Document.md) |
-| Implement an agent | [Architecture_Specs/](./Architecture_Specs/) (SPEC-001 through SPEC-008) |
-| Strategy / signal contract | [Strategy_Specs/](./Strategy_Specs/), [DOC-003 Strategy PRD](./DOC-003-PolyScalper_Strategy_PRD.md) |
-| Testing at gates | [DOC-006 Testing Strategy](./DOC-006-Testing_Strategy.md) |
-| Phase order | [DOC-005 Roadmap](./DOC-005-Roadmap.md) |
-| Technical decisions | [ADRs/](./ADRs/) |
+| Understand system flows | DOC-007 Integration Technical Document |
+| Implement an agent | Architecture_Specs/ (S-001 through S-008) |
+| Strategy / signal contract | Strategy_Specs/, DOC-003 Strategy PRD |
+| Testing at gates | DOC-006 Testing Strategy |
+| Phase order | DOC-005 Roadmap |
+| Technical decisions | ADRs/ |

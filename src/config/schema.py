@@ -13,6 +13,7 @@ class RiskConfig:
     min_confidence_threshold: float = 0.58
     drawdown_circuit_breaker: float = 0.05
     stale_data_threshold_sec: int = 30
+    max_exposure_pct: float = 0.10  # max 10% capital at risk simultaneously
 
 
 @dataclass
@@ -105,6 +106,24 @@ class HypothesisConfig:
 
 
 @dataclass
+class TAAgentConfig:
+    """SPEC-002: Technical Analyst — indicators, contrarian, latency fallback."""
+    rsi_period: int = 14
+    ema_fast_period: int = 9
+    ema_slow_period: int = 21
+    volume_lookback_bars: int = 20
+    contrarian_enabled: bool = True
+    divergence_threshold_pct: float = 0.05
+    max_latency_ms: int = 100
+    fallback_indicators: list[str] = field(default_factory=lambda: ["rsi"])
+    default_time_horizon_sec: int = 300
+    default_order_intent: str = "MAKER_LIMIT"
+    min_confidence_threshold: float = 0.58
+    primary_price_feed: str = "btc"
+    price_interval: str = "1m"
+
+
+@dataclass
 class RedisConfig:
     host: str = "localhost"
     port: int = 6379
@@ -128,3 +147,4 @@ class GlobalConfig:
     data_pipeline: DataPipelineConfig = field(default_factory=DataPipelineConfig)
     hypotheses: HypothesisConfig = field(default_factory=HypothesisConfig)
     cost_model: CostModelConfig = field(default_factory=CostModelConfig)
+    ta_agent: TAAgentConfig = field(default_factory=TAAgentConfig)

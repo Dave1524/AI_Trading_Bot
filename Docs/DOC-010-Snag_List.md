@@ -17,6 +17,8 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 9 | Info | STRAT-001 | Hypothesis feature computation deterministic but MVP thresholds (odds_lag_min_move_bps=10, wyckoff_min_sweep_bps=15) not validated on live market data | Phase 2 UAT validated determinism; parameter tuning TBD in Phase 3+ when agents run |
 | 10 | Low | STRAT-003 | LLM cost cap enforcement in place but not yet integrated with TA/Narrative agents | Phase 2 defines model; agent integration in Phase 3 (SPEC-002, SPEC-005) |
 | 11 | Low | STRAT-004 | Slippage tracker per-market state isolated; no cross-market adaptive thresholds yet | MVP per STRAT-004; system-wide learning deferred to Phase 5 (Meta-Learner) |
+| 12 | Info | SPEC-003 | Exposure decay formula is MVP linear; refinement deferred to UAT | Documented in risk/exposure.py |
+| 13 | Info | SPEC-003 | trade:log:* discovered via SCAN; optional trade:log:index in SPEC-004 if SCAN slow at scale | Document in DOC-010; add index when Executor writes logs |
 
 ## Resolved
 

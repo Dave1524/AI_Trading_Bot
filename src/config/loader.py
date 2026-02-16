@@ -18,6 +18,7 @@ from .schema import (
     DataPipelineConfig,
     HypothesisConfig,
     CostModelConfig,
+    TAAgentConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -67,6 +68,7 @@ _SECTION_CLASSES = {
     "data_pipeline": DataPipelineConfig,
     "hypotheses": HypothesisConfig,
     "cost_model": CostModelConfig,
+    "ta_agent": TAAgentConfig,
 }
 
 

@@ -89,6 +89,17 @@ class RedisOperations:
             logger.error("sorted_set_trim failed for %s: %s", key, e)
             raise
 
+    def sorted_set_rev_range_by_rank(
+        self, key: str, start: int, end: int, withscores: bool = False
+    ) -> list:
+        """Get members by rank, highest score first (newest first for timestamp-scored sets).
+        Returns list of members, or list of (member, score) if withscores=True."""
+        try:
+            return self._r.zrevrange(key, start, end, withscores=withscores)
+        except redis.RedisError as e:
+            logger.error("sorted_set_rev_range_by_rank failed for %s: %s", key, e)
+            raise
+
     # --- List operations ---
 
     def list_push(self, key: str, value: str) -> None:
@@ -110,6 +121,24 @@ class RedisOperations:
             self._r.ltrim(key, start, end)
         except redis.RedisError as e:
             logger.error("list_trim failed for %s: %s", key, e)
+            raise
+
+    # --- Key scanning ---
+
+    def keys_scan(self, pattern: str, count: int = 100) -> list[str]:
+        """Scan for keys matching pattern. Bounded by count to stay within latency budget.
+        Used by Risk for trade:log:* discovery."""
+        try:
+            cursor = 0
+            keys: list[str] = []
+            while True:
+                cursor, batch = self._r.scan(cursor=cursor, match=pattern, count=count)
+                keys.extend(batch)
+                if cursor == 0 or len(keys) >= count:
+                    break
+            return keys[:count]
+        except redis.RedisError as e:
+            logger.error("keys_scan failed for %s: %s", pattern, e)
             raise
 
     # --- General ---

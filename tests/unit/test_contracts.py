@@ -6,7 +6,7 @@ from contracts import (
     CostModelInput, CostModelOutput,
     LiquiditySnapshot, LiquidityConfig,
     StrategySignal, InvalidationRules,
-    TradeLog,
+    TradeLog, RiskPortfolioState,
 )
 
 
@@ -151,3 +151,31 @@ class TestTradeLog:
         restored = TradeLog.from_redis_hash(h)
         assert restored.timestamp_fill is None
         assert restored.filled is False
+
+
+class TestRiskPortfolioState:
+    def test_redis_hash_round_trip(self):
+        state = RiskPortfolioState(
+            status="approved",
+            max_size_pct=0.003,
+            reason="ok",
+            timestamp=1700000000.0,
+        )
+        h = state.to_redis_hash()
+        restored = RiskPortfolioState.from_redis_hash(h)
+        assert restored.status == state.status
+        assert restored.max_size_pct == state.max_size_pct
+        assert restored.reason == state.reason
+        assert restored.timestamp == state.timestamp
+
+    def test_veto_round_trip(self):
+        state = RiskPortfolioState(
+            status="veto",
+            max_size_pct=0.0,
+            reason="daily_cap",
+            timestamp=1700000000.0,
+        )
+        h = state.to_redis_hash()
+        restored = RiskPortfolioState.from_redis_hash(h)
+        assert restored.status == "veto"
+        assert restored.reason == "daily_cap"

@@ -5,6 +5,7 @@ from .cost_model import CostModelInput, CostModelOutput
 from .liquidity import LiquiditySnapshot, LiquidityConfig, SlippageRecord, LiquidityCheckResult
 from .signal import StrategySignal, InvalidationRules
 from .trade_log import TradeLog
+from .risk_portfolio import RiskPortfolioState
 from .hypothesis import (
     SETUP_IDS,
     SETUP_REGISTRY,
@@ -35,6 +36,7 @@ __all__ = [
     "StrategySignal",
     "InvalidationRules",
     "TradeLog",
+    "RiskPortfolioState",
     "SETUP_IDS",
     "SETUP_REGISTRY",
     "Hypothesis",

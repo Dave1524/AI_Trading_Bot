@@ -10,6 +10,7 @@ risk:
   min_confidence_threshold: 0.58       # min aggregated confidence to trade
   drawdown_circuit_breaker: 0.05       # 5% 24h drawdown -> safe mode
   stale_data_threshold_sec: 30         # halt if data older than 30s
+  max_exposure_pct: 0.10               # max 10% capital at risk simultaneously
 
 liquidity:
   min_liquidity_usd: 5000.0            # $5k min within 2% of mid
@@ -64,6 +65,22 @@ cost_model:
   payoff_fraction: 0.9           # binary win payoff; Polymarket may need calibration
   target_r_min: 0.2
   target_r_max: 0.6
+
+ta_agent:
+  rsi_period: 14
+  ema_fast_period: 9
+  ema_slow_period: 21
+  volume_lookback_bars: 20
+  contrarian_enabled: true
+  divergence_threshold_pct: 0.05   # 5% divergence triggers contrarian
+  max_latency_ms: 100
+  fallback_indicators:
+    - rsi
+  default_time_horizon_sec: 300     # 5 minutes
+  default_order_intent: MAKER_LIMIT
+  min_confidence_threshold: 0.58     # From SPEC-000
+  primary_price_feed: btc
+  price_interval: 1m
 
 hypotheses:
   odds_lag_min_move_bps: 10.0

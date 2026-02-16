@@ -129,3 +129,56 @@ def sample_liquidity_snapshot():
         depth_bps=50.0,
         imbalance=0.6,
     )
+
+
+@pytest.fixture
+def sample_trade_logs_24h(sample_trade_log):
+    """Trade logs for 24h window (daily loss / drawdown)."""
+    import time
+    now = time.time()
+    logs = []
+    for i in range(3):
+        log = TradeLog(
+            market_id=f"m{i}",
+            direction="YES",
+            size=10.0,
+            outcome=TradeOutcome.WIN if i % 2 == 0 else TradeOutcome.LOSS,
+            pnl_pct=0.01 if i % 2 == 0 else -0.005,
+            timestamp_placed=now - 3600 * (3 - i),
+            expected_cost_bps=50.0,
+            realized_cost_bps=50.0,
+            order_intent=OrderIntent.MAKER_LIMIT,
+            filled=True,
+            timestamp_fill=now - 3600 * (3 - i),
+        )
+        logs.append(log)
+    return logs
+
+
+@pytest.fixture
+def sample_trade_logs_15min():
+    """Trade logs for 15 min window (consecutive loss cooldown)."""
+    import time
+    now = time.time()
+    return [
+        TradeLog(
+            market_id=f"m{i}",
+            direction="YES",
+            size=10.0,
+            outcome=TradeOutcome.LOSS,
+            pnl_pct=-0.01,
+            timestamp_placed=now - (5 - i) * 60,
+            expected_cost_bps=50.0,
+            realized_cost_bps=50.0,
+            order_intent=OrderIntent.MAKER_LIMIT,
+            filled=True,
+            timestamp_fill=now - (5 - i) * 60,
+        )
+        for i in range(5)
+    ]
+
+
+@pytest.fixture
+def risk_portfolio_key():
+    from redis_layer.keys import risk_portfolio
+    return risk_portfolio()

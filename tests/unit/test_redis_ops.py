@@ -51,6 +51,14 @@ class TestSortedSetOperations:
         count = redis_client.client.zcard("test:zset")
         assert count == 5
 
+    def test_sorted_set_rev_range_by_rank(self, redis_ops):
+        """Get members by rank, highest score first (for TA price history)."""
+        redis_ops.sorted_set_add("test:zrev", {"a": 1.0, "b": 2.0, "c": 3.0})
+        rev = redis_ops.sorted_set_rev_range_by_rank("test:zrev", 0, 1, withscores=True)
+        assert len(rev) == 2
+        assert rev[0][0] == "c" and rev[0][1] == 3.0
+        assert rev[1][0] == "b" and rev[1][1] == 2.0
+
 
 class TestListOperations:
     def test_list_push_and_range(self, redis_ops):
@@ -72,6 +80,21 @@ class TestListOperations:
         redis_ops.list_trim("test:list", -3, -1)
         result = redis_ops.list_range("test:list")
         assert result == ["c", "d", "e"]
+
+
+class TestKeysScan:
+    def test_keys_scan_finds_matching_keys(self, redis_ops):
+        redis_ops.hash_set("trade:log:t1", {"market_id": "m1", "timestamp_placed": "100"})
+        redis_ops.hash_set("trade:log:t2", {"market_id": "m2", "timestamp_placed": "101"})
+        redis_ops.string_set("other:key", "x")
+        keys = redis_ops.keys_scan("trade:log:*", count=10)
+        assert len(keys) == 2
+        assert "trade:log:t1" in keys
+        assert "trade:log:t2" in keys
+
+    def test_keys_scan_empty_pattern_returns_empty(self, redis_ops):
+        keys = redis_ops.keys_scan("trade:log:*", count=10)
+        assert keys == []
 
 
 class TestGeneralOperations:
