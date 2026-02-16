@@ -22,8 +22,9 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 14 | Info | STRAT-002 | Playbook volume confidence modifier (FR-17) is no-op until pipeline provides volume series | missing_volume_no_penalty=True; when volume available, low_volume_penalty applies |
 | 15 | Info | SPEC-006 | CLOB recording and replay backtester stubbed; full implementation when CLOB pipeline exists | DEV-PLAN-002a scope |
 | 16 | Info | SPEC-006 | Circuit breaker N (stable trades to resume) = 20 per config; exact threshold for "divergence" documented in DOC-004 | Revisit per product feedback |
-| 17 | Info | SPEC-004 | Paper outcome = random win/loss by signal probability; trade_id = `{market_id}:{timestamp_ms}`; document if formal MC-based outcome desired later | DOC-004 Session 13 |
+| 17 | Info | SPEC-004 | Paper outcome = random win/loss by signal probability; trade_id = `{market_id}:{timestamp_ms}`; document if formal MC-based outcome desired later | DOC-004 Session 13. **Paper PnL is simulated** (outcome drawn from signal probability each cycle), not backtest-quality; interpret Phase 5 metrics accordingly (DOC-017 Fix Now #2). |
 | 18 | Info | SPEC-004 | Estimated slippage in agent = 0 (paper); real slippage check requires liquidity/order book at submit; MockClobAdapter used in tests for slippage reject | E2E test_slippage_exceeds_one_percent_reject_100_percent |
+| 19 | Info | SPEC-004 | **Broker reconciliation (design):** When a real CLOB adapter is added, Executor SHALL reconcile open orders/positions vs broker state every cycle (or every N cycles) and align Risk/Executor state to broker; paper mode unchanged. No code change in Phase 5 (DOC-017 Fix Now #5). | DOC-002 PRD 4.2a |
 
 ## Resolved
 

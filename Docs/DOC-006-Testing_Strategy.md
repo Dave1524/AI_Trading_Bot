@@ -185,17 +185,26 @@ Each phase has a gate. The structure below defines what we build at each gate. *
 | **Prerequisites** | Meta-Learner (CLOB replay, Monte Carlo); Executor (paper + live path); trade log contract |
 | **In place** | Full pipeline in paper mode; 500+ paper trades; 100-trade reliability gate (0 errors); Monte Carlo pass |
 | **Performance bar** | Critical path < 500ms; Executor fusion < 100ms; paper mode logs only |
-| **UAT scenarios** | *Defined when Phase 5 gate is reached* |
+| **UAT scenarios** | See [UAT/DOC-018-Phase5-UAT.md](UAT/DOC-018-Phase5-UAT.md) for full runbook. |
 
-**UAT template (to fill at gate review):**
+**UAT scenarios:**
 
 | # | Scenario | Expected outcome | Pass? |
 |---|----------|------------------|-------|
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
-| 4 | | | |
-| 5 | | | |
+| 1 | End-to-end: signals → orders → fills → trade log (paper mode) | Executor writes trade:log:*; no CLOB submit | |
+| 2 | Critical path < 500ms | Executor cycle completes in under 500ms | |
+| 3 | 500+ paper trades completed | One cycle produces ≥ 500 trade log entries | |
+| 4 | Win rate > break-even (53–54%) over 500 trades | Win rate ≥ 53% with deterministic seed | |
+| 5 | Monte Carlo 95th %ile EV > 0 | Gate passes with positive-EV logs; fails when below break-even | |
+| 6 | 100-trade reliability: zero unrecoverable errors | No exceptions; ≥ 100 trade logs in one cycle | |
+| 7 | CLOB/signing validated (testnet or mock) | All CLOB adapter unit tests pass; idempotency, slippage | |
+| 8 | Executor enforces ev_after_costs_bps > min_buffer | Consumption rule rejects when at or below buffer | |
+| 9 | Slippage > 1% reject; no trade log from that path | Zero trade log when mock returns slippage > 1% | |
+| 10 | Signal fusion: weighted voting and confidence threshold | Fusion uses weights; abstain ≤ 0.58; one decision per market | |
+| 11 | Trade log contract for Meta-Learner | Trade log Hash has required fields; round-trip and Redis write | |
+| 12 | Meta-Learner reads trade log and writes weights | Learner updates learner:weights:current; integration tests pass | |
+
+**UAT log:** [UAT/DOC-019-Phase5-UAT-Log.md](UAT/DOC-019-Phase5-UAT-Log.md)
 
 ---
 

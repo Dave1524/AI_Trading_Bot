@@ -210,16 +210,16 @@ class TradeLog:
 
 ### Phase 5 — Backtester & Executor
 
-**Gate:** 500+ paper trades, go-live criteria met. **Plans (one spec per session):** [Phase 5 overview](dev-plans/DEV-PLAN-002-Phase5-Backtester-Executor.md), [SPEC-006 only](dev-plans/DEV-PLAN-002a-SPEC-006-Meta-Learner-Backtester.md), [SPEC-004 only](dev-plans/DEV-PLAN-002b-SPEC-004-Trader-Executor.md).
+**Gate:** 500+ paper trades, go-live criteria met. **Plans (one spec per session):** [Phase 5 overview](dev-plans/DEV-PLAN-002-Phase5-Backtester-Executor.md), [SPEC-006 only](dev-plans/DEV-PLAN-002a-SPEC-006-Meta-Learner-Backtester.md), [SPEC-004 only](dev-plans/DEV-PLAN-002b-SPEC-004-Trader-Executor.md). Paper PnL is **simulated** (outcome = random by signal probability per DOC-010 #17), not backtest-quality; see [DOC-017](DOC-017-Improvement-Development-Plan.md) Fix Now #2.
 
 | # | Check | Test Command | Pass? |
 |---|-------|-------------|-------|
 | 1 | End-to-end: signals → orders → fills → trade log | `pytest tests/e2e/test_full_pipeline.py` | YES |
-| 2 | Critical path < 500ms | `pytest tests/e2e/test_full_pipeline.py -k latency` | |
-| 3 | 500+ paper trades completed | `pytest tests/e2e/test_paper_trading.py -k trade_count` | |
-| 4 | Win rate > break-even (53-54%) over 500 trades | `pytest tests/e2e/test_paper_trading.py -k win_rate` | |
-| 5 | Monte Carlo 95th %ile EV > 0 | `pytest tests/e2e/test_monte_carlo.py` | |
-| 6 | 100-trade reliability: zero unrecoverable errors | `pytest tests/e2e/test_reliability.py` | |
+| 2 | Critical path < 500ms | `pytest tests/e2e/test_full_pipeline.py -k latency` | YES |
+| 3 | 500+ paper trades completed | `pytest tests/e2e/test_paper_trading.py -k trade_count` | YES |
+| 4 | Win rate > break-even (53-54%) over 500 trades | `pytest tests/e2e/test_paper_trading.py -k win_rate` | YES |
+| 5 | Monte Carlo 95th %ile EV > 0 | `pytest tests/e2e/test_monte_carlo.py` | YES |
+| 6 | 100-trade reliability: zero unrecoverable errors | `pytest tests/e2e/test_reliability.py` | YES |
 | 7 | CLOB/signing validated (testnet or mock) | `pytest tests/unit/test_clob_adapter.py` | YES |
 | 8 | Executor enforces `ev_after_costs_bps > min_buffer` | `pytest tests/unit/test_executor_consumption_rule.py` | YES |
 
@@ -290,4 +290,5 @@ Updated after each session.
 
 **Before Coding:** Read target spec, CLAUDE.md, DOC-004, existing `src/contracts/`, create session plan  
 **During Coding:** Build against AC, use contracts from `src/contracts/`, write tests alongside code, run pytest  
-**After Coding:** Update `src/contracts/` if needed, run full test suite, update DOC-004 (§5 log, §4 infra, §3 gates), update DOC-009, update CLAUDE.md
+**After Coding:** Update `src/contracts/` if needed, run full test suite, update DOC-004 (§5 log, §4 infra, §3 gates), update DOC-009, update CLAUDE.md  
+**After Coding (or when planning Phase 5 sign-off):** Check [DOC-017 Improvement Development Plan](DOC-017-Improvement-Development-Plan.md) for fix-now tasks and post-MVP backlog.

@@ -1,5 +1,7 @@
 """E2E: Data → TA → Risk → Executor; trade log; paper mode; slippage reject (AC-04, AC-06)."""
 
+import time
+
 import pytest
 from contracts import (
     StrategySignal,
@@ -77,3 +79,14 @@ class TestFullPipelineExecutor:
         agent.run_cycle()
         keys = redis_ops.keys_scan("trade:log:*", count=20)
         assert len(keys) == 0
+
+    def test_critical_path_latency_under_500ms(self, redis_client, default_config, redis_ops):
+        """Phase 5 gate 2 (NFR-01): Executor cycle completes in under 500ms when Redis is pre-seeded."""
+        default_config.data_pipeline.market_ids = ["m1"]
+        _seed_pipeline(redis_ops, "m1", ev_bps=10.0)
+        agent = ExecutorAgent(config=default_config, redis_client=redis_client)
+        agent._initialize()
+        start = time.perf_counter()
+        agent.run_cycle()
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        assert elapsed_ms < 500, f"Executor cycle took {elapsed_ms:.1f}ms (budget 500ms)"

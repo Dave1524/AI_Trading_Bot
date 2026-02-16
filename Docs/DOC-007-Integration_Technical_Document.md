@@ -64,6 +64,8 @@ The critical path is the synchronous decision pipeline. **Total budget: &lt; 500
 | 4 | Risk check | &lt; 50ms | REJECT |
 | 5 | Signal fusion + decision | &lt; 100ms | Abstain if incomplete |
 
+**Latency overrun and data feed failure:** On critical-path latency overrun or data feed failure (e.g. staleness &gt; 30s), the system **skips the cycle** or **abstains** (no new trades). Data Pipeline sets `system:data_stale`; TA, Risk, and Executor all check it and skip or veto. Optional redundant price source is post-MVP (DOC-017).
+
 ---
 
 ## 3. Sequence Diagram: One Decision Cycle

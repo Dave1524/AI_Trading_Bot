@@ -3,7 +3,7 @@
 import pytest
 from contracts import StrategySignal, NarrativeSignal, LearnerWeights
 from contracts import MarketState, OrderIntent, InvalidationRules
-from contracts import BIAS_YES, BIAS_NEUTRAL, SOURCE_LLM, SOURCE_FALLBACK
+from contracts import BIAS_YES, BIAS_NO, BIAS_NEUTRAL, SOURCE_LLM, SOURCE_FALLBACK
 
 from executor.fusion import fuse_signal, FusedSignal
 
@@ -97,4 +97,23 @@ class TestFuseSignal:
         weights = LearnerWeights(ta=1.0, narrative=0.0, learner=0.0)
         result = fuse_signal(ta, nar, weights)
         assert result.confidence == 0.70
+        assert result.direction == "YES"
+
+    def test_narrative_disagrees_with_ta_ignores_narrative_weight(self):
+        """DOC-017 Fix Now #4: When Narrative weight > 0 but bias disagrees with TA, use TA only."""
+        ta = _ta_signal(confidence=0.60, direction="YES")
+        nar = _narrative(bias=BIAS_NO, confidence=0.90)
+        weights = LearnerWeights(ta=0.6, narrative=0.4, learner=0.0)
+        result = fuse_signal(ta, nar, weights, min_confidence_threshold=0.58)
+        assert result.confidence == 0.60
+        assert result.direction == "YES"
+
+    def test_narrative_neutral_uses_narrative_weight(self):
+        """When Narrative is NEUTRAL, it contributes to fused confidence."""
+        ta = _ta_signal(confidence=0.60, direction="YES")
+        nar = _narrative(bias=BIAS_NEUTRAL, confidence=0.80)
+        weights = LearnerWeights(ta=0.6, narrative=0.4, learner=0.0)
+        result = fuse_signal(ta, nar, weights, min_confidence_threshold=0.58)
+        expected_conf = (0.60 * 0.6 + 0.80 * 0.4) / (0.6 + 0.4)
+        assert result.confidence == pytest.approx(expected_conf)
         assert result.direction == "YES"

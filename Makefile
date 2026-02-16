@@ -1,16 +1,34 @@
-.PHONY: test test-unit test-integration coverage lint clean
+.PHONY: test test-unit test-integration test-phase5-uat coverage lint clean
+
+# Prefer venv python when present (pyproject.toml sets pythonpath)
+PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 test:
-	python3 -m pytest tests/ -v
+	$(PYTHON) -m pytest tests/ -v
 
 test-unit:
-	python3 -m pytest tests/unit/ -v
+	$(PYTHON) -m pytest tests/unit/ -v
 
 test-integration:
-	python3 -m pytest tests/integration/ -v
+	$(PYTHON) -m pytest tests/integration/ -v
+
+# Phase 5 UAT: Backtester & Executor (DOC-018, DOC-006 §4 Phase 5)
+test-phase5-uat:
+	$(PYTHON) -m pytest \
+		tests/e2e/test_full_pipeline.py \
+		tests/e2e/test_paper_trading.py \
+		tests/e2e/test_monte_carlo.py \
+		tests/e2e/test_reliability.py \
+		tests/unit/test_clob_adapter.py \
+		tests/unit/test_executor_consumption_rule.py \
+		tests/unit/test_executor_fusion.py \
+		tests/unit/test_executor_trade_log_writer.py \
+		tests/unit/test_executor_slippage.py \
+		tests/integration/test_learner_agent.py \
+		-v
 
 coverage:
-	python3 -m pytest tests/ --cov=src --cov-report=term-missing --cov-fail-under=80
+	$(PYTHON) -m pytest tests/ --cov=src --cov-report=term-missing --cov-fail-under=80
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; true

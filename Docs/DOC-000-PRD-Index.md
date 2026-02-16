@@ -19,6 +19,7 @@ Master index for project documentation. All core docs use the **DOC-XXX** number
 | **DOC-010** | [Snag List](DOC-010-Snag_List.md) | Open issues, tech debt, deviations |
 | **DOC-011** | [Phase 1 UAT](UAT/DOC-011-Phase1-UAT.md) | Phase 1 UAT runbook and scenarios |
 | **DOC-012** | [Phase 1 UAT Log](UAT/DOC-012-Phase1-UAT-Log.md) | Phase 1 UAT outcomes log |
+| **DOC-017** | [Improvement Development Plan](DOC-017-Improvement-Development-Plan.md) | Phase 5 hardening (fix now) and post-MVP backlog |
 | — | [Architecture_Specs](Architecture_Specs/README.md) | SPEC-000 through SPEC-008 (agents, pipeline, infra) |
 | — | [Strategy_Specs](Strategy_Specs/README.md) | STRAT-001 through STRAT-005 (signal contract, playbook, metrics) |
 | — | [ADRs](ADRs/README.md) | Architecture Decision Records (ADR-001 … ADR-004) |
@@ -32,5 +33,6 @@ Master index for project documentation. All core docs use the **DOC-XXX** number
 | **[DOC-006 Testing Strategy](DOC-006-Testing_Strategy.md)** | Testing approach, gate types, phase-by-phase UAT framework; gate-specific scenarios built when each phase is reached |
 | **[DOC-007 Integration Technical Document](DOC-007-Integration_Technical_Document.md)** | System flows, sequence diagrams, integration map, failure cascade; bridges specs and implementation |
 | **[DOC-008 Developer Setup Guide](DOC-008-Developer_Setup_Guide.md)** | Prerequisites, env vars, local setup, Docker, running tests; onboarding for new developers |
+| **[DOC-017 Improvement Development Plan](DOC-017-Improvement-Development-Plan.md)** | Phase 5 hardening (fix-now tasks) and post-MVP backlog when planning sign-off or future work |
 
 The combined **DOC-001** ([PolyScalper_AI_PRD_v2](DOC-001-PolyScalper_AI_PRD_v2.md)) remains the single source of truth; DOC-002 and DOC-003 are derived from it for efficient spec workflow.

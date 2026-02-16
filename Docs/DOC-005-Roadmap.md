@@ -63,6 +63,8 @@ Concise, task-driven sequence across Architecture and Strategy specs. Strategy f
 
 **Gate:** End-to-end: signals → orders → fills → trade log. Run backtest and paper trading to satisfy go-live gate: 500 trades, CLOB/signing validated, Monte Carlo break-even (95th %ile) per S-000 NFR-09.
 
+Phase 5 hardening and post-MVP backlog: see [DOC-017](DOC-017-Improvement-Development-Plan.md).
+
 ---
 
 ## Phase 6 — Metrics & Infrastructure

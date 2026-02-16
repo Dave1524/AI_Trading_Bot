@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from contracts import LearnerWeights, NarrativeSignal, StrategySignal
+from contracts import BIAS_NEUTRAL, LearnerWeights, NarrativeSignal, StrategySignal
 
 
 @dataclass
@@ -23,8 +23,11 @@ def fuse_signal(
     """Fuse TA and optional Narrative signals with learner weights; one decision per market.
 
     - No TA signal -> abstain (direction=None).
-    - Fused confidence = weighted average of TA and Narrative confidence when both present;
-      otherwise TA confidence (narrative weight 0 is ok).
+    - When Narrative weight > 0: use Narrative only when TA and Narrative agree (same direction)
+      or Narrative is NEUTRAL; otherwise treat narrative weight as 0 (DOC-001: do not allow
+      LLM to bypass rule-based checks).
+    - Fused confidence = weighted average of TA and Narrative confidence when both present
+      and Narrative passes verification; otherwise TA confidence only.
     - If fused confidence <= min_confidence_threshold -> abstain.
     - Direction and probability come from TA signal when not abstaining.
     """
@@ -37,7 +40,13 @@ def fuse_signal(
     ta_prob = ta_signal.probability
     ta_direction = ta_signal.direction
 
+    use_narrative = False
     if narrative_signal is not None and w_nar > 0:
+        nar_bias = narrative_signal.bias
+        if nar_bias == BIAS_NEUTRAL or nar_bias == ta_direction:
+            use_narrative = True
+
+    if use_narrative:
         nar_conf = narrative_signal.confidence
         total_w = w_ta + w_nar
         fused_confidence = (ta_conf * w_ta + nar_conf * w_nar) / total_w
