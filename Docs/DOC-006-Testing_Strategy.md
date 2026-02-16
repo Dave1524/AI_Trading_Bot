@@ -98,13 +98,22 @@ Each phase has a gate. The structure below defines what we build at each gate. *
 | **Performance bar** | Hypothesis evaluation deterministic; cost computation per STRAT-003 |
 | **UAT scenarios** | *Defined when Phase 2 gate is reached* |
 
-**UAT template (to fill at gate review):**
+**UAT scenarios:** See [UAT/DOC-013-Phase2-UAT.md](UAT/DOC-013-Phase2-UAT.md) for full runbook.
 
 | # | Scenario | Expected outcome | Pass? |
 |---|----------|------------------|-------|
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
+| 1 | Hypothesis evaluator deterministic output (STRAT-001 AC-01, AC-06) | 4 hypotheses evaluated; same input → same features/active; all setup_ids in registry | |
+| 2 | No hypothesis activates when market_state undefined (STRAT-001 AC-05) | All hypotheses return active=False; no signal emitted | |
+| 3 | Hypothesis drop on negative net EV (STRAT-001 AC-04) | Negative net_ev_bps over ≥500 trades → flagged for drop; below sample min → not dropped | |
+| 4 | Cost model computes expected_cost_bps (STRAT-003 AC-01) | expected_cost_bps = sum of components; hand-calc verified; maker/taker fees correct | |
+| 5 | Cost model edge cases (STRAT-003 §6) | Empty book → rejected; impact over bound → rejected; zero liquidity → rejected | |
+| 6 | Break-even and EV validation (STRAT-003 AC-02) | p_break_even increases with cost; ev_ok True only when p > p_break_even | |
+| 7 | Liquidity eligibility + position cap (STRAT-004 AC-01, AC-02) | $4k market rejected; $150 position on $10k capped to $100 | |
+| 8 | Slippage 25% threshold increase (STRAT-004 AC-03) | 1.2% avg slippage → breach; $5k → $6.25k threshold; previously-OK market rejected | |
+| 9 | Impact estimation and rejection (STRAT-004 AC-04) | Impact >0.5% → rejected; boundary 0.5% → passes | |
+| 10 | Per-market config stricter settings (STRAT-004 AC-05) | Thin market override applied; global defaults used without override | |
+
+**UAT log:** [UAT/DOC-014-Phase2-UAT-Log.md](UAT/DOC-014-Phase2-UAT-Log.md)
 
 ---
 

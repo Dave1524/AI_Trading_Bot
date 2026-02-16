@@ -16,6 +16,8 @@ from .schema import (
     LoggingConfig,
     RedisConfig,
     DataPipelineConfig,
+    HypothesisConfig,
+    CostModelConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -48,6 +50,10 @@ _ENV_OVERRIDES: dict[str, tuple[str, str, type]] = {
     "REDIS_PORT": ("redis", "port", int),
     "REDIS_DB": ("redis", "db", int),
     "REDIS_PASSWORD": ("redis", "password", str),
+    "FEE_BPS_MAKER": ("cost_model", "fee_bps_maker", float),
+    "FEE_BPS_TAKER": ("cost_model", "fee_bps_taker", float),
+    "GAS_USD_PER_TRADE": ("cost_model", "gas_usd_per_trade", float),
+    "PAYOFF_FRACTION": ("cost_model", "payoff_fraction", float),
 }
 
 _SECTION_CLASSES = {
@@ -59,6 +65,8 @@ _SECTION_CLASSES = {
     "logging": LoggingConfig,
     "redis": RedisConfig,
     "data_pipeline": DataPipelineConfig,
+    "hypotheses": HypothesisConfig,
+    "cost_model": CostModelConfig,
 }
 
 
@@ -78,6 +86,14 @@ def _validate_config(config: GlobalConfig) -> None:
         raise ValueError(f"critical_path_budget_ms must be positive, got {config.system.critical_path_budget_ms}")
     if config.llm.llm_daily_spend_cap_usd < 0:
         raise ValueError(f"llm_daily_spend_cap_usd must be non-negative, got {config.llm.llm_daily_spend_cap_usd}")
+    if not (0 < config.cost_model.payoff_fraction <= 1):
+        raise ValueError(
+            f"payoff_fraction must be in (0, 1], got {config.cost_model.payoff_fraction}"
+        )
+    if config.cost_model.gas_usd_per_trade < 0:
+        raise ValueError(
+            f"gas_usd_per_trade must be non-negative, got {config.cost_model.gas_usd_per_trade}"
+        )
 
 
 def load_config(path: str | Path | None = None) -> GlobalConfig:

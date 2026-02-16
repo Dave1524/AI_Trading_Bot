@@ -20,13 +20,14 @@ Concise, task-driven sequence across Architecture and Strategy specs. Strategy f
 
 ## Phase 2 — Strategy Foundations (no execution)
 
-| Order | Spec | Task |
-|-------|------|------|
-| 4 | **STRAT-001** | Define and implement alpha hypotheses validation (odds-lag, Wyckoff spring/upthrust, BOS+retest); detection rules + measurable features. |
-| 5 | **STRAT-003** | Implement edge model: runtime cost (spread, fees, slippage, impact, gas), EV/break-even, Monte Carlo gate, LLM cost cap. |
-| 6 | **STRAT-004** | Implement liquidity rules: min liquidity >$5k, 1% position cap, slippage monitoring, impact <0.5% rejection, per-market config. |
+| Order | Spec | Task | Status |
+|-------|------|------|--------|
+| 4 | **STRAT-001** | Define and implement alpha hypotheses validation (odds-lag, Wyckoff spring/upthrust, BOS+retest); detection rules + measurable features. | ✅ DONE |
+| 5 | **STRAT-003** | Implement edge model: runtime cost (spread, fees, slippage, impact, gas), EV/break-even, Monte Carlo gate, LLM cost cap. | ✅ DONE |
+| 6 | **STRAT-004** | Implement liquidity rules: min liquidity >$5k, 1% position cap, slippage monitoring, impact <0.5% rejection, per-market config. | ✅ DONE |
 
 **Gate:** Cost model and liquidity checks can run per market/cycle; no orders yet.
+**UAT:** [DOC-013-Phase2-UAT.md](./UAT/DOC-013-Phase2-UAT.md) — **PASSED** (2026-02-16, 64/64 tests, 0.03s)
 
 ---
 

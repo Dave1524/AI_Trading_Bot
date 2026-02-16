@@ -1,6 +1,7 @@
 """Liquidity contracts (STRAT-004)."""
 
 from dataclasses import dataclass, asdict, field
+from typing import Optional
 
 
 @dataclass
@@ -36,3 +37,33 @@ class LiquidityConfig:
     slippage_rolling_window_trades: int = 50
     slippage_alert_pct: float = 0.01
     liquidity_increase_on_breach_multiplier: float = 1.25
+
+
+@dataclass
+class SlippageRecord:
+    """Per-trade slippage record for rolling window monitoring (STRAT-004 §5)."""
+    trade_id: str
+    expected_fill_price: float
+    actual_fill_price: float
+    slippage_pct: float  # abs(actual - expected) / expected
+
+    @classmethod
+    def from_prices(cls, trade_id: str, expected: float, actual: float) -> "SlippageRecord":
+        if expected <= 0:
+            slippage_pct = 0.0
+        else:
+            slippage_pct = abs(actual - expected) / expected
+        return cls(
+            trade_id=trade_id,
+            expected_fill_price=expected,
+            actual_fill_price=actual,
+            slippage_pct=slippage_pct,
+        )
+
+
+@dataclass
+class LiquidityCheckResult:
+    """Output of liquidity eligibility check (STRAT-004 §5 API contract)."""
+    allowed: bool
+    reason: str  # "" if allowed, else description
+    capped_size: Optional[float] = None  # reduced position size if cap applied

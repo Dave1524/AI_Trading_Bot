@@ -13,8 +13,15 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 5 | Info | SPEC-000 | `utils/logging.py` agent_name record factory not fully tested | Edge case; low priority |
 | 6 | Low | SPEC-001 | Polymarket Gamma API `condition_ids` param format unverified | When `market_ids` config used, `/markets` called with array; verify against real API |
 | 7 | Low | SPEC-001 | E2E with real Gamma API + Binance WebSocket deferred | Plan listed as optional; integration tests use mocks only |
+| 8 | Info | STRAT-003 | p_break_even formula and gas_usd_per_trade are MVP; Polymarket payoff calibration and gas lifecycle source open (spec §10 Q1, Q2) | Documented in code; revisit when calibrating to live data |
+| 9 | Info | STRAT-001 | Hypothesis feature computation deterministic but MVP thresholds (odds_lag_min_move_bps=10, wyckoff_min_sweep_bps=15) not validated on live market data | Phase 2 UAT validated determinism; parameter tuning TBD in Phase 3+ when agents run |
+| 10 | Low | STRAT-003 | LLM cost cap enforcement in place but not yet integrated with TA/Narrative agents | Phase 2 defines model; agent integration in Phase 3 (SPEC-002, SPEC-005) |
+| 11 | Low | STRAT-004 | Slippage tracker per-market state isolated; no cross-market adaptive thresholds yet | MVP per STRAT-004; system-wide learning deferred to Phase 5 (Meta-Learner) |
 
 ## Resolved
 
 | # | Spec | Item | Resolution | Date |
 |---|------|------|------------|------|
+| 1 | STRAT-001 | Hypothesis evaluator active/inactive logic missing | Implemented; determinism verified in Phase 2 UAT (TestDeterminism) | 2026-02-16 |
+| 2 | STRAT-003 | Cost model expected_cost_bps computation incomplete | Implemented; hand-calc verified in Phase 2 UAT (test_compute_cost_hand_calculation_taker) | 2026-02-16 |
+| 3 | STRAT-004 | Liquidity eligibility and position cap logic missing | Implemented; all 10 acceptance criteria validated in Phase 2 UAT | 2026-02-16 |

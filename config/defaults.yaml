@@ -57,6 +57,26 @@ data_pipeline:
   market_ids: []
   price_history_max_points: 1000
 
+cost_model:
+  fee_bps_maker: 0.0
+  fee_bps_taker: 10.0
+  gas_usd_per_trade: 0.01        # conservative place/cancel/settle estimate
+  payoff_fraction: 0.9           # binary win payoff; Polymarket may need calibration
+  target_r_min: 0.2
+  target_r_max: 0.6
+
+hypotheses:
+  odds_lag_min_move_bps: 10.0
+  odds_lag_imbalance_min: 0.35
+  odds_lag_imbalance_max: 0.65
+  wyckoff_min_sweep_bps: 15.0
+  wyckoff_min_reclaim_ratio: 0.5
+  wyckoff_min_bars: 5
+  bos_min_break_bps: 20.0
+  bos_min_retest_ratio: 0.5
+  bos_min_bars: 5
+  min_price_bars: 10
+
 redis:
   host: "localhost"
   port: 6379

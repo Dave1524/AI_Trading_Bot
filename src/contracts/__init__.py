@@ -2,9 +2,24 @@
 
 from .enums import MarketState, OrderIntent, TradeOutcome, AgentStatus
 from .cost_model import CostModelInput, CostModelOutput
-from .liquidity import LiquiditySnapshot, LiquidityConfig
+from .liquidity import LiquiditySnapshot, LiquidityConfig, SlippageRecord, LiquidityCheckResult
 from .signal import StrategySignal, InvalidationRules
 from .trade_log import TradeLog
+from .hypothesis import (
+    SETUP_IDS,
+    SETUP_REGISTRY,
+    Hypothesis,
+    HypothesisResult,
+    ValidationRecord,
+    HypothesisEvaluatorInput,
+    is_valid_setup_id,
+    should_drop_hypothesis,
+    VALIDATION_MIN_SAMPLE_SIZE,
+    HYPOTHESIS_ODDS_LAG,
+    HYPOTHESIS_WYCKOFF_SPRING,
+    HYPOTHESIS_WYCKOFF_UPTHRUST,
+    HYPOTHESIS_BOS_RETEST,
+)
 
 __all__ = [
     "MarketState",
@@ -15,7 +30,22 @@ __all__ = [
     "CostModelOutput",
     "LiquiditySnapshot",
     "LiquidityConfig",
+    "SlippageRecord",
+    "LiquidityCheckResult",
     "StrategySignal",
     "InvalidationRules",
     "TradeLog",
+    "SETUP_IDS",
+    "SETUP_REGISTRY",
+    "Hypothesis",
+    "HypothesisResult",
+    "ValidationRecord",
+    "HypothesisEvaluatorInput",
+    "is_valid_setup_id",
+    "should_drop_hypothesis",
+    "VALIDATION_MIN_SAMPLE_SIZE",
+    "HYPOTHESIS_ODDS_LAG",
+    "HYPOTHESIS_WYCKOFF_SPRING",
+    "HYPOTHESIS_WYCKOFF_UPTHRUST",
+    "HYPOTHESIS_BOS_RETEST",
 ]

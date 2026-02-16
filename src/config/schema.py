@@ -79,6 +79,32 @@ class DataPipelineConfig:
 
 
 @dataclass
+class CostModelConfig:
+    """STRAT-003: fee schedule, gas, break-even payoff. MVP: load from config only."""
+    fee_bps_maker: float = 0.0
+    fee_bps_taker: float = 10.0
+    gas_usd_per_trade: float = 0.01
+    payoff_fraction: float = 0.9  # binary win payoff (e.g. 0.9); Polymarket may need calibration
+    target_r_min: float = 0.2
+    target_r_max: float = 0.6
+
+
+@dataclass
+class HypothesisConfig:
+    """STRAT-001: thresholds for hypothesis detection (deterministic, no hardcoding)."""
+    odds_lag_min_move_bps: float = 10.0
+    odds_lag_imbalance_min: float = 0.35
+    odds_lag_imbalance_max: float = 0.65
+    wyckoff_min_sweep_bps: float = 15.0
+    wyckoff_min_reclaim_ratio: float = 0.5
+    wyckoff_min_bars: int = 5
+    bos_min_break_bps: float = 20.0
+    bos_min_retest_ratio: float = 0.5
+    bos_min_bars: int = 5
+    min_price_bars: int = 10
+
+
+@dataclass
 class RedisConfig:
     host: str = "localhost"
     port: int = 6379
@@ -100,3 +126,5 @@ class GlobalConfig:
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     redis: RedisConfig = field(default_factory=RedisConfig)
     data_pipeline: DataPipelineConfig = field(default_factory=DataPipelineConfig)
+    hypotheses: HypothesisConfig = field(default_factory=HypothesisConfig)
+    cost_model: CostModelConfig = field(default_factory=CostModelConfig)

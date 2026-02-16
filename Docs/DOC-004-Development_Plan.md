@@ -2,7 +2,7 @@
 
 **Status:** Living document — updated after each Claude Code session.
 **Created:** 2026-02-14
-**Last updated:** 2026-02-14
+**Last updated:** 2026-02-16
 
 ---
 
@@ -171,11 +171,11 @@ class TradeLog:
 
 | # | Check | Test Command | Pass? |
 |---|-------|-------------|-------|
-| 1 | Hypothesis evaluator outputs active/inactive per alpha | `pytest tests/unit/test_hypotheses.py` | |
-| 2 | CostModelOutput computes expected_cost_bps correctly | `pytest tests/unit/test_cost_model.py` | |
-| 3 | LiquiditySnapshot populated, eligibility per market | `pytest tests/unit/test_liquidity.py` | |
-| 4 | Markets below $5k liquidity rejected | `pytest tests/unit/test_liquidity.py -k min_liquidity` | |
-| 5 | Impact > 0.5% triggers rejection | `pytest tests/unit/test_liquidity.py -k impact_rejection` | |
+| 1 | Hypothesis evaluator outputs active/inactive per alpha | `pytest tests/unit/test_hypotheses.py tests/integration/test_hypotheses_evaluator.py` | YES |
+| 2 | CostModelOutput computes expected_cost_bps correctly | `pytest tests/unit/test_cost_model.py` | YES |
+| 3 | LiquiditySnapshot populated, eligibility per market | `pytest tests/unit/test_liquidity.py` | YES |
+| 4 | Markets below $5k liquidity rejected | `pytest tests/unit/test_liquidity.py -k min_liquidity` | YES |
+| 5 | Impact > 0.5% triggers rejection | `pytest tests/unit/test_liquidity.py -k impact_rejection` | YES |
 
 ### Phase 3 — Agents
 
@@ -244,6 +244,9 @@ Tracks reusable modules created during implementation. Updated after each sessio
 | Test fixtures (Redis mock, config) | SPEC-000 | `tests/conftest.py` | All tests |
 | Data pipeline (Polymarket, price feed) | SPEC-001 | `src/data_pipeline/` | SPEC-002–006 |
 | OpenRouter wrapper (LLM routing, cost cap, fallback) | SPEC-007 | `src/openrouter/` | SPEC-002, SPEC-005, SPEC-006 |
+| Hypothesis evaluator (odds-lag, Wyckoff, BOS+retest), setup registry | STRAT-001 | `src/hypotheses/` | STRAT-002, SPEC-006 |
+| Edge model (cost, break-even, Monte Carlo gate) | STRAT-003 | `src/edge_model/` | STRAT-002, SPEC-004, SPEC-006 |
+| Liquidity checker (eligibility, cap, impact, per-market), slippage tracker | STRAT-004 | `src/liquidity/` | SPEC-003, STRAT-002, SPEC-004 |
 
 *More entries will be added as implementation progresses.*
 
@@ -259,6 +262,9 @@ Updated after each Claude Code session.
 | 2026-02-14 | 1 | SPEC-000 | Architecture foundation: contracts, config, redis_layer, base agent, utils, tests (106 tests, 84% coverage) | `.gitignore`, `.env.example`, `requirements.txt`, `requirements-dev.txt`, `setup.py`, `config/defaults.yaml`, `src/contracts/`, `src/config/`, `src/redis_layer/`, `src/agents/base.py`, `src/utils/`, `tests/` | Renamed `src/redis/` to `src/redis_layer/` to avoid collision with `redis` pip package; used absolute imports within `src/` | Dataclasses for contracts, fakeredis for unit tests, background thread for heartbeat |
 | 2026-02-14 | 2 | SPEC-001 | Data acquisition pipeline: Polymarket Gamma client, Binance WebSocket price feed, PipelineAgent, staleness handling, config extensions | `config/defaults.yaml`, `src/config/`, `src/redis_layer/keys.py`, `src/data_pipeline/`, `requirements.txt`, `pyproject.toml`, `tests/unit/test_*.py`, `tests/integration/test_data_pipeline*.py` | Gamma API used (TheGraph deferred); Binance primary price feed | 141 tests pass; system:data_stale key for halt signal |
 | 2026-02-14 | 3 | SPEC-007 | OpenRouter integration: API wrapper, task-type routing (regime/sentiment/reflection), daily spend cap, timeout/fallback, exponential backoff, alert >5 min unreachable | `config/defaults.yaml`, `src/config/schema.py`, `src/openrouter/`, `tests/unit/test_openrouter_*.py`, `tests/integration/test_openrouter.py` | In-memory daily spend (Redis optional later); alert via log for now | 164 tests pass; Phase 1 gate 4 YES |
+| 2026-02-15 | 4 | STRAT-001 | Alpha hypotheses validation: Hypothesis/HypothesisResult/ValidationRecord/SetupRegistry contracts, HypothesisEvaluatorInput, evaluator (odds_lag, wyckoff_spring, upthrust, bos_retest), config thresholds, deterministic feature computation | `src/contracts/hypothesis.py`, `src/contracts/__init__.py`, `src/config/schema.py`, `src/config/loader.py`, `config/defaults.yaml`, `src/hypotheses/`, `tests/unit/test_hypotheses.py`, `tests/integration/test_hypotheses_evaluator.py` | Added odds_lag to setup registry (4 setups) so odds-lag hypothesis has valid setup_id | 187 tests pass; Phase 2 gate 1 YES |
+| 2026-02-16 | 5 | STRAT-003 | Edge model: CostModelConfig, compute_cost (spread/fee/slippage/impact/gas), p_break_even, ev_ok, monte_carlo_gate_passed; config cost_model section; unit tests for cost, break-even, gate | `src/config/schema.py`, `src/config/loader.py`, `config/defaults.yaml`, `src/edge_model/`, `tests/unit/test_cost_model.py`, `tests/unit/test_break_even.py`, `tests/unit/test_monte_carlo_gate.py`, `tests/unit/test_config.py` | Implemented without STRAT-004 (uses pipeline liquidity + config); LLM cap remains in SPEC-007; Monte Carlo runner deferred to SPEC-006 | 205 tests pass; Phase 2 gate 2 YES |
+| 2026-02-16 | 6 | STRAT-004 | Liquidity awareness: SlippageRecord + LiquidityCheckResult contracts, LiquidityChecker (eligibility, position cap, impact rejection, per-market config), SlippageTracker (rolling window, breach detection, adaptive thresholds) | `src/contracts/liquidity.py`, `src/contracts/__init__.py`, `src/liquidity/__init__.py`, `src/liquidity/checker.py`, `src/liquidity/slippage_tracker.py`, `tests/unit/test_liquidity.py` | Impact checked on capped size (cap then impact); breach fires once per threshold crossing (not per record); min_sample=20 before breach | 233 tests pass; Phase 2 gates 3, 4, 5 YES |
 
 ---
 

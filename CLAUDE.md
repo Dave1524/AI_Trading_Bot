@@ -80,13 +80,16 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 
 ## Source Paths (SPEC-000)
 
-- `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log)
+- `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log, hypothesis)
 - `src/config/` — Config schema + loader (YAML + env overrides)
 - `src/redis_layer/` — Redis client, operations, pub/sub, key templates (NOTE: named `redis_layer` not `redis` to avoid pip package collision)
 - `src/agents/base.py` — BaseAgent abstract class (lifecycle, heartbeat, latency guard, safe state)
 - `src/utils/` — Time utilities, structured logging
 - `src/data_pipeline/` — Polymarket Gamma client, Binance price feed, PipelineAgent (SPEC-001)
 - `src/openrouter/` — OpenRouter API wrapper, task routing, spend tracker (SPEC-007)
+- `src/hypotheses/` — Hypothesis evaluator (odds-lag, Wyckoff spring/upthrust, BOS+retest), STRAT-001
+- `src/edge_model/` — Cost model, break-even, EV validation, Monte Carlo gate (STRAT-003)
+- `src/liquidity/` — Liquidity checker (eligibility, position cap, impact), slippage tracker (STRAT-004)
 - `tests/conftest.py` — Shared fixtures (fakeredis, sample contracts, config)
 - `config/defaults.yaml` — Canonical config defaults from SPEC-000 Appendix
 

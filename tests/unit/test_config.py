@@ -67,6 +67,16 @@ class TestConfigDefaults:
         assert cfg.data_pipeline.market_ids == []
         assert cfg.data_pipeline.price_history_max_points == 1000
 
+    def test_cost_model_defaults(self, default_config):
+        """STRAT-003: cost_model section loads with canonical defaults."""
+        cfg = default_config
+        assert cfg.cost_model.fee_bps_maker == 0.0
+        assert cfg.cost_model.fee_bps_taker == 10.0
+        assert cfg.cost_model.gas_usd_per_trade == 0.01
+        assert cfg.cost_model.payoff_fraction == 0.9
+        assert cfg.cost_model.target_r_min == 0.2
+        assert cfg.cost_model.target_r_max == 0.6
+
 
 class TestEnvOverrides:
     def test_env_override_risk(self, monkeypatch):
@@ -126,3 +136,13 @@ risk:
     def test_missing_yaml_uses_defaults(self, tmp_path):
         cfg = load_config(tmp_path / "nonexistent.yaml")
         assert cfg.risk.max_position_pct == 0.003  # default
+
+    def test_invalid_payoff_fraction(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_PAYOFF_FRACTION", "1.5")
+        with pytest.raises(ValueError, match="payoff_fraction"):
+            load_config()
+
+    def test_negative_gas_usd_per_trade(self, monkeypatch):
+        monkeypatch.setenv("POLYSCALPER_GAS_USD_PER_TRADE", "-0.01")
+        with pytest.raises(ValueError, match="gas_usd_per_trade"):
+            load_config()
