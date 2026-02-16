@@ -33,13 +33,14 @@ Concise, task-driven sequence across Architecture and Strategy specs. Strategy f
 
 ## Phase 3 — Agents (pre-Executor)
 
-| Order | Spec | Task |
-|-------|------|------|
-| 7 | **S-002** | Implement Technical Analyst agent (TA signals; local/pandas/TA-Lib). |
-| 8 | **S-003** | Implement Risk Management agent: position sizing, **integrate ST-004 liquidity/impact checks**. |
-| 9 | **S-005** | Implement Narrative Detection agent (Haiku-tier, ST-003 LLM cost cap). |
+| Order | Spec | Task | Status |
+|-------|------|------|--------|
+| 7 | **S-002** | Implement Technical Analyst agent (TA signals; local/pandas/TA-Lib). | ✅ DONE |
+| 8 | **S-003** | Implement Risk Management agent: position sizing, **integrate ST-004 liquidity/impact checks**. | ✅ DONE |
+| 9 | **S-005** | Implement Narrative Detection agent (Haiku-tier, ST-003 LLM cost cap). | ✅ DONE |
 
 **Gate:** TA, Risk, Narrative produce inputs; no unified strategy signal or execution.
+**Status:** Phase 3 COMPLETE (2026-02-16, 373 tests, all 5 gate checks passing)
 
 ---
 

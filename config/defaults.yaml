@@ -82,6 +82,15 @@ ta_agent:
   primary_price_feed: btc
   price_interval: 1m
 
+narrative_agent:
+  loop_interval_sec: 30                    # async loop every 30s (FR-02)
+  max_analysis_latency_ms: 5000            # skip/neutral if over (NFR-01)
+  default_fusion_weight: 0.0               # weight 0 until validated (FR-03)
+  sentiment_max_tokens: 150                # small LLM calls for cost cap
+  sentiment_temperature: 0.3               # low creativity for classification
+  signal_ttl_sec: 90                       # 3x loop interval; stale signals expire
+  enabled: true                            # can disable entire agent
+
 hypotheses:
   odds_lag_min_move_bps: 10.0
   odds_lag_imbalance_min: 0.35

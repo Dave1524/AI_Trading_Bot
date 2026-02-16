@@ -1,0 +1,154 @@
+"""Narrative Detection agent (SPEC-005).
+
+Async-only agent — runs on its own timer loop (30-60s), NOT tied to the 5-min
+decision cycle. Never on the critical path (Data -> TA -> Risk -> Executor).
+
+Reads market context from Redis, calls OpenRouter for LLM sentiment,
+writes directional bias to signal:narrative:{market_id}.
+
+Default fusion weight = 0 — Executor ignores until validated.
+"""
+
+import json
+import logging
+import time
+
+from agents.base import BaseAgent
+from config.schema import GlobalConfig, NarrativeAgentConfig
+from contracts.narrative_signal import BIAS_NEUTRAL, SOURCE_FALLBACK, NarrativeSignal
+from narrative.sentiment import analyze_sentiment
+from narrative.social_search import StubSocialSearch, SocialSearchInterface
+from narrative.signal_writer import write_narrative_signal
+from openrouter.wrapper import OpenRouterWrapper
+from redis_layer.client import RedisClient
+from redis_layer.keys import market_odds, market_liquidity
+from utils.time import now_timestamp
+
+logger = logging.getLogger("polyscalper.agent.narrative")
+
+
+class NarrativeDetectionAgent(BaseAgent):
+    """Async narrative/sentiment detection agent.
+
+    Lifecycle: extends BaseAgent but overrides _run_loop to use its own
+    timer interval (narrative_agent.loop_interval_sec) instead of the
+    system cycle_interval_sec (5 min). This is intentional: narrative
+    runs more frequently but is never on the critical path.
+    """
+
+    def __init__(
+        self,
+        config: GlobalConfig,
+        redis_client: RedisClient,
+        openrouter_wrapper: OpenRouterWrapper | None = None,
+        social_search: SocialSearchInterface | None = None,
+    ) -> None:
+        super().__init__(name="narrative", config=config, redis_client=redis_client)
+        self._narrative_config: NarrativeAgentConfig = config.narrative_agent
+        self._wrapper = openrouter_wrapper
+        self._social_search = social_search or StubSocialSearch()
+
+    def _initialize(self) -> None:
+        """Create OpenRouter wrapper if not injected (testability)."""
+        if self._wrapper is None:
+            self._wrapper = OpenRouterWrapper(self.config)
+        if not self._narrative_config.enabled:
+            logger.info("[narrative] Agent disabled via config; will skip all cycles")
+
+    def _cleanup(self) -> None:
+        """No resources to clean up."""
+        pass
+
+    def run_cycle(self) -> None:
+        """Execute one narrative analysis cycle across all configured markets.
+
+        Per-market errors are caught and logged — agent never crashes (FR-05, edge case #3).
+        """
+        if not self._narrative_config.enabled:
+            return
+
+        market_ids = self.config.data_pipeline.market_ids
+        if not market_ids:
+            logger.debug("[narrative] No market_ids configured; skipping cycle")
+            return
+
+        for mid in market_ids:
+            try:
+                self._analyze_market(mid)
+            except Exception as e:
+                logger.error("[narrative] Error analyzing market %s: %s", mid, e)
+
+    def _analyze_market(self, market_id: str) -> None:
+        """Analyze a single market: build context, call LLM, write signal."""
+        context = self._build_market_context(market_id)
+
+        signal = analyze_sentiment(
+            market_id=market_id,
+            market_context=context,
+            wrapper=self._wrapper,
+            config=self._narrative_config,
+        )
+
+        write_narrative_signal(
+            redis_ops=self.redis_ops,
+            signal=signal,
+            ttl_sec=self._narrative_config.signal_ttl_sec,
+        )
+
+    def _build_market_context(self, market_id: str) -> dict:
+        """Read minimal market context from Redis for LLM prompt."""
+        context: dict = {}
+
+        # Read current odds
+        try:
+            odds_data = self.redis_ops.hash_get(market_odds(market_id))
+            if odds_data:
+                context["odds"] = odds_data.get("yes_price", "unknown")
+        except Exception as e:
+            logger.debug("[narrative] Could not read odds for %s: %s", market_id, e)
+
+        # Read liquidity
+        try:
+            liq_raw = self.redis_ops.string_get(market_liquidity(market_id))
+            if liq_raw:
+                liq_data = json.loads(liq_raw)
+                context["liquidity_usd"] = liq_data.get("available_liquidity_usd", "unknown")
+        except Exception as e:
+            logger.debug("[narrative] Could not read liquidity for %s: %s", market_id, e)
+
+        # Price trend placeholder — TA agent writes detailed signals;
+        # narrative just needs a rough sense
+        context.setdefault("odds", "unknown")
+        context.setdefault("liquidity_usd", "unknown")
+        context["price_trend"] = "unknown"
+
+        return context
+
+    def _run_loop(self) -> None:
+        """Override BaseAgent._run_loop to use narrative's own timer interval.
+
+        Uses loop_interval_sec (default 30s) instead of system cycle_interval_sec (300s).
+        This keeps narrative async and frequent without affecting the critical path.
+        """
+        while self._running and not self._shutdown_event.is_set():
+            cycle_start = time.time()
+
+            # Redis health check (same as BaseAgent)
+            if not self._check_redis_health():
+                self._pause()
+                self._wait_for_redis()
+                self._resume()
+                continue
+
+            try:
+                self.run_cycle()
+            except Exception as e:
+                logger.error("[narrative] Cycle error: %s", e)
+                self._enter_safe_state(f"cycle_error: {e}")
+                break
+
+            # Sleep for narrative interval (not system cycle interval)
+            elapsed = time.time() - cycle_start
+            remaining = self._narrative_config.loop_interval_sec - elapsed
+            if remaining > 0:
+                self._shutdown_event.wait(timeout=remaining)

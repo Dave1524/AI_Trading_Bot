@@ -15,7 +15,7 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 7 | Low | SPEC-001 | E2E with real Gamma API + Binance WebSocket deferred | Plan listed as optional; integration tests use mocks only |
 | 8 | Info | STRAT-003 | p_break_even formula and gas_usd_per_trade are MVP; Polymarket payoff calibration and gas lifecycle source open (spec §10 Q1, Q2) | Documented in code; revisit when calibrating to live data |
 | 9 | Info | STRAT-001 | Hypothesis feature computation deterministic but MVP thresholds (odds_lag_min_move_bps=10, wyckoff_min_sweep_bps=15) not validated on live market data | Phase 2 UAT validated determinism; parameter tuning TBD in Phase 3+ when agents run |
-| 10 | Low | STRAT-003 | LLM cost cap enforcement in place but not yet integrated with TA/Narrative agents | Phase 2 defines model; agent integration in Phase 3 (SPEC-002, SPEC-005) |
+| 10 | ~~Low~~ | ~~STRAT-003~~ | ~~LLM cost cap enforcement in place but not yet integrated with TA/Narrative agents~~ | **Resolved:** Narrative agent uses OpenRouterWrapper which enforces daily cap (Session 9, S-005) |
 | 11 | Low | STRAT-004 | Slippage tracker per-market state isolated; no cross-market adaptive thresholds yet | MVP per STRAT-004; system-wide learning deferred to Phase 5 (Meta-Learner) |
 | 12 | Info | SPEC-003 | Exposure decay formula is MVP linear; refinement deferred to UAT | Documented in risk/exposure.py |
 | 13 | Info | SPEC-003 | trade:log:* discovered via SCAN; optional trade:log:index in SPEC-004 if SCAN slow at scale | Document in DOC-010; add index when Executor writes logs |
@@ -27,3 +27,4 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 1 | STRAT-001 | Hypothesis evaluator active/inactive logic missing | Implemented; determinism verified in Phase 2 UAT (TestDeterminism) | 2026-02-16 |
 | 2 | STRAT-003 | Cost model expected_cost_bps computation incomplete | Implemented; hand-calc verified in Phase 2 UAT (test_compute_cost_hand_calculation_taker) | 2026-02-16 |
 | 3 | STRAT-004 | Liquidity eligibility and position cap logic missing | Implemented; all 10 acceptance criteria validated in Phase 2 UAT | 2026-02-16 |
+| 4 | STRAT-003 | LLM cost cap not integrated with Narrative agent | Narrative uses OpenRouterWrapper which enforces daily cap; fallback → neutral signal | 2026-02-16 |

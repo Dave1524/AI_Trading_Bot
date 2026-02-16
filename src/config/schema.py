@@ -124,6 +124,18 @@ class TAAgentConfig:
 
 
 @dataclass
+class NarrativeAgentConfig:
+    """SPEC-005: Narrative Detection — async LLM sentiment, social search stub."""
+    loop_interval_sec: int = 30             # FR-02: 30-60s async loop
+    max_analysis_latency_ms: int = 5000     # NFR-01: skip/neutral if over
+    default_fusion_weight: float = 0.0      # FR-03: weight 0 until validated
+    sentiment_max_tokens: int = 150         # Keep LLM calls small for cost cap
+    sentiment_temperature: float = 0.3      # Low creativity for classification
+    signal_ttl_sec: int = 90                # 3x loop interval; stale signals expire
+    enabled: bool = True                    # Can disable entire agent
+
+
+@dataclass
 class RedisConfig:
     host: str = "localhost"
     port: int = 6379
@@ -148,3 +160,4 @@ class GlobalConfig:
     hypotheses: HypothesisConfig = field(default_factory=HypothesisConfig)
     cost_model: CostModelConfig = field(default_factory=CostModelConfig)
     ta_agent: TAAgentConfig = field(default_factory=TAAgentConfig)
+    narrative_agent: NarrativeAgentConfig = field(default_factory=NarrativeAgentConfig)

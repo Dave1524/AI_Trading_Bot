@@ -14,6 +14,8 @@ from contracts import (
     LiquiditySnapshot, LiquidityConfig,
     StrategySignal, InvalidationRules,
     TradeLog,
+    NarrativeSignal,
+    BIAS_YES, BIAS_NEUTRAL, SOURCE_LLM, SOURCE_FALLBACK,
 )
 from config.schema import GlobalConfig, RedisConfig
 from config.loader import load_config
@@ -182,3 +184,31 @@ def sample_trade_logs_15min():
 def risk_portfolio_key():
     from redis_layer.keys import risk_portfolio
     return risk_portfolio()
+
+
+@pytest.fixture
+def sample_narrative_signal():
+    """A valid NarrativeSignal for testing."""
+    return NarrativeSignal(
+        market_id="market_abc_123",
+        bias=BIAS_YES,
+        confidence=0.72,
+        timestamp=1700000000.0,
+        source=SOURCE_LLM,
+        from_fallback=False,
+        summary="BIAS:YES CONFIDENCE:0.72",
+    )
+
+
+@pytest.fixture
+def sample_narrative_signal_fallback():
+    """A fallback NarrativeSignal for testing."""
+    return NarrativeSignal(
+        market_id="market_abc_123",
+        bias=BIAS_NEUTRAL,
+        confidence=0.0,
+        timestamp=1700000000.0,
+        source=SOURCE_FALLBACK,
+        from_fallback=True,
+        summary="openrouter_fallback",
+    )

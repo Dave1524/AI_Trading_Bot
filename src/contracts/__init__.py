@@ -6,6 +6,17 @@ from .liquidity import LiquiditySnapshot, LiquidityConfig, SlippageRecord, Liqui
 from .signal import StrategySignal, InvalidationRules
 from .trade_log import TradeLog
 from .risk_portfolio import RiskPortfolioState
+from .narrative_signal import (
+    NarrativeSignal,
+    BIAS_YES,
+    BIAS_NO,
+    BIAS_NEUTRAL,
+    VALID_BIASES,
+    SOURCE_LLM,
+    SOURCE_SEMANTIC,
+    SOURCE_FALLBACK,
+    VALID_SOURCES,
+)
 from .hypothesis import (
     SETUP_IDS,
     SETUP_REGISTRY,
@@ -37,6 +48,15 @@ __all__ = [
     "InvalidationRules",
     "TradeLog",
     "RiskPortfolioState",
+    "NarrativeSignal",
+    "BIAS_YES",
+    "BIAS_NO",
+    "BIAS_NEUTRAL",
+    "VALID_BIASES",
+    "SOURCE_LLM",
+    "SOURCE_SEMANTIC",
+    "SOURCE_FALLBACK",
+    "VALID_SOURCES",
     "SETUP_IDS",
     "SETUP_REGISTRY",
     "Hypothesis",

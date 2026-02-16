@@ -130,13 +130,24 @@ Each phase has a gate. The structure below defines what we build at each gate. *
 | **Performance bar** | TA < 100ms; Risk < 50ms; LLM never on critical path |
 | **UAT scenarios** | *Defined when Phase 3 gate is reached* |
 
-**UAT template (to fill at gate review):**
+**UAT scenarios:** See [UAT/DOC-015-Phase3-UAT.md](UAT/DOC-015-Phase3-UAT.md) for full runbook.
 
 | # | Scenario | Expected outcome | Pass? |
 |---|----------|------------------|-------|
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
+| 1 | TA writes Strategy Signal Contract to Redis (SPEC-002 AC-01, AC-05) | signal:ta:{market_id} Hash written with all contract fields; Executor can use expected_cost_bps, expected_fill_prob | |
+| 2 | TA respects configured indicators (SPEC-002 AC-02) | Only RSI/EMA/volume computed per config; tags for auditability | |
+| 3 | TA < 100ms latency (SPEC-002 AC-01, NFR-01) | Signal generation within 100ms; fallback reduces indicator set if over | |
+| 4 | TA contrarian logic on odds divergence (SPEC-002 AC-03) | Contrarian bias when Polymarket odds diverge > threshold; tags include `contrarian` | |
+| 5 | TA cost model integration (SPEC-002 AC-05) | expected_cost_bps from cost model; expected_fill_prob from liquidity check | |
+| 6 | Risk writes risk:portfolio < 50ms (SPEC-003 AC-01, NFR-01) | risk:portfolio Hash with status/reason within 50ms | |
+| 7 | Risk daily loss cap 3% veto (SPEC-003 AC-02) | Daily loss ≥ 3% → status = veto, reason = daily_cap | |
+| 8 | Risk consecutive loss + drawdown breaker (SPEC-003 AC-03, AC-04) | 5 losses/15 min → cooldown veto; 24h loss > 5% → safe mode veto | |
+| 9 | Risk position size caps (SPEC-003 AC-06) | Size capped to min(0.5% capital, 1% liquidity); veto or reduce with reason | |
+| 10 | Narrative async signal < 5000ms (SPEC-005 AC-01) | signal:narrative:{market_id} written async; never blocks critical path | |
+| 11 | Narrative weight 0 + fallback neutral (SPEC-005 AC-02, AC-03) | Weight 0 → Executor ignores; fallback → neutral bias, no error | |
+| 12 | Narrative never on critical path (SPEC-005 AC-01, AC-04) | Critical path latency unchanged; 30s timer loop; works without scraping | |
+
+**UAT log:** [UAT/DOC-016-Phase3-UAT-Log.md](UAT/DOC-016-Phase3-UAT-Log.md)
 
 ---
 
