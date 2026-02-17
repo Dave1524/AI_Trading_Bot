@@ -6,6 +6,7 @@ from typing import Any
 
 import requests
 
+from alerting.sender import LogAlertSender
 from config.schema import GlobalConfig, LLMConfig
 from openrouter.client import OpenRouterClient
 from openrouter.routing import get_model_for_task_type
@@ -32,6 +33,7 @@ class OpenRouterWrapper:
         self._spend_tracker = DailySpendTracker(self._llm_config)
         self._first_failure_ts: float | None = None
         self._alert_emitted = False
+        self._alert_sender = LogAlertSender()
 
     def complete(
         self,
@@ -118,9 +120,9 @@ class OpenRouterWrapper:
             self._first_failure_ts = now
         elif now - self._first_failure_ts >= _ALERT_MIN_SEC and not self._alert_emitted:
             self._alert_emitted = True
-            logger.error(
-                "ALERT: OpenRouter unreachable for > 5 min; "
-                "LLM weight 0; rule-based fallback in use"
+            self._alert_sender.send(
+                "openrouter_unreachable",
+                "OpenRouter unreachable for > 5 min; LLM weight 0; rule-based fallback in use",
             )
 
     def _reset_failure_state(self) -> None:

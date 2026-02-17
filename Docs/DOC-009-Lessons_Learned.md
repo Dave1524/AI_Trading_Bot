@@ -119,6 +119,16 @@
 📖 Plan §3.1–3.5 task order; dashboard depends on compute_all_metrics, get_trade_logs_since, redis keys
 ➜ Integrate LogAlertSender into OpenRouter (S-007), Executor (place failure), Risk (drawdown) when wiring alerts; benchmark script documents expected latencies
 
+## Snag List Finalization (DOC-010 cleanup)
+
+✓ Error-injection tests: monkey-patch `redis_ops._r.<method>` to raise `RedisError` → covers all `except` branches cheaply
+✓ `connect()`/`reconnect()` testable via monkeypatch of `redis.ConnectionPool` and `redis.Redis`; no real Redis needed
+✓ BaseAgent `_run_loop` branches (redis health, cycle error, shutdown) testable by mocking `_check_redis_health` and `cycle_callback`
+✓ LogAlertSender wiring: import + one-liner `.send()` in each caller; no constructor args needed (stateless)
+✗ Don't leave snag items open indefinitely — batch-resolve with explicit disposition (fix / accepted deviation / post-MVP)
+📖 Category B (accepted deviation) and C (post-MVP) items are valid closures; not every item needs a code fix
+➜ Zero open items in DOC-010; new items from production use go into fresh entries
+
 ---
 
 *(Add new entries above this line after each spec session.)*

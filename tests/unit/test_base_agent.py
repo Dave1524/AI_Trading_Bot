@@ -157,3 +157,60 @@ class TestRedisHealthCheck:
         mock_agent._pause()
         mock_agent._resume()
         assert mock_agent.status == AgentStatus.RUNNING
+
+
+class TestRunLoopCoverage:
+    def test_run_loop_redis_health_fail_pauses_and_resumes(self, mock_agent):
+        """AC-01: Redis health fail → pause → wait → resume → continue cycles."""
+        health_results = [False, True]  # First call fails, second succeeds
+        health_idx = [0]
+
+        original_check = mock_agent._check_redis_health
+
+        def mock_check():
+            if health_idx[0] < len(health_results):
+                result = health_results[health_idx[0]]
+                health_idx[0] += 1
+                return result
+            return True
+
+        # Mock reconnect to succeed immediately
+        def mock_reconnect(base_delay=1.0, max_delay=30.0):
+            return True
+
+        mock_agent._check_redis_health = mock_check
+        mock_agent.redis_client.reconnect = mock_reconnect
+        mock_agent.max_cycles = 1
+        mock_agent._status = AgentStatus.RUNNING
+        mock_agent._running = True
+
+        mock_agent._run_loop()
+        assert mock_agent.cycles_run == 1
+        # Agent should have resumed to RUNNING (or STOPPED after loop)
+
+    def test_run_loop_cycle_error_enters_safe_state(self, mock_agent):
+        """Cycle error → HALTED safe state."""
+        def boom():
+            raise RuntimeError("cycle exploded")
+
+        mock_agent.cycle_callback = boom
+        mock_agent._status = AgentStatus.RUNNING
+        mock_agent._running = True
+
+        mock_agent._run_loop()
+        assert mock_agent.status == AgentStatus.HALTED
+        assert not mock_agent._running
+
+    def test_wait_for_redis_shutdown_during_wait(self, mock_agent):
+        """_wait_for_redis returns when shutdown event is set."""
+        mock_agent._shutdown_event.set()
+        mock_agent.redis_client.reconnect = lambda **kw: False
+        # Should return immediately without blocking
+        mock_agent._wait_for_redis()
+
+    def test_signal_handler_sets_shutdown(self, mock_agent):
+        """_signal_handler sets shutdown event and _running=False."""
+        mock_agent._running = True
+        mock_agent._signal_handler(15, None)  # SIGTERM
+        assert mock_agent._shutdown_event.is_set()
+        assert not mock_agent._running

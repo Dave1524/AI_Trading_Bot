@@ -9,6 +9,7 @@ AlertType = Literal[
     "drawdown_safe_mode",
     "cascading_agent_failures",
     "wallet_nonce_alert",
+    "executor_place_failure",
 ]
 
 

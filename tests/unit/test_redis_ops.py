@@ -114,3 +114,97 @@ class TestGeneralOperations:
         redis_ops.set_ttl("test:expire", 60)
         ttl = redis_client.client.ttl("test:expire")
         assert ttl > 0
+
+
+class TestErrorHandling:
+    """Error-injection tests: verify each operation re-raises RedisError after logging."""
+
+    def _inject_error(self, redis_ops, method_name):
+        """Monkey-patch the underlying Redis client method to raise RedisError."""
+        original = getattr(redis_ops._r, method_name)
+
+        def raise_redis_error(*args, **kwargs):
+            raise redis_lib.RedisError("injected error")
+
+        setattr(redis_ops._r, method_name, raise_redis_error)
+        return original
+
+    def test_hash_set_error(self, redis_ops):
+        self._inject_error(redis_ops, "hset")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.hash_set("k", {"f": "v"})
+
+    def test_hash_get_error(self, redis_ops):
+        self._inject_error(redis_ops, "hgetall")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.hash_get("k")
+
+    def test_hash_get_field_error(self, redis_ops):
+        self._inject_error(redis_ops, "hget")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.hash_get_field("k", "f")
+
+    def test_string_set_error(self, redis_ops):
+        self._inject_error(redis_ops, "set")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.string_set("k", "v")
+
+    def test_string_get_error(self, redis_ops):
+        self._inject_error(redis_ops, "get")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.string_get("k")
+
+    def test_sorted_set_add_error(self, redis_ops):
+        self._inject_error(redis_ops, "zadd")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.sorted_set_add("k", {"m": 1.0})
+
+    def test_sorted_set_range_error(self, redis_ops):
+        self._inject_error(redis_ops, "zrangebyscore")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.sorted_set_range("k", 0, 100)
+
+    def test_sorted_set_trim_error(self, redis_ops):
+        self._inject_error(redis_ops, "zcard")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.sorted_set_trim("k", 5)
+
+    def test_sorted_set_rev_range_by_rank_error(self, redis_ops):
+        self._inject_error(redis_ops, "zrevrange")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.sorted_set_rev_range_by_rank("k", 0, 1)
+
+    def test_list_push_error(self, redis_ops):
+        self._inject_error(redis_ops, "rpush")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.list_push("k", "v")
+
+    def test_list_range_error(self, redis_ops):
+        self._inject_error(redis_ops, "lrange")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.list_range("k")
+
+    def test_list_trim_error(self, redis_ops):
+        self._inject_error(redis_ops, "ltrim")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.list_trim("k", 0, 1)
+
+    def test_keys_scan_error(self, redis_ops):
+        self._inject_error(redis_ops, "scan")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.keys_scan("*")
+
+    def test_delete_error(self, redis_ops):
+        self._inject_error(redis_ops, "delete")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.delete("k")
+
+    def test_exists_error(self, redis_ops):
+        self._inject_error(redis_ops, "exists")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.exists("k")
+
+    def test_set_ttl_error(self, redis_ops):
+        self._inject_error(redis_ops, "expire")
+        with pytest.raises(redis_lib.RedisError, match="injected error"):
+            redis_ops.set_ttl("k", 60)

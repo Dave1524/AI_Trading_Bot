@@ -43,6 +43,102 @@ class TestRedisClient:
         client.disconnect()  # Should not raise
 
 
+class TestRedisClientConnect:
+    """Tests for connect() and reconnect() methods."""
+
+    def test_connect_success(self, monkeypatch):
+        """connect() creates pool, client, pings, sets connected=True."""
+        config = RedisConfig()
+        client = RedisClient(config)
+
+        fake_pool = object()
+        fake_redis = fakeredis.FakeRedis(decode_responses=True)
+
+        monkeypatch.setattr(
+            redis_lib, "ConnectionPool",
+            lambda **kwargs: fake_pool,
+        )
+        monkeypatch.setattr(
+            redis_lib, "Redis",
+            lambda connection_pool: fake_redis,
+        )
+
+        client.connect()
+        assert client._connected is True
+        assert client._reconnect_attempts == 0
+        assert client._pool is fake_pool
+        assert client._client is fake_redis
+
+    def test_connect_ping_failure_raises(self, monkeypatch):
+        """connect() raises when ping fails."""
+        config = RedisConfig()
+        client = RedisClient(config)
+
+        def bad_ping():
+            raise redis_lib.ConnectionError("refused")
+
+        fake_redis = fakeredis.FakeRedis(decode_responses=True)
+        fake_redis.ping = bad_ping
+
+        monkeypatch.setattr(redis_lib, "ConnectionPool", lambda **kwargs: object())
+        monkeypatch.setattr(redis_lib, "Redis", lambda connection_pool: fake_redis)
+
+        with pytest.raises(redis_lib.ConnectionError, match="refused"):
+            client.connect()
+        assert client._connected is False
+
+    def test_reconnect_success(self, monkeypatch):
+        """reconnect() calls connect() and returns True on success."""
+        config = RedisConfig()
+        client = RedisClient(config)
+
+        # Mock connect to succeed
+        connected = []
+        def mock_connect(self_inner):
+            self_inner._connected = True
+            self_inner._reconnect_attempts = 0
+            connected.append(True)
+
+        monkeypatch.setattr(RedisClient, "connect", mock_connect)
+        # Speed up: no real sleep
+        monkeypatch.setattr("time.sleep", lambda _: None)
+
+        result = client.reconnect(base_delay=0.0, max_delay=0.0)
+        assert result is True
+        assert len(connected) == 1
+
+    def test_reconnect_failure(self, monkeypatch):
+        """reconnect() returns False on connection failure."""
+        config = RedisConfig()
+        client = RedisClient(config)
+
+        def mock_connect_fail(self_inner):
+            raise redis_lib.ConnectionError("refused")
+
+        monkeypatch.setattr(RedisClient, "connect", mock_connect_fail)
+        monkeypatch.setattr("time.sleep", lambda _: None)
+
+        result = client.reconnect(base_delay=0.0, max_delay=0.0)
+        assert result is False
+        assert client._connected is False
+
+    def test_reconnect_increments_attempts(self, monkeypatch):
+        """reconnect() increments _reconnect_attempts on each call."""
+        config = RedisConfig()
+        client = RedisClient(config)
+
+        def mock_connect_fail(self_inner):
+            raise redis_lib.ConnectionError("refused")
+
+        monkeypatch.setattr(RedisClient, "connect", mock_connect_fail)
+        monkeypatch.setattr("time.sleep", lambda _: None)
+
+        client.reconnect(base_delay=0.0, max_delay=0.0)
+        assert client._reconnect_attempts == 1
+        client.reconnect(base_delay=0.0, max_delay=0.0)
+        assert client._reconnect_attempts == 2
+
+
 class TestRedisPubSub:
     def test_publish(self, redis_client):
         pubsub = RedisPubSub(redis_client)

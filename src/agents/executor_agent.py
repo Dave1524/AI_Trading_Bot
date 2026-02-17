@@ -26,6 +26,7 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 
 from agents.base import BaseAgent
+from alerting.sender import LogAlertSender
 from executor import (
     fuse_signal,
     passes_consumption_rule,
@@ -245,12 +246,12 @@ class ExecutorAgent(BaseAgent):
         return last_result
 
     def _alert_after_failure(self, market_id: str, error_message: str | None) -> None:
-        logger.critical(
-            "[Executor] ALERT: place failed for %s after %d retries: %s",
-            market_id,
-            self.config.executor.retry_max,
-            error_message or "unknown",
+        msg = (
+            f"place failed for {market_id} after {self.config.executor.retry_max} "
+            f"retries: {error_message or 'unknown'}"
         )
+        logger.critical("[Executor] ALERT: %s", msg)
+        LogAlertSender().send("executor_place_failure", msg)
 
     def _paper_outcome(self, probability: float) -> TradeOutcome:
         """Simulate win/loss for paper mode using signal probability."""

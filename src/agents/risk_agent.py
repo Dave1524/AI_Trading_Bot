@@ -16,6 +16,7 @@ from risk.exposure import OpenPosition
 from risk.trade_log_reader import get_trade_logs_since
 
 from agents.base import BaseAgent
+from alerting.sender import LogAlertSender
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,11 @@ class RiskManagerAgent(BaseAgent):
                 now_ts=now_ts,
                 config=self.config,
             )
+            if state.reason == "drawdown_circuit_breaker":
+                LogAlertSender().send(
+                    "drawdown_safe_mode",
+                    "Drawdown circuit breaker triggered; entering safe mode",
+                )
             self._write_risk_portfolio(state)
             break  # Evaluate first market only; overwrite each if multiple
 

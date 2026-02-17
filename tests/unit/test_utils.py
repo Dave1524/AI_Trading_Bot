@@ -87,3 +87,16 @@ class TestLogging:
         setup_logging()
         logger = logging.getLogger("polyscalper")
         assert len(logger.handlers) == 1
+
+    def test_agent_name_record_factory(self):
+        """Verify agent_name record factory attaches 'agent' attribute to log records."""
+        old_factory = logging.getLogRecordFactory()
+        try:
+            setup_logging(level="INFO", log_format="json", agent_name="test_agent")
+            record = logging.getLogRecordFactory()(
+                "test", logging.INFO, "", 0, "msg", (), None
+            )
+            assert hasattr(record, "agent")
+            assert record.agent == "test_agent"
+        finally:
+            logging.setLogRecordFactory(old_factory)
