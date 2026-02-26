@@ -13,6 +13,7 @@ from contracts import (
 )
 from redis_layer.keys import (
     learner_weights_current,
+    market_odds,
     risk_portfolio,
     signal_ta,
     system_data_stale,
@@ -21,6 +22,13 @@ from redis_layer.operations import RedisOperations
 
 from agents.executor_agent import ExecutorAgent
 from tests.conftest import redis_client, default_config
+
+
+def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float = 0.62) -> None:
+    redis_ops.hash_set(market_odds(market_id), {
+        "best_bid": str(mid - 0.01), "best_ask": str(mid + 0.01),
+        "mid": str(mid), "timestamp": str(time.time()),
+    })
 
 
 def _seed_pipeline(redis_ops: RedisOperations, market_id: str) -> None:
@@ -56,11 +64,13 @@ class TestReliability:
         default_config.data_pipeline.market_ids = market_ids
         for mid in market_ids:
             _seed_pipeline(redis_ops, mid)
+            _seed_odds(redis_ops, mid)
         agent = ExecutorAgent(config=default_config, redis_client=redis_client)
         agent._initialize()
         errors = []
         try:
-            agent.run_cycle()
+            agent.run_cycle()   # entry cycle
+            agent.run_cycle()   # settlement cycle
         except Exception as e:
             errors.append((0, e))
         assert not errors, f"Unrecoverable errors: {errors}"

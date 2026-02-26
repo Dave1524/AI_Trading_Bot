@@ -12,6 +12,7 @@ from contracts import (
     InvalidationRules,
 )
 from redis_layer.keys import (
+    market_odds,
     risk_portfolio,
     signal_ta,
     learner_weights_current,
@@ -22,6 +23,14 @@ from redis_layer.operations import RedisOperations
 from agents.executor_agent import ExecutorAgent
 from executor import MockClobAdapter
 from tests.conftest import redis_client, default_config
+
+
+def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float = 0.67) -> None:
+    import time as _time
+    redis_ops.hash_set(market_odds(market_id), {
+        "best_bid": str(mid - 0.01), "best_ask": str(mid + 0.01),
+        "mid": str(mid), "timestamp": str(_time.time()),
+    })
 
 
 def _seed_pipeline(redis_ops: RedisOperations, market_id: str, ev_bps: float = 10.0) -> None:
@@ -55,9 +64,11 @@ class TestFullPipelineExecutor:
     def test_executor_writes_trade_log_paper_mode(self, redis_client, default_config, redis_ops):
         default_config.data_pipeline.market_ids = ["m1"]
         _seed_pipeline(redis_ops, "m1", ev_bps=10.0)
+        _seed_odds(redis_ops, "m1", mid=0.67)
         agent = ExecutorAgent(config=default_config, redis_client=redis_client)
         agent._initialize()
-        agent.run_cycle()
+        agent.run_cycle()   # entry cycle
+        agent.run_cycle()   # settlement cycle
         keys = redis_ops.keys_scan("trade:log:*", count=20)
         assert len(keys) >= 1
         data = redis_ops.hash_get(keys[0])

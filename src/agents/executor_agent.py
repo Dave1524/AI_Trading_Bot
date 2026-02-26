@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import logging
-import random
 import time
+from typing import Optional
 
 from config.schema import GlobalConfig
 from contracts import (
     ExitReasonCode,
     LearnerWeights,
     NarrativeSignal,
+    OrderIntent,
     RiskPortfolioState,
     StrategySignal,
     TradeOutcome,
 )
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    executor_last_trade,
     learner_weights_current,
+    market_odds,
+    pipeline_active_market_ids,
+    pipeline_lifecycle,
     risk_portfolio,
     signal_narrative,
     signal_ta,
@@ -36,7 +42,11 @@ from executor import (
     PaperClobAdapter,
     ClobAdapter,
     PlaceResult,
+    PaperPosition,
+    PaperPositionTracker,
+    settle_paper_trade,
 )
+from executor.trade_log_writer import write_trade_log_to_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -54,25 +64,62 @@ class ExecutorAgent(BaseAgent):
         config: GlobalConfig,
         redis_client: RedisClient,
         clob_adapter: ClobAdapter | None = None,
+        storage_db=None,
     ) -> None:
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._clob_adapter = clob_adapter  # None -> use Paper when paper_mode
+        self._storage_db = storage_db  # Optional SQLite DatabaseManager for dual-write
         self._market_ids: list[str] = []
 
     def _initialize(self) -> None:
         self._market_ids = getattr(self.config.data_pipeline, "market_ids", []) or []
         if not self._market_ids:
-            logger.warning("[Executor] No market_ids in config; no-op until configured")
+            logger.info(
+                "[Executor] No market_ids in config; will use pipeline:active_market_ids when set"
+            )
         if self._clob_adapter is None and not self.config.executor.paper_mode:
             raise ValueError("Executor requires clob_adapter when not in paper_mode")
         if self._clob_adapter is None:
             self._clob_adapter = PaperClobAdapter()
+        if self.config.executor.paper_mode:
+            self._position_tracker = PaperPositionTracker(self.redis_ops)
+        else:
+            self._position_tracker = None
 
     def _cleanup(self) -> None:
         pass
 
+    def _get_active_market_ids_from_redis(self) -> list[str]:
+        """When config market_ids is empty, use pipeline's published list."""
+        try:
+            raw = self.redis_ops.string_get(pipeline_active_market_ids())
+            if raw:
+                ids = json.loads(raw)
+                return ids if isinstance(ids, list) else []
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return []
+
+    def _check_lifecycle(self) -> bool:
+        """Check market lifecycle — only trade when state is 'trading'."""
+        try:
+            raw = self.redis_ops.string_get(pipeline_lifecycle())
+            if raw:
+                data = json.loads(raw)
+                state = data.get("state", "trading")
+                if state != "trading":
+                    logger.info("[Executor] Lifecycle state '%s' — skipping", state)
+                    return False
+        except Exception:
+            pass  # No lifecycle data = assume trading allowed
+        return True
+
     def run_cycle(self) -> None:
         now_ts = time.time()
+
+        # 0. Lifecycle check
+        if not self._check_lifecycle():
+            return
 
         # 1. Data staleness
         try:
@@ -84,7 +131,11 @@ class ExecutorAgent(BaseAgent):
             logger.warning("[Executor] Data stale — skipping cycle")
             return
 
-        # 2. Risk portfolio
+        # 2. Settle open paper positions before processing new signals
+        if self.config.executor.paper_mode:
+            self._settle_open_positions(now_ts)
+
+        # 3. Risk portfolio
         try:
             risk_data = self.redis_ops.hash_get(risk_portfolio())
         except Exception as e:
@@ -108,7 +159,11 @@ class ExecutorAgent(BaseAgent):
         min_buffer_bps = self.config.playbook.min_edge_buffer_bps
         max_slip = self.config.liquidity.max_slippage_pct
 
-        for market_id in self._market_ids:
+        cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
+        if not cycle_market_ids:
+            logger.debug("[Executor] No markets to process")
+            return
+        for market_id in cycle_market_ids:
             self._process_market(
                 market_id=market_id,
                 now_ts=now_ts,
@@ -138,6 +193,19 @@ class ExecutorAgent(BaseAgent):
         min_buffer_bps: float,
         max_slip: float,
     ) -> None:
+        # Per-market cycle guard: skip if already traded within cycle_interval_sec
+        try:
+            if self.redis_ops.string_get(executor_last_trade(market_id)):
+                logger.debug("[Executor] %s already traded this cycle — skip", market_id)
+                return
+        except Exception:
+            pass  # If we can't check, proceed
+
+        # Paper-mode position guard: skip if a position is open awaiting settlement
+        if self.config.executor.paper_mode and self._position_tracker.has_open(market_id):
+            logger.debug("[Executor] %s has open paper position — waiting for settlement", market_id)
+            return
+
         ta_signal = self._read_ta_signal(market_id)
         narrative_signal = self._read_narrative_signal(market_id)
 
@@ -178,34 +246,39 @@ class ExecutorAgent(BaseAgent):
             self._alert_after_failure(market_id, result.error_message)
             return
 
-        # Write trade log (AC-05, STRAT-005 FR-08)
-        outcome = self._paper_outcome(ta_signal.probability)
-        pnl_pct = 0.01 if outcome == TradeOutcome.WIN else -0.01 if outcome == TradeOutcome.LOSS else 0.0
-        realized_bps = ta_signal.expected_cost_bps  # Paper: use expected
-        exit_reason = ExitReasonCode.FILLED_TP if outcome == TradeOutcome.WIN else ExitReasonCode.FILLED_SL
         gas_usd = getattr(self.config.cost_model, "gas_usd_per_trade", 0.01)
         trade_id = f"{market_id}:{int(now_ts * 1000)}"
-        log = build_trade_log(
-            market_id=market_id,
-            direction=fused.direction,
-            size=size,
-            outcome=outcome,
-            pnl_pct=pnl_pct,
-            timestamp_placed=now_ts,
-            expected_cost_bps=ta_signal.expected_cost_bps,
-            realized_cost_bps=realized_bps,
-            order_intent=ta_signal.order_intent,
-            filled=True,
-            timestamp_fill=now_ts,
-            setup_id=getattr(ta_signal, "setup_id", "unknown"),
-            exit_reason_code=exit_reason,
-            gas_usd=gas_usd,
-            llm_usd=0.0,
-        )
+
+        if self.config.executor.paper_mode:
+            entry_odds = self._read_market_mid(market_id) or ta_signal.probability
+            position = PaperPosition(
+                trade_id=trade_id,
+                market_id=market_id,
+                direction=fused.direction,
+                size=size,
+                entry_odds=entry_odds,
+                entry_time=now_ts,
+                time_horizon_sec=ta_signal.time_horizon_sec,
+                time_in_trade_exit_sec=ta_signal.invalidations.time_in_trade_exit_sec,
+                price_below=ta_signal.invalidations.price_below,
+                price_above=ta_signal.invalidations.price_above,
+                expected_cost_bps=ta_signal.expected_cost_bps,
+                setup_id=getattr(ta_signal, "setup_id", "unknown"),
+                order_intent=ta_signal.order_intent.value,
+                gas_usd=gas_usd,
+            )
+            self._position_tracker.store(position)
+            logger.info(
+                "[Executor] Paper position opened %s dir=%s entry_odds=%.4f trade_id=%s",
+                market_id, fused.direction, entry_odds, trade_id,
+            )
+
+        # Mark market as traded for this cycle; TTL = cycle_interval_sec
         try:
-            write_trade_log_to_redis(self.redis_ops, trade_id, log)
+            cycle_ttl = int(self.config.system.cycle_interval_sec)
+            self.redis_ops.string_set(executor_last_trade(market_id), "1", ttl=cycle_ttl)
         except Exception as e:
-            logger.error("[Executor] Failed to write trade:log %s: %s", trade_id, e)
+            logger.warning("[Executor] Failed to set cycle guard for %s: %s", market_id, e)
 
     def _read_ta_signal(self, market_id: str) -> StrategySignal | None:
         try:
@@ -253,6 +326,82 @@ class ExecutorAgent(BaseAgent):
         logger.critical("[Executor] ALERT: %s", msg)
         LogAlertSender().send("executor_place_failure", msg)
 
-    def _paper_outcome(self, probability: float) -> TradeOutcome:
-        """Simulate win/loss for paper mode using signal probability."""
-        return TradeOutcome.WIN if random.random() < probability else TradeOutcome.LOSS
+    def _read_market_mid(self, market_id: str) -> Optional[float]:
+        """Read current mid-price from Redis market odds hash."""
+        try:
+            data = self.redis_ops.hash_get(market_odds(market_id))
+            if data and "mid" in data:
+                return float(data["mid"])
+        except Exception as e:
+            logger.debug("[Executor] Could not read market odds for %s: %s", market_id, e)
+        return None
+
+    def _settle_open_positions(self, now_ts: float) -> None:
+        """Settlement phase: evaluate all open paper positions against current market odds."""
+        active_ids = self._market_ids or self._get_active_market_ids_from_redis()
+        for market_id in active_ids:
+            position = self._position_tracker.load(market_id)
+            if position is None:
+                continue
+
+            current_mid = self._read_market_mid(market_id)
+            if current_mid is None:
+                logger.warning(
+                    "[Executor] Cannot settle %s — market odds unavailable; will retry next cycle",
+                    market_id,
+                )
+                continue  # retain position; TTL provides eventual cleanup
+
+            outcome, pnl_pct, exit_code = settle_paper_trade(
+                entry_odds=position.entry_odds,
+                direction=position.direction,
+                current_mid=current_mid,
+                entry_time=position.entry_time,
+                now_ts=now_ts,
+                price_below=position.price_below,
+                price_above=position.price_above,
+                time_in_trade_exit_sec=position.time_in_trade_exit_sec,
+                time_horizon_sec=position.time_horizon_sec,
+            )
+
+            net_pnl = pnl_pct - (position.expected_cost_bps / 10_000) - (position.gas_usd / position.size)
+            log = build_trade_log(
+                market_id=market_id,
+                direction=position.direction,
+                size=position.size,
+                outcome=outcome,
+                pnl_pct=net_pnl,
+                timestamp_placed=position.entry_time,
+                expected_cost_bps=position.expected_cost_bps,
+                realized_cost_bps=position.expected_cost_bps,
+                order_intent=OrderIntent(position.order_intent),
+                filled=True,
+                timestamp_fill=now_ts,
+                setup_id=position.setup_id,
+                exit_reason_code=exit_code,
+                gas_usd=position.gas_usd,
+                llm_usd=0.0,
+            )
+
+            try:
+                write_trade_log_to_redis(self.redis_ops, position.trade_id, log)
+            except Exception as e:
+                logger.error(
+                    "[Executor] Failed to write trade log for %s: %s — retaining position",
+                    market_id, e,
+                )
+                continue  # do NOT clear — retry next cycle
+
+            self._position_tracker.clear(market_id)
+            logger.info(
+                "[Executor] Paper settled %s outcome=%s pnl=%.4f exit=%s",
+                market_id, outcome.value, net_pnl, exit_code.value,
+            )
+
+            if self._storage_db is not None:
+                write_trade_log_to_sqlite(
+                    self._storage_db,
+                    position.trade_id,
+                    log,
+                    simulated=True,
+                )

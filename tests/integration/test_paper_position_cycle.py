@@ -67,9 +67,11 @@ def _seed_ta(redis_ops: RedisOperations, market_id: str,
 
 
 def _seed_risk(redis_ops: RedisOperations) -> None:
+    # Use max_size_pct=1.0 so size = 1.0 * PAPER_CAPITAL_USD ($1.0).
+    # This keeps gas_usd ($0.01) as ~1% of position rather than 3x.
     state = RiskPortfolioState(
         status="approved",
-        max_size_pct=0.003,
+        max_size_pct=1.0,
         reason="ok",
         timestamp=time.time(),
     )

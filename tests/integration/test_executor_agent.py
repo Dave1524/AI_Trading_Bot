@@ -9,7 +9,7 @@ from contracts import (
     OrderIntent,
     InvalidationRules,
 )
-from redis_layer.keys import risk_portfolio, signal_ta, learner_weights_current, system_data_stale
+from redis_layer.keys import risk_portfolio, signal_ta, learner_weights_current, system_data_stale, market_odds
 from redis_layer.operations import RedisOperations
 
 from agents.executor_agent import ExecutorAgent
@@ -65,6 +65,14 @@ def _seed_weights(redis_ops: RedisOperations, ta: float = 1.0, narrative: float 
     redis_ops.hash_set(learner_weights_current(), w.to_redis_hash())
 
 
+def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float = 0.67) -> None:
+    import time as _time
+    redis_ops.hash_set(market_odds(market_id), {
+        "best_bid": str(mid - 0.01), "best_ask": str(mid + 0.01),
+        "mid": str(mid), "timestamp": str(_time.time()),
+    })
+
+
 class TestExecutorIntegration:
     """Read Risk, TA, Learner from Redis; compute fusion; write trade log (paper mode)."""
 
@@ -74,10 +82,12 @@ class TestExecutorIntegration:
         _seed_ta_signal(redis_ops, "m1", confidence=0.70, ev_bps=10.0)
         _seed_risk_approved(redis_ops, max_size_pct=0.003)
         _seed_weights(redis_ops)
+        _seed_odds(redis_ops, "m1", mid=0.67)
 
         agent = ExecutorAgent(config=default_config, redis_client=redis_client)
         agent._initialize()
-        agent.run_cycle()
+        agent.run_cycle()   # entry cycle
+        agent.run_cycle()   # settlement cycle
 
         keys = redis_ops.keys_scan("trade:log:*", count=10)
         assert len(keys) >= 1
@@ -153,10 +163,12 @@ class TestExecutorIntegration:
         _seed_ta_signal(redis_ops, "m1", confidence=0.70, ev_bps=10.0)
         _seed_risk_approved(redis_ops)
         _seed_weights(redis_ops)
+        _seed_odds(redis_ops, "m1", mid=0.67)
 
         agent = ExecutorAgent(config=default_config, redis_client=redis_client)
         agent._initialize()
         assert agent._clob_adapter is not None
-        agent.run_cycle()
+        agent.run_cycle()   # entry cycle
+        agent.run_cycle()   # settlement cycle
         keys = redis_ops.keys_scan("trade:log:*", count=10)
         assert len(keys) >= 1

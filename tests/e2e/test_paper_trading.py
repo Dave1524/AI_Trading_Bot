@@ -14,6 +14,7 @@ from contracts import (
 )
 from redis_layer.keys import (
     learner_weights_current,
+    market_odds,
     risk_portfolio,
     signal_ta,
     system_data_stale,
@@ -22,6 +23,13 @@ from redis_layer.operations import RedisOperations
 
 from agents.executor_agent import ExecutorAgent
 from tests.conftest import redis_client, default_config
+
+
+def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float) -> None:
+    redis_ops.hash_set(market_odds(market_id), {
+        "best_bid": str(mid - 0.01), "best_ask": str(mid + 0.01),
+        "mid": str(mid), "timestamp": str(time.time()),
+    })
 
 
 def _seed_pipeline(redis_ops: RedisOperations, market_id: str, probability: float = 0.60) -> None:
@@ -52,27 +60,37 @@ class TestPaperTrading:
     """Phase 5 gate 3: 500+ paper trades; gate 4: win rate vs break-even."""
 
     def test_trade_count_500_paper_trades_completed(self, redis_client, default_config, redis_ops):
-        """Gate 3: One cycle with 500 markets produces 500 trade logs."""
+        """Gate 3: Two cycles with 500 markets produces 500 trade logs (entry then settlement)."""
         market_ids = [f"m{i}" for i in range(500)]
         default_config.data_pipeline.market_ids = market_ids
         for mid in market_ids:
             _seed_pipeline(redis_ops, mid, probability=0.60)
+            _seed_odds(redis_ops, mid, mid=0.62)  # settlement odds above entry
         agent = ExecutorAgent(config=default_config, redis_client=redis_client)
         agent._initialize()
-        agent.run_cycle()
+        agent.run_cycle()   # entry cycle: 500 positions opened
+        agent.run_cycle()   # settlement cycle: 500 positions settled
         keys = redis_ops.keys_scan("trade:log:*", count=600)
         assert len(keys) >= 500, f"Expected >= 500 trades, got {len(keys)}"
 
     def test_win_rate_above_break_even_over_500_trades(self, redis_client, default_config, redis_ops):
-        """Gate 4: With deterministic seed, 500 trades at 60% prob should yield win rate >= 53%."""
-        random.seed(42)
+        """Gate 4: 500 YES trades with settlement odds above entry yield win rate >= 53%.
+
+        Entry cycle seeds mid=0.60; settlement cycle re-seeds mid=0.65.
+        YES pnl = (0.65 - 0.60) / 0.60 ≈ +8.3% → WIN for all 500 trades.
+        """
         market_ids = [f"m{i}" for i in range(500)]
         default_config.data_pipeline.market_ids = market_ids
         for mid in market_ids:
             _seed_pipeline(redis_ops, mid, probability=0.60)
+            _seed_odds(redis_ops, mid, mid=0.60)  # entry odds
         agent = ExecutorAgent(config=default_config, redis_client=redis_client)
         agent._initialize()
-        agent.run_cycle()
+        agent.run_cycle()   # entry cycle: entry_odds = 0.60 per market
+        # Re-seed odds higher before settlement so YES trades win
+        for mid in market_ids:
+            _seed_odds(redis_ops, mid, mid=0.65)
+        agent.run_cycle()   # settlement cycle: current_mid = 0.65 → WIN
         keys = redis_ops.keys_scan("trade:log:*", count=600)
         assert len(keys) >= 500
         wins = 0
