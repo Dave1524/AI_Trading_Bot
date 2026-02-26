@@ -1,0 +1,143 @@
+"""Paper position tracking — entry storage and settlement logic."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+from contracts import ExitReasonCode, TradeOutcome
+from redis_layer.keys import paper_position
+from redis_layer.operations import RedisOperations
+
+
+@dataclass
+class PaperPosition:
+    trade_id: str
+    market_id: str
+    direction: str          # "YES" | "NO"
+    size: float
+    entry_odds: float       # mid-price at entry
+    entry_time: float       # epoch seconds
+    time_horizon_sec: int
+    time_in_trade_exit_sec: int
+    price_below: Optional[float]
+    price_above: Optional[float]
+    expected_cost_bps: float
+    setup_id: str
+    order_intent: str
+    gas_usd: float
+
+    def to_redis_hash(self) -> dict[str, str]:
+        return {
+            "trade_id": self.trade_id,
+            "market_id": self.market_id,
+            "direction": self.direction,
+            "size": str(self.size),
+            "entry_odds": str(self.entry_odds),
+            "entry_time": str(self.entry_time),
+            "time_horizon_sec": str(self.time_horizon_sec),
+            "time_in_trade_exit_sec": str(self.time_in_trade_exit_sec),
+            "price_below": str(self.price_below) if self.price_below is not None else "",
+            "price_above": str(self.price_above) if self.price_above is not None else "",
+            "expected_cost_bps": str(self.expected_cost_bps),
+            "setup_id": self.setup_id,
+            "order_intent": self.order_intent,
+            "gas_usd": str(self.gas_usd),
+        }
+
+    @classmethod
+    def from_redis_hash(cls, data: dict[str, str]) -> "PaperPosition":
+        return cls(
+            trade_id=data["trade_id"],
+            market_id=data["market_id"],
+            direction=data["direction"],
+            size=float(data["size"]),
+            entry_odds=float(data["entry_odds"]),
+            entry_time=float(data["entry_time"]),
+            time_horizon_sec=int(data["time_horizon_sec"]),
+            time_in_trade_exit_sec=int(data["time_in_trade_exit_sec"]),
+            price_below=float(data["price_below"]) if data.get("price_below") else None,
+            price_above=float(data["price_above"]) if data.get("price_above") else None,
+            expected_cost_bps=float(data["expected_cost_bps"]),
+            setup_id=data["setup_id"],
+            order_intent=data["order_intent"],
+            gas_usd=float(data["gas_usd"]),
+        )
+
+
+def settle_paper_trade(
+    entry_odds: float,
+    direction: str,
+    current_mid: float,
+    entry_time: float,
+    now_ts: float,
+    price_below: Optional[float],
+    price_above: Optional[float],
+    time_in_trade_exit_sec: int,
+    time_horizon_sec: int,
+) -> tuple[TradeOutcome, float, ExitReasonCode]:
+    """Pure settlement function — no Redis, fully deterministic and testable.
+
+    Exit priority:
+        1. Invalidation breach (price_below / price_above) — structural stop
+        2. Time horizon reached — close at current odds
+        3. Time-in-trade stop — early out for losing trades
+        4. Default — close at current odds
+    """
+    # P&L — computed once, used by all branches
+    if direction == "YES":
+        pnl_pct = (current_mid - entry_odds) / entry_odds
+    else:  # NO
+        pnl_pct = (entry_odds - current_mid) / max(1.0 - entry_odds, 0.01)
+
+    time_in_trade = now_ts - entry_time
+
+    def _outcome_by_pnl() -> tuple[TradeOutcome, ExitReasonCode]:
+        if pnl_pct >= 0:
+            return TradeOutcome.WIN, ExitReasonCode.FILLED_TP
+        return TradeOutcome.LOSS, ExitReasonCode.FILLED_SL
+
+    # 1. Invalidation (price breach) — fires before all time-based checks
+    if price_below is not None and current_mid < price_below:
+        return TradeOutcome.LOSS, pnl_pct, ExitReasonCode.INVALIDATION
+    if price_above is not None and current_mid > price_above:
+        return TradeOutcome.LOSS, pnl_pct, ExitReasonCode.INVALIDATION
+
+    # 2. Full horizon reached
+    if time_in_trade >= time_horizon_sec:
+        outcome, code = _outcome_by_pnl()
+        return outcome, pnl_pct, code
+
+    # 3. Early time-stop on losing trades
+    if time_in_trade >= time_in_trade_exit_sec and pnl_pct <= 0:
+        return TradeOutcome.LOSS, pnl_pct, ExitReasonCode.TIME_STOP
+
+    # 4. Default
+    outcome, code = _outcome_by_pnl()
+    return outcome, pnl_pct, code
+
+
+class PaperPositionTracker:
+    """Redis-backed store for open paper positions."""
+
+    def __init__(self, redis_ops: RedisOperations) -> None:
+        self._redis = redis_ops
+
+    def store(self, position: PaperPosition) -> None:
+        key = paper_position(position.market_id)
+        self._redis.hash_set(key, position.to_redis_hash())
+        self._redis.set_ttl(key, position.time_horizon_sec * 2)
+
+    def load(self, market_id: str) -> Optional[PaperPosition]:
+        data = self._redis.hash_get(paper_position(market_id))
+        if not data:
+            return None
+        try:
+            return PaperPosition.from_redis_hash(data)
+        except (KeyError, ValueError):
+            return None
+
+    def clear(self, market_id: str) -> None:
+        self._redis.delete(paper_position(market_id))
+
+    def has_open(self, market_id: str) -> bool:
+        return self._redis.exists(paper_position(market_id))
