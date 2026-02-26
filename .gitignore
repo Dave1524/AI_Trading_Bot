@@ -34,6 +34,21 @@ htmlcov/
 .coverage
 coverage.xml
 
+# Paper trade monitor logs
+logs/*.jsonl
+logs/*.json
+
 # Distribution
 *.tar.gz
 *.whl
+
+# Frontend / Node
+node_modules/
+dist/
+frontend/dist/
+*.log
+.npm
+.eslintcache
+
+# TypeScript
+*.tsbuildinfo
