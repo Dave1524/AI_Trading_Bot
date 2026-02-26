@@ -57,8 +57,44 @@ def system_data_stale() -> str:
     return "system:data_stale"
 
 
+def pipeline_active_market_ids() -> str:
+    """Key for pipeline's current market ID list (JSON array). When market_ids is empty, TA/Risk/Executor read this."""
+    return "pipeline:active_market_ids"
+
+
+def system_regime_current() -> str:
+    """Current market regime (JSON: {regime, volatility_bucket, confidence, atr_pct, timestamp})."""
+    return "system:regime:current"
+
+
+def strategist_overrides() -> str:
+    """Strategist parameter overrides (JSON hash)."""
+    return "strategist:overrides"
+
+
+def pipeline_lifecycle() -> str:
+    """Market lifecycle state (JSON: {state, market_id, next_market_id, resolution_time})."""
+    return "pipeline:lifecycle"
+
+
+def market_resolution(market_id: str) -> str:
+    """Resolution result for a market."""
+    return f"market:{market_id}:resolution"
+
+
+def executor_last_trade(market_id: str) -> str:
+    """TTL key marking that market was already traded this cycle. Expires after cycle_interval_sec."""
+    return f"executor:last_trade:{market_id}"
+
+
+def paper_position(market_id: str) -> str:
+    """Open paper trade position pending settlement. TTL = time_horizon_sec * 2."""
+    return f"paper:position:{market_id}"
+
+
 # Registry: pattern -> Redis type (for documentation and validation)
 KEY_REGISTRY: dict[str, str] = {
+    "pipeline:active_market_ids": "string",
     "system:data_stale": "string",
     "market:{id}:odds": "hash",
     "market:{id}:liquidity": "string",
@@ -72,4 +108,10 @@ KEY_REGISTRY: dict[str, str] = {
     "learner:baseline": "hash",
     "learner:health": "hash",
     "system:health:{agent}": "string",
+    "system:regime:current": "string",
+    "strategist:overrides": "string",
+    "pipeline:lifecycle": "string",
+    "market:{id}:resolution": "string",
+    "executor:last_trade:{market_id}": "string",
+    "paper:position:{market_id}": "hash",
 }
