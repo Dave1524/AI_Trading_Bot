@@ -143,3 +143,49 @@ class TestPaperPositionSerialization:
         restored = PaperPosition.from_redis_hash(p.to_redis_hash())
         assert restored.price_below is None
         assert restored.price_above is None
+
+
+# ── Redis-backed tracker ────────────────────────────────────────────────────
+
+class TestPaperPositionTracker:
+    """Requires redis_ops fixture from conftest.py."""
+
+    def test_store_load_roundtrip(self, redis_ops):
+        from executor.paper_position_tracker import PaperPositionTracker
+        tracker = PaperPositionTracker(redis_ops)
+        p = _pos()
+        tracker.store(p)
+        loaded = tracker.load(p.market_id)
+        assert loaded.trade_id == p.trade_id
+        assert loaded.entry_odds == pytest.approx(p.entry_odds)
+
+    def test_has_open_true_after_store(self, redis_ops):
+        from executor.paper_position_tracker import PaperPositionTracker
+        tracker = PaperPositionTracker(redis_ops)
+        tracker.store(_pos())
+        assert tracker.has_open("m1") is True
+
+    def test_has_open_false_when_absent(self, redis_ops):
+        from executor.paper_position_tracker import PaperPositionTracker
+        tracker = PaperPositionTracker(redis_ops)
+        assert tracker.has_open("m1") is False
+
+    def test_has_open_false_after_clear(self, redis_ops):
+        from executor.paper_position_tracker import PaperPositionTracker
+        tracker = PaperPositionTracker(redis_ops)
+        tracker.store(_pos())
+        tracker.clear("m1")
+        assert tracker.has_open("m1") is False
+
+    def test_load_none_when_absent(self, redis_ops):
+        from executor.paper_position_tracker import PaperPositionTracker
+        tracker = PaperPositionTracker(redis_ops)
+        assert tracker.load("m1") is None
+
+    def test_store_overwrites_existing(self, redis_ops):
+        from executor.paper_position_tracker import PaperPositionTracker
+        tracker = PaperPositionTracker(redis_ops)
+        tracker.store(_pos(entry_odds=0.55))
+        tracker.store(_pos(entry_odds=0.62))
+        loaded = tracker.load("m1")
+        assert loaded.entry_odds == pytest.approx(0.62)
