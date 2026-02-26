@@ -10,6 +10,11 @@ from executor.clob_adapter import (
     PaperClobAdapter,
     MockClobAdapter,
 )
+from executor.paper_position_tracker import (
+    PaperPosition,
+    PaperPositionTracker,
+    settle_paper_trade,
+)
 
 __all__ = [
     "fuse_signal",
@@ -22,4 +27,7 @@ __all__ = [
     "PlaceResult",
     "PaperClobAdapter",
     "MockClobAdapter",
+    "PaperPosition",
+    "PaperPositionTracker",
+    "settle_paper_trade",
 ]
