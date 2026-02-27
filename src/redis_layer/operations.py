@@ -125,18 +125,25 @@ class RedisOperations:
 
     # --- Key scanning ---
 
-    def keys_scan(self, pattern: str, count: int = 100) -> list[str]:
-        """Scan for keys matching pattern. Bounded by count to stay within latency budget.
-        Used by Risk for trade:log:* discovery."""
+    def keys_scan(self, pattern: str, count: int = 100, page_size: int = 100) -> list[str]:
+        """Cursor-based SCAN bounded by count (max_keys).
+
+        page_size controls how many keys Redis returns per batch (hint only);
+        iteration stops as soon as count keys are collected, so memory usage
+        is O(count) regardless of total keyspace size.
+        """
         try:
             cursor = 0
             keys: list[str] = []
             while True:
-                cursor, batch = self._r.scan(cursor=cursor, match=pattern, count=count)
-                keys.extend(batch)
-                if cursor == 0 or len(keys) >= count:
+                cursor, batch = self._r.scan(cursor=cursor, match=pattern, count=page_size)
+                for key in batch:
+                    keys.append(key)
+                    if len(keys) >= count:
+                        return keys
+                if cursor == 0:
                     break
-            return keys[:count]
+            return keys
         except redis.RedisError as e:
             logger.error("keys_scan failed for %s: %s", pattern, e)
             raise
