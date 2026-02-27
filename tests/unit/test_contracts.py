@@ -152,6 +152,46 @@ class TestTradeLog:
         assert restored.timestamp_fill is None
         assert restored.filled is False
 
+    def test_market_slug_serialization(self):
+        """PR D: market_slug round-trips; missing slug falls back to None."""
+        log = TradeLog(
+            market_id="cond_xyz", direction="YES", size=1.0,
+            outcome=TradeOutcome.WIN, pnl_pct=0.01,
+            timestamp_placed=1700000000.0,
+            expected_cost_bps=10.0, realized_cost_bps=10.0,
+            order_intent=OrderIntent.MAKER_LIMIT,
+            filled=True, timestamp_fill=1700000005.0,
+            market_slug="btc-updown-5m",
+        )
+        h = log.to_redis_hash()
+        assert "market_slug" in h
+        assert h["market_slug"] == "btc-updown-5m"
+        restored = TradeLog.from_redis_hash(h)
+        assert restored.market_slug == "btc-updown-5m"
+
+    def test_market_slug_optional_backward_compat(self):
+        """Old entries without market_slug deserialize with market_slug=None."""
+        h = {
+            "market_id": "cond_old",
+            "direction": "NO",
+            "size": "1.0",
+            "outcome": "loss",
+            "pnl_pct": "-0.01",
+            "timestamp_placed": "1700000000.0",
+            "expected_cost_bps": "10.0",
+            "realized_cost_bps": "10.0",
+            "order_intent": "TAKER_MARKET",
+            "filled": "1",
+            "timestamp_fill": "",
+            "setup_id": "unknown",
+            "exit_reason_code": "filled_sl",
+            "gas_usd": "0.0",
+            "llm_usd": "0.0",
+        }
+        restored = TradeLog.from_redis_hash(h)
+        assert restored.market_slug is None
+        assert restored.market_id == "cond_old"
+
 
 class TestRiskPortfolioState:
     def test_redis_hash_round_trip(self):

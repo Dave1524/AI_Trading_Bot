@@ -15,15 +15,29 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from config.loader import load_config
 from redis_layer.client import RedisClient
+from utils.logging import setup_logging
 
 
 def main() -> None:
     agent_name = os.environ.get("AGENT", "").strip().lower()
     if not agent_name:
-        print("Error: AGENT env var required (data_pipeline, ta, risk, executor, narrative, learner)")
+        print("Error: AGENT env var required (data_pipeline, ta, risk, executor, narrative, learner, strategist)")
         sys.exit(1)
 
     config = load_config()
+
+    # ADR: Centralize logging — call setup_logging exactly once from this entry point.
+    # Level and format from config only (config/defaults.yaml or LOG_LEVEL/LOG_FORMAT env).
+    import logging
+    level_str = config.logging.log_level
+    fmt_str = config.logging.log_format
+    setup_logging(level=level_str, log_format=fmt_str, agent_name=agent_name)
+    # Also configure root logger for non-polyscalper namespaces (e.g. agents.executor_agent)
+    root = logging.getLogger()
+    root.setLevel(getattr(logging, level_str.upper(), logging.INFO))
+    if not root.handlers:
+        root.addHandler(logging.StreamHandler(sys.stdout))
+
     redis_config = config.redis
     client = RedisClient(redis_config)
     client.connect()
@@ -55,6 +69,9 @@ def _create_agent(name: str, config, redis_client):
     if name == "learner":
         from agents.learner_agent import MetaLearnerAgent
         return MetaLearnerAgent(config, redis_client)
+    if name == "strategist":
+        from agents.strategist_agent import StrategistAgent
+        return StrategistAgent(config, redis_client)
     print(f"Error: unknown agent '{name}'")
     sys.exit(1)
 

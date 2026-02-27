@@ -9,7 +9,13 @@ import time
 from config.schema import GlobalConfig
 from contracts import LiquiditySnapshot, RiskPortfolioState, StrategySignal
 from redis_layer.client import RedisClient
-from redis_layer.keys import market_liquidity, risk_portfolio, signal_ta, system_data_stale
+from redis_layer.keys import (
+    market_liquidity,
+    pipeline_active_market_ids,
+    risk_portfolio,
+    signal_ta,
+    system_data_stale,
+)
 from redis_layer.operations import RedisOperations
 from risk.evaluator import evaluate_risk
 from risk.exposure import OpenPosition
@@ -50,7 +56,9 @@ class RiskManagerAgent(BaseAgent):
             [],
         ) or []
         if not self._market_ids:
-            logger.warning("[Risk] No market_ids in config; Risk will no-op until markets configured")
+            logger.info(
+                "[Risk] No market_ids in config; will use pipeline:active_market_ids when set"
+            )
         rc = self.config.risk
         if rc.max_position_pct > rc.max_position_pct_hard_cap:
             raise ValueError("max_position_pct cannot exceed max_position_pct_hard_cap")
@@ -59,6 +67,17 @@ class RiskManagerAgent(BaseAgent):
 
     def _cleanup(self) -> None:
         pass
+
+    def _get_active_market_ids_from_redis(self) -> list[str]:
+        """When config market_ids is empty, use pipeline's published list."""
+        try:
+            raw = self.redis_ops.string_get(pipeline_active_market_ids())
+            if raw:
+                ids = json.loads(raw)
+                return ids if isinstance(ids, list) else []
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return []
 
     def run_cycle(self) -> None:
         """One cycle: check stale, read TA signals, evaluate risk, write risk:portfolio."""
@@ -88,8 +107,13 @@ class RiskManagerAgent(BaseAgent):
             return
 
         # 3. Evaluate for each market with TA signal
+        cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
+        if not cycle_market_ids:
+            logger.debug("[Risk] No markets to evaluate")
+            self._write_veto("no_markets", now_ts)
+            return
         evaluated = False
-        for market_id in self._market_ids:
+        for market_id in cycle_market_ids:
             signal, snapshot = self._read_signal_and_liquidity(market_id)
             if signal is None or snapshot is None:
                 continue

@@ -127,6 +127,53 @@ class TestTimeExits:
         assert outcome == TradeOutcome.LOSS
 
 
+# ── Cost-aware outcome (Bug #2 regression) ─────────────────────────────────
+
+class TestSettleCostAwareOutcome:
+    def test_zero_edge_with_costs_is_loss(self):
+        """0% gross P&L minus costs → negative net P&L → LOSS."""
+        outcome, pnl, code = settle_paper_trade(
+            entry_odds=0.55, direction="YES", current_mid=0.55,
+            entry_time=0.0, now_ts=310.0,
+            price_below=None, price_above=None,
+            time_in_trade_exit_sec=120, time_horizon_sec=300,
+            expected_cost_bps=100.0, gas_usd=0.01, position_size=10.0,
+        )
+        assert outcome == TradeOutcome.LOSS
+        assert pnl < 0
+
+    def test_small_edge_eaten_by_costs_is_loss(self):
+        """Small positive gross P&L, but costs exceed it → LOSS."""
+        outcome, pnl, code = settle_paper_trade(
+            entry_odds=0.55, direction="YES", current_mid=0.556,  # ~1.09% gross edge
+            entry_time=0.0, now_ts=310.0,
+            price_below=None, price_above=None,
+            time_in_trade_exit_sec=120, time_horizon_sec=300,
+            expected_cost_bps=200.0, gas_usd=0.01, position_size=10.0,  # 2% + 0.1% costs
+        )
+        assert outcome == TradeOutcome.LOSS
+        assert pnl < 0
+
+    def test_large_edge_exceeds_costs_is_win(self):
+        """Large positive gross P&L exceeding costs → WIN."""
+        outcome, pnl, code = settle_paper_trade(
+            entry_odds=0.55, direction="YES", current_mid=0.62,  # ~12.7% gross edge
+            entry_time=0.0, now_ts=310.0,
+            price_below=None, price_above=None,
+            time_in_trade_exit_sec=120, time_horizon_sec=300,
+            expected_cost_bps=100.0, gas_usd=0.01, position_size=10.0,  # 1% + 0.1% costs
+        )
+        assert outcome == TradeOutcome.WIN
+        assert pnl > 0
+
+    def test_costs_default_to_zero_backward_compat(self):
+        """When no cost params passed, behavior matches gross P&L (backward compat)."""
+        outcome, pnl, code = _settle(direction="YES", entry_odds=0.55, current_mid=0.55)
+        # Zero gross edge with zero costs → pnl_pct == 0 → WIN (edge case: >= 0)
+        assert outcome == TradeOutcome.WIN
+        assert pnl == pytest.approx(0.0, abs=1e-9)
+
+
 # ── Serialisation ───────────────────────────────────────────────────────────
 
 class TestPaperPositionSerialization:

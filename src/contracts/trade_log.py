@@ -23,9 +23,11 @@ class TradeLog:
     # Per-trade USD cost for rolling cost-per-trade metric (STRAT-005 FR-03)
     gas_usd: float = 0.0
     llm_usd: float = 0.0
+    # PR D: stable market key for dashboard aggregation (slug or derived; fallback to market_id)
+    market_slug: str | None = None
 
     def to_redis_hash(self) -> dict[str, str]:
-        return {
+        out = {
             "market_id": self.market_id,
             "direction": self.direction,
             "size": str(self.size),
@@ -42,6 +44,9 @@ class TradeLog:
             "gas_usd": str(self.gas_usd),
             "llm_usd": str(self.llm_usd),
         }
+        if self.market_slug is not None:
+            out["market_slug"] = self.market_slug
+        return out
 
     @classmethod
     def from_redis_hash(cls, data: dict[str, str]) -> "TradeLog":
@@ -50,6 +55,9 @@ class TradeLog:
         exit_reason = data.get("exit_reason_code", ExitReasonCode.MANUAL.value)
         gas_usd = float(data["gas_usd"]) if data.get("gas_usd") not in (None, "") else 0.0
         llm_usd = float(data["llm_usd"]) if data.get("llm_usd") not in (None, "") else 0.0
+        market_slug = data.get("market_slug") or None
+        if market_slug == "":
+            market_slug = None
         return cls(
             market_id=data["market_id"],
             direction=data["direction"],
@@ -66,4 +74,5 @@ class TradeLog:
             exit_reason_code=ExitReasonCode(exit_reason),
             gas_usd=gas_usd,
             llm_usd=llm_usd,
+            market_slug=market_slug,
         )

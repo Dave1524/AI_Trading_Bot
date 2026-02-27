@@ -33,6 +33,24 @@ class TestBuildTradeLog:
         assert log.filled is True
         assert log.timestamp_fill == 1700000005.0
 
+    def test_build_with_market_slug(self):
+        """PR D: build_trade_log accepts market_slug."""
+        log = build_trade_log(
+            market_id="cond_123",
+            direction="YES",
+            size=0.003,
+            outcome=TradeOutcome.WIN,
+            pnl_pct=0.01,
+            timestamp_placed=1700000000.0,
+            expected_cost_bps=50.0,
+            realized_cost_bps=45.0,
+            order_intent=OrderIntent.MAKER_LIMIT,
+            filled=True,
+            timestamp_fill=1700000005.0,
+            market_slug="btc-updown-5m",
+        )
+        assert log.market_slug == "btc-updown-5m"
+
     def test_round_trip_to_redis_hash(self):
         log = build_trade_log(
             market_id="m2",

@@ -32,7 +32,7 @@ class TestRiskManagerAgentRunCycle:
     def test_no_ta_signals_writes_approved_zero_size(self, redis_ops, redis_client, default_config):
         redis_ops.string_set(system_data_stale(), "0")
         agent = RiskManagerAgent(config=default_config, redis_client=redis_client)
-        agent._market_ids = []
+        agent._market_ids = ["m1"]  # one market; no TA signal below -> approved zero size
         agent.redis_ops = redis_ops
         agent.run_cycle()
         data = redis_ops.hash_get(risk_portfolio())

@@ -100,10 +100,10 @@ def evaluate_risk(
         liq_cfg.max_position_pct_of_liquidity,
     )
 
-    if reason == "size_cap":
+    if reason == "size_cap" and capped_pct <= 0:
         return RiskPortfolioState(
             status="veto",
-            max_size_pct=capped_pct,
+            max_size_pct=0.0,
             reason="size_cap",
             timestamp=now_ts,
         )

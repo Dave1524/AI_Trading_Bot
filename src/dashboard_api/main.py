@@ -9,14 +9,58 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from dashboard_api.routes import health, metrics, trade_log, positions, learner, risk_state
+from dashboard_api.routes import (
+    health,
+    metrics,
+    trade_log,
+    positions,
+    learner,
+    risk_state,
+)
 
 logger = logging.getLogger("polyscalper.dashboard_api")
 
+# Phase 2 routes - import with error handling
+try:
+    from dashboard_api.routes import bot_control
+except Exception as e:
+    logger.error(f"Failed to import bot_control: {e}")
+    bot_control = None
+
+try:
+    from dashboard_api.routes import system_logs
+except Exception as e:
+    logger.error(f"Failed to import system_logs: {e}")
+    system_logs = None
+
+try:
+    from dashboard_api.routes import market_data
+except Exception as e:
+    logger.error(f"Failed to import market_data: {e}")
+    market_data = None
+
+try:
+    from dashboard_api.routes import polymarket_markets
+except Exception as e:
+    logger.error(f"Failed to import polymarket_markets: {e}")
+    polymarket_markets = None
+
+try:
+    from dashboard_api.routes import docker_status
+except Exception as e:
+    logger.error(f"Failed to import docker_status: {e}")
+    docker_status = None
+
+try:
+    from dashboard_api.routes import signal as signal_routes
+except Exception as e:
+    logger.error(f"Failed to import signal routes: {e}")
+    signal_routes = None
+
 app = FastAPI(
     title="PolyScalper Dashboard API",
-    description="Read-only API for PnL, agent health, cost, trade log, positions (SPEC-008)",
-    version="0.1.0",
+    description="Real-time API for bot control, agent health, metrics, market data, and positions (SPEC-008)",
+    version="0.2.0",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -26,6 +70,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Existing routes
 app.include_router(health.router, prefix="/api", tags=["health"])
 app.include_router(metrics.router, prefix="/api", tags=["metrics"])
 app.include_router(trade_log.router, prefix="/api", tags=["trade-log"])
@@ -33,16 +78,51 @@ app.include_router(positions.router, prefix="/api", tags=["positions"])
 app.include_router(learner.router, prefix="/api", tags=["learner"])
 app.include_router(risk_state.router, prefix="/api", tags=["risk"])
 
-# Serve React build when available (dashboard/dist)
-_dist = Path(__file__).resolve().parent.parent.parent / "dashboard" / "dist"
+# Phase 2 routes
+if bot_control:
+    app.include_router(bot_control.router, prefix="/api", tags=["bot-control"])
+else:
+    logger.error("bot_control module not available - routes will not be registered")
+
+if system_logs:
+    app.include_router(system_logs.router, prefix="/api", tags=["system-logs"])
+if market_data:
+    app.include_router(market_data.router, prefix="/api", tags=["market-data"])
+if polymarket_markets:
+    app.include_router(polymarket_markets.router, prefix="/api", tags=["polymarket"])
+if docker_status:
+    app.include_router(docker_status.router, prefix="/api", tags=["docker"])
+if signal_routes:
+    app.include_router(signal_routes.router, prefix="/api", tags=["signal"])
+
+# Strategist & Lifecycle routes
+try:
+    from dashboard_api.routes import strategist as strategist_routes
+    app.include_router(strategist_routes.router, tags=["strategist"])
+except Exception as e:
+    logger.error(f"Failed to import strategist routes: {e}")
+
+try:
+    from dashboard_api.routes import lifecycle as lifecycle_routes
+    app.include_router(lifecycle_routes.router, tags=["lifecycle"])
+except Exception as e:
+    logger.error(f"Failed to import lifecycle routes: {e}")
+
+# Serve React build when available (dist/)
+_dist = Path(__file__).resolve().parent.parent.parent / "dist"
 if _dist.exists():
     app.mount("/assets", StaticFiles(directory=_dist / "assets"), name="assets")
     from fastapi.responses import FileResponse
+
     @app.get("/")
     def serve_index():
         return FileResponse(_dist / "index.html")
+
     @app.get("/{path:path}")
     def serve_spa(path: str):
+        if path.startswith("api/"):
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404, detail="Not found")
         p = _dist / path
         if p.is_file():
             return FileResponse(p)

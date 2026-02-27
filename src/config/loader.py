@@ -22,6 +22,8 @@ from .schema import (
     PlaybookConfig,
     NarrativeAgentConfig,
     ExecutorConfig,
+    StorageConfig,
+    StrategistConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -75,6 +77,8 @@ _SECTION_CLASSES = {
     "playbook": PlaybookConfig,
     "narrative_agent": NarrativeAgentConfig,
     "executor": ExecutorConfig,
+    "storage": StorageConfig,
+    "strategist": StrategistConfig,
 }
 
 

@@ -13,6 +13,12 @@ logger = logging.getLogger("polyscalper.data_pipeline.price_feed")
 
 BINANCE_WS_URL = "wss://stream.binance.com:9443/ws/btcusdt@kline_1m"
 
+DEFAULT_PRICE_FEEDS: dict[str, str] = {
+    "btc": "wss://stream.binance.com:9443/ws/btcusdt@kline_1m",
+    "eth": "wss://stream.binance.com:9443/ws/ethusdt@kline_1m",
+    "sol": "wss://stream.binance.com:9443/ws/solusdt@kline_1m",
+}
+
 
 @dataclass
 class PricePoint:
@@ -132,3 +138,41 @@ class PriceFeedClient:
             self._set_price(ts, close_price)
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
             logger.debug("[PriceFeed] Parse error: %s", e)
+
+
+class MultiAssetPriceFeedClient:
+    """Composes one PriceFeedClient per asset from config price_feeds mapping.
+
+    Provides start/stop for all feeds and get_latest(asset) per-asset lookup.
+    """
+
+    def __init__(self, price_feeds: dict[str, str] | None = None) -> None:
+        feeds = price_feeds or DEFAULT_PRICE_FEEDS
+        self._clients: dict[str, PriceFeedClient] = {
+            asset: PriceFeedClient(url=url) for asset, url in feeds.items()
+        }
+
+    @property
+    def assets(self) -> list[str]:
+        return list(self._clients.keys())
+
+    def start(self) -> None:
+        for asset, client in self._clients.items():
+            logger.info("[MultiAssetPriceFeed] Starting feed for %s", asset)
+            client.start()
+
+    def stop(self) -> None:
+        for asset, client in self._clients.items():
+            logger.info("[MultiAssetPriceFeed] Stopping feed for %s", asset)
+            client.stop()
+
+    def get_latest(self, asset: str) -> PricePoint | None:
+        """Return latest price point for given asset, or None."""
+        client = self._clients.get(asset)
+        if client is None:
+            return None
+        return client.get_latest()
+
+    def get_client(self, asset: str) -> PriceFeedClient | None:
+        """Return the underlying PriceFeedClient for an asset."""
+        return self._clients.get(asset)

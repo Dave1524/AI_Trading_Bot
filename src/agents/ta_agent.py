@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from typing import Any
 
@@ -18,7 +19,14 @@ from hypotheses.evaluator import evaluate_hypotheses_from_config
 from liquidity.checker import check_eligibility
 from playbook.playbook import try_playbook_signal
 from redis_layer.client import RedisClient
-from redis_layer.keys import market_liquidity, market_odds, price_feed, signal_ta, system_data_stale
+from redis_layer.keys import (
+    market_liquidity,
+    market_odds,
+    pipeline_active_market_ids,
+    price_feed,
+    signal_ta,
+    system_data_stale,
+)
 from redis_layer.operations import RedisOperations
 from risk.trade_log_reader import get_trade_logs_since
 
@@ -52,7 +60,9 @@ class TechnicalAnalystAgent(BaseAgent):
             [],
         ) or []
         if not self._market_ids:
-            logger.warning("[TA] No market_ids in config; TA will no-op until markets are configured")
+            logger.info(
+                "[TA] No market_ids in config; will use pipeline:active_market_ids when set (e.g. market_slug_contains)"
+            )
         # Validate indicator params
         p = self._ta_config
         if p.rsi_period < 2 or p.ema_fast_period < 1 or p.ema_slow_period < 1:
@@ -61,6 +71,17 @@ class TechnicalAnalystAgent(BaseAgent):
     def _cleanup(self) -> None:
         """Clean shutdown (no persistent state)."""
         pass
+
+    def _get_active_market_ids_from_redis(self) -> list[str]:
+        """When config market_ids is empty, use pipeline's published list (e.g. from market_slug_contains)."""
+        try:
+            raw = self.redis_ops.string_get(pipeline_active_market_ids())
+            if raw:
+                ids = json.loads(raw)
+                return ids if isinstance(ids, list) else []
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return []
 
     def run_cycle(self) -> None:
         """One cycle: read price/odds, compute indicators (with latency fallback), build signals, write Redis."""
@@ -75,44 +96,79 @@ class TechnicalAnalystAgent(BaseAgent):
             logger.warning("[TA] Data stale — skipping cycle")
             return
 
-        # Read price series (primary feed) with timestamps for hypotheses + playbook
-        price_key = price_feed(
-            getattr(self._ta_config, "primary_price_feed", "btc"),
-            getattr(self._ta_config, "price_interval", "1m"),
-        )
-        prices, timestamps = self._read_price_series(price_key, max_points=200)
-        if prices is None or len(prices) < self._ta_config.rsi_period + 1:
-            logger.warning("[TA] Insufficient price data; need at least %d points", self._ta_config.rsi_period + 1)
+        cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
+        if not cycle_market_ids:
+            logger.debug("[TA] No markets to process (config and pipeline list empty)")
             return
-
-        price_series = list(zip(timestamps or [], prices)) if (timestamps and prices) else []
-        prices_series = pd.Series(prices)
-        volumes_series: pd.Series | None = None  # Pipeline does not write volume; optional
 
         # Daily trade count for playbook G4
         start_of_day_ts = (int(time.time()) // 86400) * 86400
         daily_trades_today = len(get_trade_logs_since(self.redis_ops, float(start_of_day_ts)))
 
-        # Latency guard: try full set first, then fallback if over budget
-        budget_ms = getattr(self._ta_config, "max_latency_ms", 100)
-        full_set = ["rsi", "ema_fast", "ema_slow", "volume_profile"]
-        fallback_set = getattr(self._ta_config, "fallback_indicators", ["rsi"]) or ["rsi"]
+        # Cache indicators per asset to avoid recomputation for same-asset markets
+        # tuple: (indicators, ta_probability, prices_series, price_series)
+        asset_cache: dict[str, tuple[dict, float, pd.Series, list]] = {}
 
-        t0 = time.perf_counter()
-        indicators = compute_all_indicators(prices_series, volumes_series, self._ta_config, full_set)
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        if elapsed_ms > budget_ms:
-            t0 = time.perf_counter()
-            indicators = compute_all_indicators(prices_series, volumes_series, self._ta_config, fallback_set)
-            elapsed_ms = (time.perf_counter() - t0) * 1000
-            if elapsed_ms > budget_ms:
-                logger.warning("[TA] Latency %.1fms still over budget %dms after fallback; emitting with fallback set", elapsed_ms, budget_ms)
+        # PR G: Cache HTF data per asset (bias score in [-1, 1]; 0.0 when disabled/missing)
+        htf_bias_cache: dict[str, float] = {}
+        htf_enabled = getattr(self._ta_config, "enable_higher_timeframe", False)
+        htf_interval = getattr(self._ta_config, "higher_timeframe_interval", "1h")
+        htf_max_points = getattr(self._ta_config, "htf_max_points", 100)
 
-        # Derive raw TA probability from RSI (0–100 -> YES prob: high RSI -> high YES prob for momentum)
-        ta_probability = self._indicators_to_probability(indicators)
-
-        for market_id in self._market_ids:
+        for market_id in cycle_market_ids:
             try:
+                # Determine asset for this market from Redis (written by pipeline)
+                asset = self._get_market_asset(market_id)
+
+                if asset not in asset_cache:
+                    # Read price series for this asset
+                    price_key = price_feed(
+                        asset,
+                        getattr(self._ta_config, "price_interval", "1m"),
+                    )
+                    prices, timestamps = self._read_price_series(price_key, max_points=200)
+                    if prices is None or len(prices) < self._ta_config.rsi_period + 1:
+                        logger.warning("[TA] Insufficient price data for %s; need at least %d points", asset, self._ta_config.rsi_period + 1)
+                        continue
+
+                    price_series = list(zip(timestamps or [], prices)) if (timestamps and prices) else []
+                    prices_series = pd.Series(prices)
+                    volumes_series: pd.Series | None = None
+
+                    # Latency guard
+                    budget_ms = getattr(self._ta_config, "max_latency_ms", 100)
+                    full_set = ["rsi", "ema_fast", "ema_slow", "volume_profile"]
+                    fallback_set = getattr(self._ta_config, "fallback_indicators", ["rsi"]) or ["rsi"]
+
+                    t0 = time.perf_counter()
+                    indicators = compute_all_indicators(prices_series, volumes_series, self._ta_config, full_set)
+                    elapsed_ms = (time.perf_counter() - t0) * 1000
+                    if elapsed_ms > budget_ms:
+                        t0 = time.perf_counter()
+                        indicators = compute_all_indicators(prices_series, volumes_series, self._ta_config, fallback_set)
+                        elapsed_ms = (time.perf_counter() - t0) * 1000
+                        if elapsed_ms > budget_ms:
+                            logger.warning("[TA] Latency %.1fms still over budget %dms after fallback for %s", elapsed_ms, budget_ms, asset)
+
+                    # PR G: Read HTF series and compute trend bias
+                    htf_bias = 0.0
+                    if htf_enabled and asset not in htf_bias_cache:
+                        htf_key = price_feed(asset, htf_interval)
+                        htf_prices, _ = self._read_price_series(htf_key, max_points=htf_max_points)
+                        if htf_prices and len(htf_prices) >= 2:
+                            htf_bias = self._compute_htf_trend_bias(htf_prices)
+                            logger.debug("[TA] HTF bias for %s: %.3f (%d bars)", asset, htf_bias, len(htf_prices))
+                        else:
+                            logger.debug("[TA] HTF data insufficient for %s (%s bars available)", asset, len(htf_prices) if htf_prices else 0)
+                        htf_bias_cache[asset] = htf_bias
+                    elif asset in htf_bias_cache:
+                        htf_bias = htf_bias_cache[asset]
+
+                    ta_probability = self._indicators_to_probability(indicators, htf_bias=htf_bias)
+                    asset_cache[asset] = (indicators, ta_probability, prices_series, price_series)
+
+                indicators, ta_probability, prices_series, price_series = asset_cache[asset]
+
                 self._run_cycle_for_market(
                     market_id,
                     indicators,
@@ -123,6 +179,16 @@ class TechnicalAnalystAgent(BaseAgent):
                 )
             except Exception as e:
                 logger.exception("[TA] Error for market %s: %s", market_id, e)
+
+    def _get_market_asset(self, market_id: str) -> str:
+        """Read asset symbol for a market from Redis, fallback to config primary_price_feed."""
+        try:
+            asset = self.redis_ops.string_get(f"market:{market_id}:asset")
+            if asset:
+                return asset
+        except Exception:
+            pass
+        return getattr(self._ta_config, "primary_price_feed", "btc")
 
     def _read_price_series(self, key: str, max_points: int = 200) -> tuple[list[float] | None, list[float] | None]:
         """Read last max_points from sorted set (score=timestamp, member=price). Returns (prices, timestamps) chronological."""
@@ -146,18 +212,102 @@ class TechnicalAnalystAgent(BaseAgent):
                 continue
         return (prices, timestamps) if prices else (None, None)
 
-    def _indicators_to_probability(self, indicators: dict[str, Any]) -> float:
-        """Map RSI/EMA to a single YES probability in [0, 1]. Default 0.5 if no RSI."""
+    def _compute_htf_trend_bias(self, prices: list[float]) -> float:
+        """PR G: Compute higher timeframe trend bias as a signed score in [-1, 1].
+
+        Uses EMA fast/slow ratio on the HTF closes. Returns tanh of the relative
+        EMA spread, giving a smooth signed measure of trend direction and strength.
+        Returns 0.0 when data is insufficient or the result would be degenerate.
+        """
+        fast_period = getattr(self._ta_config, "htf_ema_fast_period", 9)
+        slow_period = getattr(self._ta_config, "htf_ema_slow_period", 21)
+        EMA_REL_SCALE = 0.0015  # Same scale as 1m regime detection
+
+        if len(prices) < max(fast_period, slow_period):
+            return 0.0
+
+        series = pd.Series(prices)
+        ema_fast = float(series.ewm(span=fast_period, adjust=False).mean().iloc[-1])
+        ema_slow = float(series.ewm(span=slow_period, adjust=False).mean().iloc[-1])
+
+        if ema_slow == 0:
+            return 0.0
+
+        ema_rel = (ema_fast - ema_slow) / ema_slow
+        return float(math.tanh(ema_rel / EMA_REL_SCALE))
+
+    def _indicators_to_probability(self, indicators: dict[str, Any], htf_bias: float = 0.0) -> float:
+        """Map RSI/EMA to a single YES probability in [0, 1]. RSI is a bounded modulator
+        around 0.5, not a direct probability. Regime-conditional: in range, RSI acts
+        mean-reverting (high RSI => less YES); in trend, RSI acts as momentum.
+        Caps [0.42, 0.58] / [0.35, 0.65] are risk rails, not calibrated truth.
+
+        Args:
+            indicators: Dict of computed indicators (rsi, ema_fast, ema_slow).
+            htf_bias: PR G — signed HTF trend score in [-1, 1]; 0.0 = no bias.
+                      Contributes a small additive delta bounded by htf_bias_max_delta.
+        """
+        # --- Defaults / safety rails ---
+        BASE = 0.50
+        RSI_ONLY_MIN, RSI_ONLY_MAX = 0.42, 0.58
+        MULTI_MIN, MULTI_MAX = 0.35, 0.65
+        W_RSI_WEAK = 0.06
+        W_RSI_STRONG = 0.08
+        W_TREND = 0.05
+        RSI_K = 12.0
+        EMA_REL_SCALE = 0.0015
+
         rsi = indicators.get("rsi")
-        if rsi is not None:
-            # RSI 0 -> YES prob 0, RSI 100 -> YES prob 1 (simple linear)
-            return rsi / 100.0
         ema_fast = indicators.get("ema_fast")
         ema_slow = indicators.get("ema_slow")
-        if ema_fast is not None and ema_slow is not None and ema_slow > 0:
-            # Upward momentum -> YES
-            return min(1.0, max(0.0, 0.5 + (ema_fast - ema_slow) / (ema_slow * 2)))
-        return 0.5
+
+        if rsi is None and (ema_fast is None or ema_slow is None):
+            return BASE
+
+        # --- Regime / trend detection ---
+        trend_dir = 0
+        if ema_fast is not None and ema_slow is not None and ema_slow != 0:
+            ema_rel = (ema_fast - ema_slow) / ema_slow
+            trend_strength = abs(math.tanh(ema_rel / EMA_REL_SCALE))
+            if trend_strength >= 0.25:
+                trend_dir = 1 if ema_rel > 0 else (-1 if ema_rel < 0 else 0)
+
+        # --- RSI contribution (bounded & regime-aware) ---
+        delta = 0.0
+        used_signals = 0
+
+        if rsi is not None:
+            rsi_score = math.tanh((float(rsi) - 50.0) / RSI_K)
+            w_rsi = W_RSI_STRONG if trend_dir != 0 else W_RSI_WEAK
+            if trend_dir != 0:
+                rsi_effect = rsi_score * float(trend_dir)
+            else:
+                rsi_effect = -rsi_score  # Range: mean reversion
+            delta += w_rsi * rsi_effect
+            used_signals += 1
+
+        # --- Trend (EMA) contribution ---
+        if ema_fast is not None and ema_slow is not None and ema_slow != 0:
+            ema_rel = (ema_fast - ema_slow) / ema_slow
+            trend_score_signed = math.tanh(ema_rel / EMA_REL_SCALE)
+            if abs(trend_score_signed) >= 0.25:
+                delta += W_TREND * trend_score_signed
+                used_signals += 1
+
+        # --- PR G: HTF trend bias (additive conditioner, bounded) ---
+        if htf_bias != 0.0:
+            htf_max_delta = getattr(self._ta_config, "htf_bias_max_delta", 0.03)
+            htf_clamped = max(-1.0, min(1.0, htf_bias))
+            delta += htf_max_delta * htf_clamped
+            used_signals += 1
+
+        # --- Compose + clamp ---
+        p = BASE + delta
+        if used_signals <= 1:
+            p = max(RSI_ONLY_MIN, min(RSI_ONLY_MAX, p))
+        else:
+            p = max(MULTI_MIN, min(MULTI_MAX, p))
+        return max(0.0, min(1.0, p))
 
     def _run_cycle_for_market(
         self,

@@ -68,6 +68,15 @@ class PipelineAgent(BaseAgent):
         self._price_feed = self._multi_price_feed.get_client("btc") or PriceFeedClient()
         self._price_history_max = dp.price_history_max_points
         self._market_ids = dp.market_ids or []
+        # PR G: Higher timeframe price feeds (1h) — separate WS stream per asset
+        ta_cfg = getattr(config, "ta_agent", None)
+        self._htf_enabled = getattr(ta_cfg, "enable_higher_timeframe", False)
+        self._htf_interval = getattr(ta_cfg, "higher_timeframe_interval", "1h")
+        if self._htf_enabled:
+            htf_feeds = getattr(dp, "htf_price_feeds", None) or {}
+            self._htf_price_feed: MultiAssetPriceFeedClient | None = MultiAssetPriceFeedClient(htf_feeds) if htf_feeds else None
+        else:
+            self._htf_price_feed = None
         # One lifecycle per asset for independent management
         self._lifecycles: dict[str, MarketLifecycle] = {}
         # Legacy single lifecycle reference (used by tests / lifecycle write)
@@ -76,12 +85,16 @@ class PipelineAgent(BaseAgent):
     def _initialize(self) -> None:
         """Start all price feed WebSockets and CLOB WebSocket."""
         self._multi_price_feed.start()
+        if self._htf_price_feed is not None:
+            self._htf_price_feed.start()
         if self._clob_ws is not None:
             self._clob_ws.start()
 
     def _cleanup(self) -> None:
         """Stop all price feed WebSockets and CLOB WebSocket."""
         self._multi_price_feed.stop()
+        if self._htf_price_feed is not None:
+            self._htf_price_feed.stop()
         if self._clob_ws is not None:
             self._clob_ws.stop()
 
@@ -155,6 +168,15 @@ class PipelineAgent(BaseAgent):
                 self._write_price_for_asset(price_pt, asset)
             else:
                 logger.debug("[Pipeline] Price feed %s not available (non-critical)", asset)
+
+        # 3b. PR G: Higher timeframe feeds (1h) — write to price:{asset}:1h
+        if self._htf_price_feed is not None:
+            for asset in self._htf_price_feed.assets:
+                htf_pt = self._htf_price_feed.get_latest(asset)
+                if htf_pt:
+                    self._write_htf_price_for_asset(htf_pt, asset)
+                else:
+                    logger.debug("[Pipeline] HTF feed %s not available yet (non-critical)", asset)
 
         # 4. Write market odds, liquidity, and asset mapping
         # PR F: CLOB WS primary, REST fallback, Gamma fallback. Skip CLOB for enable_order_book=False.
@@ -281,3 +303,13 @@ class PipelineAgent(BaseAgent):
         # Sorted set: score=timestamp, member=price string
         self.redis_ops.sorted_set_add(key, {str(pt.price): pt.timestamp})
         self.redis_ops.sorted_set_trim(key, self._price_history_max)
+
+    def _write_htf_price_for_asset(self, pt, asset: str) -> None:
+        """PR G: Write price:{asset}:{htf_interval} sorted set entry and trim.
+
+        Uses a smaller max_points since 1h bars accumulate ~100 per week.
+        """
+        key = price_feed(asset, self._htf_interval)
+        self.redis_ops.sorted_set_add(key, {str(pt.price): pt.timestamp})
+        # HTF series needs far fewer points than 1m (100 bars = ~100 hours)
+        self.redis_ops.sorted_set_trim(key, 500)

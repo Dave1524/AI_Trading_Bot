@@ -50,6 +50,27 @@ def build_ta_signal(
     except ValueError:
         order_intent = OrderIntent.MAKER_LIMIT
 
+    # Baseline invalidations: time-in-trade exit + adverse price move (PR C)
+    # Mirrors playbook defaults: 120s time stop, 2 cents adverse-move invalidation
+    baseline_time_in_trade_sec = getattr(
+        config, "default_baseline_time_in_trade_exit_sec", 120
+    )
+    invalidation_offset = 0.02  # 2 cents in odds space (same as playbook)
+    if direction == "YES":
+        price_below = max(0.0, market_odds - invalidation_offset)
+        invalidations = InvalidationRules(
+            price_below=price_below,
+            price_above=None,
+            time_in_trade_exit_sec=baseline_time_in_trade_sec,
+        )
+    else:
+        price_above = min(1.0, market_odds + invalidation_offset)
+        invalidations = InvalidationRules(
+            price_below=None,
+            price_above=price_above,
+            time_in_trade_exit_sec=baseline_time_in_trade_sec,
+        )
+
     tags = list(indicators.get("_tags", []))
     if tags_extra:
         tags.extend(tags_extra)
@@ -77,7 +98,7 @@ def build_ta_signal(
         ev_after_costs_bps=ev_after_costs_bps,
         expected_fill_prob=max(0.0, min(1.0, fill_prob)),
         time_horizon_sec=time_horizon_sec,
-        invalidations=InvalidationRules(),
+        invalidations=invalidations,
         order_intent=order_intent,
         tags=tags,
     )
