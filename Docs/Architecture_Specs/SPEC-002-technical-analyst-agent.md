@@ -66,6 +66,16 @@ The Technical Analyst (TA) agent consumes price and market data from the Data Pi
 - **Writes:** `signal:ta:{market_id}` (Hash). Fields must match Strategy Signal Contract: direction, probability, confidence, expected_edge_bps, expected_cost_bps, expected_fill_prob, time_horizon_sec, invalidations, order_intent, tags. Optional: regime key for async result (e.g. `signal:ta:{market_id}:regime`).
 - **Heartbeat:** `system:health:ta` per SPEC-000.
 
+### RSI → Probability Mapping (ADR)
+
+**Decision:** RSI is a regime-conditional *modulator* around 0.5, not a direct probability (e.g. RSI 83 ≠ 0.83 YES probability).
+
+- **Range regime** (EMA_fast ≈ EMA_slow): RSI acts mean-reverting — high RSI ⇒ less YES, low RSI ⇒ more YES.
+- **Trend regime** (EMA_fast ≠ EMA_slow by threshold): RSI acts as momentum/continuation — uptrend + high RSI ⇒ more YES; downtrend + high RSI ⇒ less YES.
+- **Caps:** RSI-only band [0.42, 0.58]; multi-signal band [0.35, 0.65]. These are risk rails to prevent phantom edge, not statistically calibrated truth. Future Meta-Learner (SPEC-006) may empirically calibrate per market/timeframe.
+
+**Rationale:** Linear RSI/100 mapping manufactured fake edge and bled after fees/spread. Bounded modulator with regime awareness aligns with market reality (mean reversion in ranges, momentum in trends).
+
 ### API Contracts
 
 - No HTTP API; TA is invoked by scheduler or event (e.g. data ready). Input: market_id(s), current cycle time. Output: write to Redis only.

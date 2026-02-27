@@ -88,7 +88,7 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 - `src/agents/risk_agent.py` — RiskManagerAgent (SPEC-003)
 - `src/risk/` — Risk modules: position_sizing, loss_limits, exposure, evaluator, trade_log_reader
 - `src/utils/` — Time utilities, structured logging
-- `src/data_pipeline/` — Polymarket Gamma client, Binance price feed, PipelineAgent (SPEC-001)
+- `src/data_pipeline/` — Polymarket Gamma client, CLOB client (PR F), Binance price feed, PipelineAgent (SPEC-001)
 - `src/openrouter/` — OpenRouter API wrapper, task routing, spend tracker (SPEC-007)
 - `src/hypotheses/` — Hypothesis evaluator (odds-lag, Wyckoff spring/upthrust, BOS+retest), STRAT-001
 - `src/playbook/` — Playbook (STRAT-002): try_playbook_signal, range/volume/candle helpers, setup invalidations

@@ -2,6 +2,8 @@
 
 Simple step-by-step commands to run the application. Pick **Option A** (Docker) or **Option B** (local).
 
+**First time?** For a short guide on **selecting a market** (Bitcoin-only vs all vs specific IDs) and **activating the data pipeline**, see **[Activate-Pipeline-And-Select-Market.md](./Activate-Pipeline-And-Select-Market.md)**.
+
 ---
 
 ## Option A: Docker (simplest — one command)

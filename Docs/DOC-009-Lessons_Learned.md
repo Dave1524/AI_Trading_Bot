@@ -34,6 +34,16 @@
 📖 ST-001 §5 + §7 AC enough; ST-002 consumes HypothesisResult.active/.features  
 ➜ Build HypothesisEvaluatorInput from Redis (`market:*:odds`, `market:*:liquidity`, `price:btc:1m`); use `evaluate_hypotheses_from_config(input, global_config)`
 
+## PR C–F — Dev Plans (2026-02-26)
+
+✓ PR C: Baseline invalidations in ta_signal_builder — use market_odds for price_below/price_above; config default_baseline_time_in_trade_exit_sec  
+✓ PR D: market_slug in TradeLog — pipeline writes slug to market odds; executor reads at settlement; frontend keys perfByMarket by slug  
+✓ PR E: clear_stale_positions — scan paper:position:* by entry_time; delete executor:last_trade:* (no timestamp = clean slate)  
+✓ PR F: CLOB client — Gamma clobTokenIds[0]=YES; overlay CLOB bid/ask in both initial write and 4a re-fetch; Gamma fallback on failure  
+✗ PR F: Pipeline step 4a overwrote CLOB overlay — must apply CLOB to clob_data before _write_market_odds  
+✓ Market timing: Gamma /events closed=false returns future markets first; current live 5-min window excluded. fetch_current_live_markets(slug) for current+next window; use ONLY current_live (don't merge from_events) so "next" is 9:40-9:45 not 22h away  
+✓ CLOB odds: When book is thin, CLOB returns best bid 0.01 / ask 0.99. Reject CLOB if spread > 50¢ (e.g. 0.98); fall back to Gamma outcomePrices
+
 ## Phase 1 UAT — Foundation & Data
 
 ✓ `make test` covers all 6 UAT scenarios; runbook + log = clear pass/fail  
@@ -128,6 +138,28 @@
 ✗ Don't leave snag items open indefinitely — batch-resolve with explicit disposition (fix / accepted deviation / post-MVP)
 📖 Category B (accepted deviation) and C (post-MVP) items are valid closures; not every item needs a code fix
 ➜ Zero open items in DOC-010; new items from production use go into fresh entries
+
+## System Integration Testing & Bot Lifecycle (2026-02-18)
+
+✓ `scripts/system_test.py` — 6-phase integration test (preflight, Redis, API, lifecycle, browser, logs) catches issues unit tests miss; 38/38 pass after fixes
+✓ Bot start/stop must only target agent services (`docker compose up -d <agents>`), NOT redis/dashboard_api — they are infrastructure that stays running; `docker compose up -d` (all) causes port conflict when called from inside dashboard_api container
+✓ Docker image code staleness is a real bug source — `client.r` existed in container but `client.client` on disk; always rebuild after editing route files (`docker compose build <service>`)
+✗ Don't access `RedisClient` internals (`.client`, `.r`) in route handlers — use `RedisOperations` methods (`sorted_set_rev_range_by_rank`, `string_get`) which handle errors consistently
+✗ Don't assume Polymarket Gamma API `outcomes` field contains dicts with `price` — it's a list of strings; prices are in `outcomePrices` (JSON-encoded string list)
+✗ Agent `AGENT_NAME` must match the name in health check `AGENT_NAMES` list — `PipelineAgent` used `"pipeline_agent"` but health.py expected `"data_pipeline"`; heartbeat appeared missing
+✗ Don't leave Cursor/IDE debug instrumentation in code (`#region agent log`, hardcoded log file paths) — it pollutes production logs and writes to host-specific paths that don't exist in containers
+📖 `docker compose stop <services>` (not `down`) preserves networks/volumes; `--no-recreate` flag on `up` prevents rebuilding running infrastructure
+📖 Container DNS resolution fails during initial startup race if agent starts before Docker network is fully configured — `restart: on-failure` handles this, but `depends_on: condition: service_healthy` is better
+📖 Log scanners that grep for "error" produce false positives on source code output (e.g. `regex="^(debug|info|warn|error)$"`) — filter by log format, not just keyword
+➜ Install Playwright (`pip install playwright && playwright install chromium`) to enable Phase 5 browser tests in `system_test.py`; run full suite with `.venv/bin/python scripts/system_test.py`
+
+## PR B — RSI → Probability Mapping (2026-02-26)
+
+✓ Regime-conditional RSI: range = mean reversion (high RSI ⇒ less YES), trend = momentum (uptrend+high RSI ⇒ more YES); tanh((rsi-50)/12) for smooth saturation; EMA trend_dir from ema_rel/EMA_REL_SCALE  
+✓ Caps as risk rails: RSI-only [0.42, 0.58], multi-signal [0.35, 0.65]; prevents phantom edge vs fees/spread  
+✓ Unit tests with synthetic indicator dicts (no price series); range/uptrend/downtrend regimes; load_config + RedisClient for agent instantiation  
+✗ Downtrend + low RSI: pseudocode yields slight bullish (rsi_effect = rsi_score * trend_dir); test relaxed to bounded-only; if bearish desired, formula would need adjustment  
+📖 SPEC-002 ADR documents RSI-as-modulator; DOC-010 #22 resolved
 
 ---
 

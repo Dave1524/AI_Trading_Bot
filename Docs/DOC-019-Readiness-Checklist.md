@@ -28,9 +28,14 @@ See DOC-010 §Resolved. No action needed.
 
 | Config / Env | Location | Action | Default / example |
 |--------------|----------|--------|-------------------|
-| **market_ids** | `config/defaults.yaml` `data_pipeline.market_ids` | Add Polymarket condition IDs to trade | `[]` (empty → no-op) |
+| **market_ids** | `config/defaults.yaml` `data_pipeline.market_ids` | Add Polymarket **condition IDs** to trade (see “Where to get market IDs” below). Leave empty to use **market_slug_contains** instead. | `[]` (empty → use slug filter or no-op) |
+| **market_slug_contains** | `config/defaults.yaml` `data_pipeline.market_slug_contains` | When **market_ids** is empty: only trade markets whose event/market slug or question contains any of these strings (case-insensitive). E.g. `["btc"]` for Bitcoin-only (e.g. “BTC Up or Down 5 min”). Use `[]` for all active events. | `["btc"]` (Bitcoin-only) |
 | **stale_data_threshold_sec** | `config/defaults.yaml` or `POLYSCALPER_STALE_DATA_THRESHOLD_SEC` | 30s default; adjust if needed | 30 |
 | **MODE** | env | `paper` \| `backtest` \| `live` | `paper` |
+
+**Where to get market IDs (condition IDs):** You do **not** need a Polymarket account to discover or use market IDs. The Data Pipeline reads from Polymarket’s **public** Gamma API. To get condition IDs: (1) Call `GET https://gamma-api.polymarket.com/events?closed=false&limit=20` and from each event’s `markets` array use the `conditionId` (or `id`) of each market; or (2) from [Polymarket](https://polymarket.com) browse a market and use the condition ID from the page/API (e.g. in network tab or URL). A Polymarket account and wallet are only required for **live** trading (placing real orders).
+
+**Bitcoin-only (recommended for “just trade Bitcoin”):** Leave `market_ids: []` and set `market_slug_contains: ["btc"]`. The pipeline fetches active events, keeps only markets whose slug/question contains “btc” (e.g. “BTC Up or Down 5 min”), writes their odds to Redis, and publishes the list to `pipeline:active_market_ids`. TA, Risk, Executor, and Narrative read that list when config `market_ids` is empty, so no manual condition IDs are needed. The price feed remains BTC (Binance 1m) by default.
 
 ### Optional tuning (post-MVP)
 
@@ -89,6 +94,7 @@ See DOC-010 §Resolved. No action needed.
 ## 6. Quick Checklist Before Live
 
 - [ ] Snag list reviewed; critical items closed or documented
+- [ ] `scripts/run_agent.py` initializes logging; running in paper mode emits INFO logs for pipeline, TA, Risk, Executor
 - [ ] `market_ids` configured in config
 - [ ] `POLYSCALPER_OPENROUTER_API_KEY` set (if using Narrative)
 - [ ] `POLYGON_RPC_URL` set (data pipeline)

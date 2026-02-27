@@ -6,7 +6,7 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 
 | # | Severity | Spec | Item | Notes |
 |---|----------|------|------|-------|
-| — | — | — | *No open items* | All 21 items resolved as of 2026-02-17 |
+| 23 | **HIGH** | SPEC-000 | Agent logging completely silent — `scripts/run_agent.py` never calls `setup_logging()`, so all agents default to Python WARNING level. All INFO/DEBUG silently dropped, making the system impossible to debug. | Fix applied locally (not yet rebuilt). `scripts/run_agent.py` now calls `setup_logging()` + configures root logger for non-polyscalper namespaces. |
 
 ## Resolved
 
@@ -33,6 +33,11 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 | 19 | SPEC-004 | Broker reconciliation design (no code until live CLOB) | Deferred to post-MVP; design documented in DOC-010 | 2026-02-17 |
 | 20 | STRAT-005 | Walk-forward backtest OOS with CLOB replay | Deferred to post-MVP; tracked in DOC-017 post-MVP #1 | 2026-02-17 |
 | 21 | S-008 | Alert sender not wired into callers | Alert sender wired: `LogAlertSender` integrated into `OpenRouterWrapper._record_failure`, `ExecutorAgent._alert_after_failure`, `RiskManagerAgent.run_cycle` (drawdown veto) | 2026-02-17 |
+| 22 | SPEC-002 | RSI-to-probability mapping inverted (RSI 83 → 83% YES, phantom edge) | PR B: regime-conditional modulator, tanh saturation, caps [0.42,0.58]/[0.35,0.65]; `_indicators_to_probability` rewritten | 2026-02-26 |
+| 24 | SPEC-004 | Baseline TA signals have `time_in_trade_exit_sec: 0` and no invalidation rules | PR C: ta_signal_builder uses InvalidationRules with time_in_trade_exit_sec=120, price_below/price_above per direction | 2026-02-26 |
+| 25 | SPEC-008 | Dashboard "Performance by Market" shows hardcoded "0 trades" fallback | PR D: TradeLog.market_slug; frontend aggregates by market_slug; fallback to market_id | 2026-02-26 |
+| 26 | SPEC-004 | Stale paper positions can block trading after crash | PR E: clear_stale_positions on executor startup; stale_position_max_age_sec config | 2026-02-26 |
+| 27 | SPEC-001 | Dashboard shows future markets (Feb 27) instead of current live (Feb 26 9:25) | Gamma /events closed=false returns future markets first; added fetch_current_live_markets by slug; pipeline merges current live first | 2026-02-26 |
 | — | STRAT-001 | Hypothesis evaluator active/inactive logic missing | Implemented; determinism verified in Phase 2 UAT (TestDeterminism) | 2026-02-16 |
 | — | STRAT-003 | Cost model expected_cost_bps computation incomplete | Implemented; hand-calc verified in Phase 2 UAT (test_compute_cost_hand_calculation_taker) | 2026-02-16 |
 | — | STRAT-004 | Liquidity eligibility and position cap logic missing | Implemented; all 10 acceptance criteria validated in Phase 2 UAT | 2026-02-16 |
