@@ -55,6 +55,8 @@ def _default_task_type_to_model() -> dict[str, str]:
         "regime_detection": "anthropic/claude-3.5-sonnet",
         "sentiment": "anthropic/claude-3-haiku",
         "reflection": "anthropic/claude-3-haiku",
+        "strategy_review": "anthropic/claude-3.5-sonnet",
+        "strategy_major_review": "anthropic/claude-sonnet-4-20250514",
     }
 
 
@@ -79,10 +81,23 @@ class LoggingConfig:
 @dataclass
 class DataPipelineConfig:
     gamma_api_base_url: str = "https://gamma-api.polymarket.com"
+    clob_api_base_url: str = "https://clob.polymarket.com"  # PR F: CLOB odds source
+    clob_ws_url: str = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+    clob_ws_enabled: bool = True  # False = REST-only (no WebSocket)
     price_feed_primary: str = "binance"
     price_feed_fallback: str | None = None
     market_ids: list[str] = field(default_factory=list)
+    # When non-empty and market_ids is empty: only keep markets whose event/market slug or question contains any of these (case-insensitive). E.g. ["btc"] for Bitcoin-only.
+    market_slug_contains: list[str] = field(default_factory=list)
+    price_feeds: dict[str, str] = field(default_factory=lambda: {
+        "btc": "wss://stream.binance.com:9443/ws/btcusdt@kline_1m",
+        "eth": "wss://stream.binance.com:9443/ws/ethusdt@kline_1m",
+        "sol": "wss://stream.binance.com:9443/ws/solusdt@kline_1m",
+    })
     price_history_max_points: int = 1000
+    lifecycle_prefetch_sec: int = 90
+    lifecycle_stop_orders_sec: int = 30
+    lifecycle_post_resolution_sec: int = 5
 
 
 @dataclass
@@ -172,6 +187,25 @@ class ExecutorConfig:
     paper_mode: bool = True                  # FR-09: log only; no CLOB submit
     retry_max: int = 3                       # FR-04, AC-08: max retries then alert
     retry_backoff_base_sec: float = 1.0      # Exponential backoff base
+    paper_capital_usd: float = 1000.0        # Simulated capital for paper sizing ($)
+    # PR E: max age (sec) for paper positions at startup cleanup; default 2× time_horizon
+    stale_position_max_age_sec: int = 600
+
+
+@dataclass
+class StorageConfig:
+    """SQLite persistence layer — durable storage alongside Redis."""
+    sqlite_path: str = "data/polyscalper.db"
+    enabled: bool = True
+
+
+@dataclass
+class StrategistConfig:
+    """Strategist agent — LLM-powered autonomous parameter tuning."""
+    enabled: bool = True
+    review_interval_min: int = 30
+    major_review_interval_hours: int = 6
+    max_changes_per_cycle: int = 3
 
 
 @dataclass
@@ -202,3 +236,5 @@ class GlobalConfig:
     playbook: PlaybookConfig = field(default_factory=PlaybookConfig)
     narrative_agent: NarrativeAgentConfig = field(default_factory=NarrativeAgentConfig)
     executor: ExecutorConfig = field(default_factory=ExecutorConfig)
+    storage: StorageConfig = field(default_factory=StorageConfig)
+    strategist: StrategistConfig = field(default_factory=StrategistConfig)

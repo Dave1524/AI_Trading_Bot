@@ -82,6 +82,44 @@ class TestPolymarketClient:
         m = {"bestBid": 0.5, "bestAsk": 0.52}
         assert client._market_to_odds(m) is None
 
+    def test_market_to_odds_enable_order_book_true_by_default(self):
+        client = PolymarketClient(base_url="http://mock")
+        m = {
+            "conditionId": "c1",
+            "bestBid": 0.5,
+            "bestAsk": 0.52,
+            "liquidityNum": 1000,
+        }
+        data = client._market_to_odds(m)
+        assert data is not None
+        assert data.enable_order_book is True
+
+    def test_market_to_odds_enable_order_book_false(self):
+        client = PolymarketClient(base_url="http://mock")
+        m = {
+            "conditionId": "c1",
+            "bestBid": 0.5,
+            "bestAsk": 0.52,
+            "liquidityNum": 1000,
+            "enableOrderBook": False,
+        }
+        data = client._market_to_odds(m)
+        assert data is not None
+        assert data.enable_order_book is False
+
+    def test_market_to_odds_enable_order_book_string_true(self):
+        client = PolymarketClient(base_url="http://mock")
+        m = {
+            "conditionId": "c1",
+            "bestBid": 0.5,
+            "bestAsk": 0.52,
+            "liquidityNum": 1000,
+            "enableOrderBook": "true",
+        }
+        data = client._market_to_odds(m)
+        assert data is not None
+        assert data.enable_order_book is True
+
     @patch("data_pipeline.polymarket_client.requests.get")
     def test_fetch_active_markets_mock(self, mock_get):
         mock_get.return_value.json.return_value = [

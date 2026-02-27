@@ -1,5 +1,6 @@
 """Integration tests for data pipeline latency (NFR-01: < 50ms)."""
 
+import copy
 import time
 
 import pytest
@@ -9,6 +10,14 @@ from redis_layer.client import RedisClient
 from data_pipeline.pipeline_agent import PipelineAgent
 from data_pipeline.polymarket_client import MarketOddsData
 from data_pipeline.price_feed_client import PriceFeedClient
+
+
+@pytest.fixture
+def config_no_clob_ws(default_config):
+    """Config with CLOB WebSocket disabled for latency test."""
+    cfg = copy.deepcopy(default_config)
+    cfg.data_pipeline.clob_ws_enabled = False
+    return cfg
 
 
 @pytest.fixture
@@ -39,13 +48,13 @@ def mock_price_fast():
 
 def test_data_ingestion_latency_under_50ms(
     redis_client,
-    default_config,
+    config_no_clob_ws,
     mock_poly_fast,
     mock_price_fast,
 ):
     """NFR-01: Price feed ingestion + Redis write completes within 50ms (with mocks)."""
     agent = PipelineAgent(
-        config=default_config,
+        config=config_no_clob_ws,
         redis_client=redis_client,
         polymarket_client=mock_poly_fast,
         price_feed_client=mock_price_fast,

@@ -52,6 +52,8 @@ llm:
     regime_detection: anthropic/claude-3.5-sonnet
     sentiment: anthropic/claude-3-haiku
     reflection: anthropic/claude-3-haiku
+    strategy_review: anthropic/claude-3.5-sonnet
+    strategy_major_review: anthropic/claude-sonnet-4-20250514
 
 logging:
   log_level: "INFO"
@@ -59,10 +61,21 @@ logging:
 
 data_pipeline:
   gamma_api_base_url: "https://gamma-api.polymarket.com"
+  clob_api_base_url: "https://clob.polymarket.com"   # PR F: CLOB odds (Gamma fallback)
+  clob_ws_url: "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+  clob_ws_enabled: true
   price_feed_primary: "binance"
   price_feed_fallback: null
-  market_ids: []
+  market_ids: []                    # condition IDs; if empty, pipeline fetches active events
+  market_slug_contains: ["btc-updown-5m", "eth-updown-5m", "sol-updown-5m"]
+  price_feeds:
+    btc: "wss://stream.binance.com:9443/ws/btcusdt@kline_1m"
+    eth: "wss://stream.binance.com:9443/ws/ethusdt@kline_1m"
+    sol: "wss://stream.binance.com:9443/ws/solusdt@kline_1m"
   price_history_max_points: 1000
+  lifecycle_prefetch_sec: 90         # T-90s: pre-fetch next market candidates
+  lifecycle_stop_orders_sec: 30      # T-30s: stop placing new orders
+  lifecycle_post_resolution_sec: 5   # T+5s: confirm new market active
 
 cost_model:
   fee_bps_maker: 0.0
@@ -102,6 +115,8 @@ executor:
   paper_mode: true                          # FR-09: log intent only; no CLOB submit
   retry_max: 3                             # FR-04, AC-08: retries then alert
   retry_backoff_base_sec: 1.0              # exponential backoff base
+  paper_capital_usd: 1000.0               # simulated capital for paper position sizing ($)
+  stale_position_max_age_sec: 600         # PR E: startup cleanup threshold (2× time_horizon)
 
 hypotheses:
   odds_lag_min_move_bps: 10.0
@@ -144,6 +159,16 @@ playbook:
   bos_time_expiry_sec: 300
   bos_time_in_trade_exit_sec: 120
   default_time_horizon_sec: 300
+
+storage:
+  sqlite_path: "data/polyscalper.db"
+  enabled: true
+
+strategist:
+  enabled: true
+  review_interval_min: 30
+  major_review_interval_hours: 6
+  max_changes_per_cycle: 3
 
 redis:
   host: "localhost"

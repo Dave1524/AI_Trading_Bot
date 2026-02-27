@@ -9,14 +9,19 @@ from redis_layer.client import RedisClient
 from redis_layer.keys import (
     market_odds,
     market_liquidity,
+    pipeline_active_market_ids,
+    pipeline_lifecycle,
     price_feed,
     system_data_stale,
 )
 from redis_layer.operations import RedisOperations
 
 from agents.base import BaseAgent
+from .clob_client import fetch_clob_odds
+from .clob_ws_client import ClobWsClient
 from .polymarket_client import PolymarketClient
-from .price_feed_client import PriceFeedClient
+from .price_feed_client import MultiAssetPriceFeedClient, PriceFeedClient
+from .market_lifecycle import MarketLifecycle, LifecycleState, STOP_ORDERS_SEC
 
 logger = logging.getLogger("polyscalper.data_pipeline.pipeline")
 
@@ -24,29 +29,61 @@ logger = logging.getLogger("polyscalper.data_pipeline.pipeline")
 class PipelineAgent(BaseAgent):
     """Data acquisition pipeline: Polymarket odds/liquidity + WebSocket price feed."""
 
-    AGENT_NAME = "pipeline_agent"
+    AGENT_NAME = "data_pipeline"
 
     def __init__(
         self,
         config: GlobalConfig,
         redis_client: RedisClient,
         polymarket_client: PolymarketClient | None = None,
-        price_feed_client: PriceFeedClient | None = None,
+        price_feed_client: PriceFeedClient | MultiAssetPriceFeedClient | None = None,
+        clob_ws_client: ClobWsClient | None = None,
     ) -> None:
         super().__init__(self.AGENT_NAME, config, redis_client)
         dp = config.data_pipeline
         self._poly = polymarket_client or PolymarketClient(base_url=dp.gamma_api_base_url)
-        self._price_feed = price_feed_client or PriceFeedClient()
+        clob_ws_enabled = getattr(dp, "clob_ws_enabled", True)
+        if clob_ws_enabled and clob_ws_client is None:
+            self._clob_ws = ClobWsClient(
+                url=getattr(dp, "clob_ws_url", "wss://ws-subscriptions-clob.polymarket.com/ws/market"),
+            )
+        elif clob_ws_client is not None:
+            self._clob_ws = clob_ws_client
+        else:
+            self._clob_ws = None
+        self._last_subscribed_token_ids: set[str] = set()
+        # Support both legacy single-asset and new multi-asset price feed
+        if price_feed_client is not None:
+            if isinstance(price_feed_client, MultiAssetPriceFeedClient):
+                self._multi_price_feed = price_feed_client
+            else:
+                # Wrap legacy single PriceFeedClient — inject it directly as btc feed
+                self._multi_price_feed = MultiAssetPriceFeedClient({"btc": price_feed_client.url})
+                # Replace the auto-created client with the actual instance (preserves state)
+                self._multi_price_feed._clients["btc"] = price_feed_client
+        else:
+            price_feeds = getattr(dp, "price_feeds", None)
+            self._multi_price_feed = MultiAssetPriceFeedClient(price_feeds)
+        # Keep legacy _price_feed for backward compat in tests
+        self._price_feed = self._multi_price_feed.get_client("btc") or PriceFeedClient()
         self._price_history_max = dp.price_history_max_points
         self._market_ids = dp.market_ids or []
+        # One lifecycle per asset for independent management
+        self._lifecycles: dict[str, MarketLifecycle] = {}
+        # Legacy single lifecycle reference (used by tests / lifecycle write)
+        self._lifecycle = MarketLifecycle()
 
     def _initialize(self) -> None:
-        """Start price feed WebSocket."""
-        self._price_feed.start()
+        """Start all price feed WebSockets and CLOB WebSocket."""
+        self._multi_price_feed.start()
+        if self._clob_ws is not None:
+            self._clob_ws.start()
 
     def _cleanup(self) -> None:
-        """Stop price feed WebSocket."""
-        self._price_feed.stop()
+        """Stop all price feed WebSockets and CLOB WebSocket."""
+        self._multi_price_feed.stop()
+        if self._clob_ws is not None:
+            self._clob_ws.stop()
 
     def run_cycle(self) -> None:
         """Fetch Polymarket + price, write Redis, update staleness."""
@@ -56,10 +93,47 @@ class PipelineAgent(BaseAgent):
 
         # 1. Fetch Polymarket data
         try:
-            markets_data = self._poly.fetch_active_markets(
-                limit=100,
-                market_ids=self._market_ids if self._market_ids else None,
-            )
+            slug_contains = getattr(
+                self.config.data_pipeline, "market_slug_contains", None
+            ) or []
+            market_ids_override = self._market_ids if self._market_ids else None
+
+            if market_ids_override:
+                markets_data = self._poly.fetch_active_markets(
+                    market_ids=market_ids_override,
+                )
+            else:
+                # Gamma /events with closed=false returns future markets first; the
+                # current live 5-min window is often excluded. Fetch current live
+                # by slug first, then merge with general /events fetch.
+                current_live: list = []
+                updown_prefixes = [
+                    s for s in slug_contains
+                    if s and "-updown-5m" in s.lower()
+                ]
+                if updown_prefixes:
+                    try:
+                        current_live = self._poly.fetch_current_live_markets(
+                            slug_prefixes=updown_prefixes,
+                            window_sec=300,
+                        )
+                    except Exception as e:
+                        logger.debug(
+                            "[Pipeline] fetch_current_live failed (non-critical): %s",
+                            e,
+                        )
+
+                if current_live:
+                    # Use only current+next 5-min windows; from_events returns future
+                    # markets (22h+) which would show as "next" instead of 9:40-9:45.
+                    markets_data = current_live
+                else:
+                    from_events = self._poly.fetch_active_markets(
+                        limit=100,
+                        market_ids=None,
+                        slug_contains=slug_contains if slug_contains else None,
+                    )
+                    markets_data = from_events
         except Exception as e:
             logger.error("[Pipeline] Polymarket fetch failed: %s", e)
             is_stale = True
@@ -72,20 +146,88 @@ class PipelineAgent(BaseAgent):
         if now - poly_ts > stale_threshold and not is_stale:
             is_stale = True
 
-        # 3. Price feed staleness
-        price_pt = self._price_feed.get_latest()
-        if price_pt:
-            if now - price_pt.timestamp > stale_threshold:
-                is_stale = True
-            # Write price to Redis
-            self._write_price(price_pt)
-        else:
-            is_stale = True
+        # 3. Multi-asset price feeds (optional - don't mark stale if unavailable)
+        for asset in self._multi_price_feed.assets:
+            price_pt = self._multi_price_feed.get_latest(asset)
+            if price_pt:
+                if now - price_pt.timestamp > stale_threshold:
+                    logger.warning("[Pipeline] Price feed %s stale (age: %.1fs)", asset, now - price_pt.timestamp)
+                self._write_price_for_asset(price_pt, asset)
+            else:
+                logger.debug("[Pipeline] Price feed %s not available (non-critical)", asset)
 
-        # 4. Write market odds and liquidity
+        # 4. Write market odds, liquidity, and asset mapping
+        # PR F: CLOB WS primary, REST fallback, Gamma fallback. Skip CLOB for enable_order_book=False.
+        clob_url = getattr(self.config.data_pipeline, "clob_api_base_url", None) or "https://clob.polymarket.com"
+        CLOB_MAX_SPREAD = 0.5  # Reject CLOB if spread > 50¢ (e.g. bid 0.01, ask 0.99)
+        current_token_ids = {
+            m.token_id for m in markets_data
+            if getattr(m, "token_id", None)
+            and getattr(m, "enable_order_book", True)
+        }
+        if self._clob_ws is not None:
+            to_sub = list(current_token_ids - self._last_subscribed_token_ids)
+            to_unsub = list(self._last_subscribed_token_ids - current_token_ids)
+            if to_sub:
+                self._clob_ws.subscribe(to_sub)
+            if to_unsub:
+                self._clob_ws.unsubscribe(to_unsub)
+            self._last_subscribed_token_ids = current_token_ids.copy()
         for m in markets_data:
+            clob = None
+            if getattr(m, "enable_order_book", True) and getattr(m, "token_id", None):
+                if self._clob_ws is not None:
+                    clob = self._clob_ws.get_odds(m.token_id)
+                if clob is None:
+                    clob = fetch_clob_odds(m.token_id, base_url=clob_url)
+                use_clob = clob and (clob.best_ask - clob.best_bid) <= CLOB_MAX_SPREAD
+                if use_clob:
+                    m.best_bid = clob.best_bid
+                    m.best_ask = clob.best_ask
+                    m.mid = clob.mid
+                    m.mid_price = clob.mid
+                    m.timestamp = clob.timestamp
+                elif clob:
+                    logger.debug(
+                        "[Pipeline] CLOB spread too wide (%.2f) for %s, using Gamma",
+                        clob.best_ask - clob.best_bid,
+                        m.market_id[:16],
+                    )
+                else:
+                    logger.debug("[Pipeline] CLOB fallback to Gamma for %s", m.market_id[:16])
             self._write_market_odds(m)
             self._write_market_liquidity(m)
+            if m.asset:
+                self.redis_ops.string_set(f"market:{m.market_id}:asset", m.asset)
+
+        # 4b. Publish active market IDs so TA/Risk/Executor can use them when config market_ids is empty
+        active_ids = [m.market_id for m in markets_data]
+        self.redis_ops.string_set(
+            pipeline_active_market_ids(),
+            json.dumps(active_ids),
+        )
+
+        # 4c. Per-asset lifecycle activation — each asset gets independent lifecycle
+        assets_seen: set[str] = set()
+        for m in markets_data:
+            asset = m.asset or "btc"
+            if asset in assets_seen:
+                continue
+            assets_seen.add(asset)
+            if asset not in self._lifecycles:
+                self._lifecycles[asset] = MarketLifecycle()
+            lc = self._lifecycles[asset]
+            if lc.state == LifecycleState.WAITING:
+                if m.resolution_time is None or m.resolution_time > now + STOP_ORDERS_SEC:
+                    resolution = m.resolution_time if m.resolution_time else (now + 300)
+                    lc.activate_market(m.market_id, resolution)
+        # Legacy single lifecycle for backward compat
+        if self._lifecycle.state == LifecycleState.WAITING and markets_data:
+            for m in markets_data:
+                if m.resolution_time is None or m.resolution_time > now + STOP_ORDERS_SEC:
+                    resolution = m.resolution_time if m.resolution_time else (now + 300)
+                    self._lifecycle.activate_market(m.market_id, resolution)
+                    break
 
         # 5. Set staleness flag
         self.redis_ops.string_set(
@@ -95,8 +237,17 @@ class PipelineAgent(BaseAgent):
         if is_stale:
             logger.warning("[Pipeline] Data stale — trading halted")
 
+        # 6. Lifecycle tick — per-asset + legacy
+        for asset, lc in self._lifecycles.items():
+            lc.tick()
+        self._lifecycle.tick()
+        try:
+            self.redis_ops.string_set(pipeline_lifecycle(), self._lifecycle.data.to_json())
+        except Exception as e:
+            logger.debug("[Pipeline] Lifecycle write failed: %s", e)
+
     def _write_market_odds(self, m) -> None:
-        """Write market:{id}:odds hash."""
+        """Write market:{id}:odds hash (includes slug for dashboard aggregation)."""
         key = market_odds(m.market_id)
         mapping = {
             "best_bid": str(m.best_bid),
@@ -104,6 +255,8 @@ class PipelineAgent(BaseAgent):
             "mid": str(m.mid),
             "timestamp": str(m.timestamp),
         }
+        if getattr(m, "slug", None):
+            mapping["slug"] = str(m.slug)
         self.redis_ops.hash_set(key, mapping)
 
     def _write_market_liquidity(self, m) -> None:
@@ -119,8 +272,12 @@ class PipelineAgent(BaseAgent):
         self.redis_ops.string_set(key, json.dumps(payload))
 
     def _write_price(self, pt) -> None:
-        """Write price:btc:1m sorted set entry and trim."""
-        key = price_feed("btc", "1m")
+        """Write price:btc:1m sorted set entry and trim (legacy)."""
+        self._write_price_for_asset(pt, "btc")
+
+    def _write_price_for_asset(self, pt, asset: str) -> None:
+        """Write price:{asset}:1m sorted set entry and trim."""
+        key = price_feed(asset, "1m")
         # Sorted set: score=timestamp, member=price string
         self.redis_ops.sorted_set_add(key, {str(pt.price): pt.timestamp})
         self.redis_ops.sorted_set_trim(key, self._price_history_max)

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 import requests
 
+from .asset_mapping import slug_to_asset
+
 logger = logging.getLogger("polyscalper.data_pipeline.polymarket")
 
 
@@ -22,6 +24,12 @@ class MarketOddsData:
     mid_price: float
     imbalance: float
     timestamp: float
+    resolution_time: float | None = None  # Epoch seconds when market resolves
+    asset: str | None = None              # Derived asset symbol (btc, eth, sol)
+    slug: str = ""                        # Market slug for frontend display
+    end_date: str = ""                    # ISO end date string from Gamma API
+    token_id: str | None = None            # PR F: CLOB token ID for YES outcome
+    enable_order_book: bool = True         # Gamma: tradable on CLOB when True
 
 
 def _parse_outcome_prices(outcome_prices: str | None) -> tuple[float, float]:
@@ -102,11 +110,67 @@ class PolymarketClient:
                     time.sleep(delay)
         raise last_error  # type: ignore[misc]
 
-    def fetch_active_markets(self, limit: int = 100, market_ids: list[str] | None = None) -> list[MarketOddsData]:
+    def fetch_current_live_markets(
+        self,
+        slug_prefixes: list[str],
+        window_sec: int = 300,
+    ) -> list[MarketOddsData]:
+        """Fetch the current live 5-min window markets by slug.
+
+        Gamma /events with closed=false returns future markets first; the current
+        live window (e.g. 9:25-9:30 AM ET) is often excluded or buried. This method
+        fetches by exact slug: {prefix}-{window_start_epoch} for the current and
+        next window to ensure we have the live market.
+
+        slug_prefixes: e.g. ["btc-updown-5m", "eth-updown-5m", "sol-updown-5m"]
+        window_sec: 300 for 5-min windows
+        """
+        now = time.time()
+        current_start = int(now // window_sec) * window_sec
+        next_start = current_start + window_sec
+        result: list[MarketOddsData] = []
+        seen: set[str] = set()
+
+        for prefix in slug_prefixes:
+            prefix = prefix.strip().lower()
+            if not prefix or "-updown-5m" not in prefix:
+                continue
+            for ts in (current_start, next_start):
+                slug = f"{prefix}-{ts}"
+                try:
+                    events = self._request("/events", params={"slug": slug})
+                    if not isinstance(events, list) or not events:
+                        continue
+                    for event in events:
+                        event_slug = event.get("slug") or slug
+                        for m in event.get("markets") or []:
+                            data = self._market_to_odds(m)
+                            if data:
+                                if not data.slug:
+                                    data.slug = event_slug
+                                if data.market_id not in seen:
+                                    seen.add(data.market_id)
+                                    result.append(data)
+                except Exception as e:
+                    logger.debug(
+                        "[Polymarket] fetch_current_live slug=%s failed: %s",
+                        slug,
+                        e,
+                    )
+        return result
+
+    def fetch_active_markets(
+        self,
+        limit: int = 100,
+        market_ids: list[str] | None = None,
+        slug_contains: list[str] | None = None,
+    ) -> list[MarketOddsData]:
         """Fetch active markets and return structured odds/liquidity data.
 
         If market_ids is provided and non-empty, fetch those specific markets by condition_id.
-        Otherwise fetch active events and extract markets.
+        Otherwise fetch active events and extract markets. When slug_contains is non-empty
+        (and market_ids is empty), only include markets whose event slug, market slug, or
+        question contains any of the strings (case-insensitive).
         """
         if market_ids:
             return self._fetch_markets_by_ids(market_ids)
@@ -123,11 +187,20 @@ class PolymarketClient:
         if not isinstance(events, list):
             return []
 
+        needles = [s.lower() for s in (slug_contains or []) if s]
         result: list[MarketOddsData] = []
         seen: set[str] = set()
         for event in events:
+            event_slug = (event.get("slug") or "").lower()
             markets = event.get("markets") or []
             for m in markets:
+                if needles:
+                    market_slug = (m.get("slug") or "").lower()
+                    question = (m.get("question") or "").lower()
+                    if not any(
+                        n in event_slug or n in market_slug or n in question for n in needles
+                    ):
+                        continue
                 data = self._market_to_odds(m)
                 if data and data.market_id not in seen:
                     seen.add(data.market_id)
@@ -167,6 +240,48 @@ class PolymarketClient:
             yes_p, _ = _parse_outcome_prices(outcome_prices)
             imbalance = yes_p
 
+        # Parse resolution time from endDate or endDateIso
+        resolution_time = None
+        end_date_raw = m.get("endDate") or m.get("endDateIso") or ""
+        end_date_str = str(end_date_raw) if end_date_raw else ""
+        if end_date_raw:
+            try:
+                from datetime import datetime, timezone
+                if isinstance(end_date_raw, str):
+                    if "T" in end_date_raw:
+                        dt = datetime.fromisoformat(end_date_raw.replace("Z", "+00:00"))
+                        resolution_time = dt.timestamp()
+                    else:
+                        resolution_time = float(end_date_raw)
+                elif isinstance(end_date_raw, (int, float)):
+                    resolution_time = float(end_date_raw)
+            except (ValueError, TypeError):
+                pass
+
+        # Derive asset from slug/question
+        market_slug = m.get("slug") or ""
+        question = m.get("question") or ""
+        asset = slug_to_asset(market_slug, question)
+
+        # PR F: Extract YES token ID for CLOB (clobTokenIds[0] = YES)
+        # Gamma API may return clobTokenIds as JSON string or list
+        token_id = None
+        clob_ids = m.get("clobTokenIds") or m.get("clob_token_ids")
+        if isinstance(clob_ids, str):
+            try:
+                clob_ids = json.loads(clob_ids)
+            except (json.JSONDecodeError, TypeError):
+                clob_ids = None
+        if isinstance(clob_ids, list) and len(clob_ids) >= 1:
+            token_id = str(clob_ids[0])
+
+        # Gamma: enableOrderBook indicates market is tradable on CLOB when True
+        enable_order_book = m.get("enableOrderBook", True)
+        if isinstance(enable_order_book, str):
+            enable_order_book = enable_order_book.lower() in ("true", "1", "yes")
+        else:
+            enable_order_book = bool(enable_order_book)
+
         return MarketOddsData(
             market_id=str(market_id),
             best_bid=bid,
@@ -176,4 +291,10 @@ class PolymarketClient:
             mid_price=mid,
             imbalance=imbalance,
             timestamp=time.time(),
+            resolution_time=resolution_time,
+            asset=asset,
+            slug=market_slug,
+            end_date=end_date_str,
+            token_id=token_id,
+            enable_order_book=enable_order_book,
         )
