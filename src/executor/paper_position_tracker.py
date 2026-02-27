@@ -1,12 +1,15 @@
 """Paper position tracking — entry storage and settlement logic."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Optional
 
 from contracts import ExitReasonCode, TradeOutcome
 from redis_layer.keys import paper_position
 from redis_layer.operations import RedisOperations
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -74,8 +77,13 @@ def settle_paper_trade(
     price_above: Optional[float],
     time_in_trade_exit_sec: int,
     time_horizon_sec: int,
+    expected_cost_bps: float = 0.0,
+    gas_usd: float = 0.0,
+    position_size: float = 1.0,
 ) -> tuple[TradeOutcome, float, ExitReasonCode]:
     """Pure settlement function — no Redis, fully deterministic and testable.
+
+    Returns net P&L (after costs) and outcome determined from net P&L.
 
     Exit priority:
         1. Invalidation breach (price_below / price_above) — structural stop
@@ -83,11 +91,16 @@ def settle_paper_trade(
         3. Time-in-trade stop — early out for losing trades
         4. Default — close at current odds
     """
-    # P&L — computed once, used by all branches
+    # Gross P&L from odds movement
     if direction == "YES":
-        pnl_pct = (current_mid - entry_odds) / entry_odds
+        gross_pnl = (current_mid - entry_odds) / entry_odds
     else:  # NO
-        pnl_pct = (entry_odds - current_mid) / max(1.0 - entry_odds, 0.01)
+        gross_pnl = (entry_odds - current_mid) / max(1.0 - entry_odds, 0.01)
+
+    # Net P&L — deduct expected trading costs and gas
+    cost_pct = expected_cost_bps / 10_000
+    gas_pct = gas_usd / position_size if position_size > 0 else 0.0
+    pnl_pct = gross_pnl - cost_pct - gas_pct
 
     time_in_trade = now_ts - entry_time
 
@@ -141,3 +154,42 @@ class PaperPositionTracker:
 
     def has_open(self, market_id: str) -> bool:
         return self._redis.exists(paper_position(market_id))
+
+    def clear_stale_positions(self, now: float, max_age_sec: int) -> int:
+        """PR E: Remove paper:position:* and executor:last_trade:* older than max_age_sec.
+
+        Paper positions: check entry_time from hash; delete if age > max_age_sec.
+        Executor last-trade keys: no timestamp stored — delete all (clean slate on restart).
+        Returns total number of keys deleted.
+        """
+        deleted = 0
+        # 1. Scan paper:position:* — delete if entry_time is too old
+        try:
+            keys = self._redis.keys_scan("paper:position:*", count=200)
+            for key in keys:
+                try:
+                    data = self._redis.hash_get(key)
+                    if not data or "entry_time" not in data:
+                        continue
+                    entry_time = float(data["entry_time"])
+                    age = now - entry_time
+                    if age > max_age_sec:
+                        self._redis.delete(key)
+                        deleted += 1
+                except (KeyError, ValueError, TypeError):
+                    pass  # Skip malformed entries
+        except Exception as e:
+            logger.warning("[PaperPositionTracker] clear_stale_positions scan failed: %s", e)
+
+        # 2. Scan executor:last_trade:* — delete all (no timestamp; clean slate on restart)
+        try:
+            keys = self._redis.keys_scan("executor:last_trade:*", count=200)
+            for key in keys:
+                self._redis.delete(key)
+                deleted += 1
+        except Exception as e:
+            logger.warning("[PaperPositionTracker] clear_stale last_trade keys failed: %s", e)
+
+        if deleted > 0:
+            logger.info("[PaperPositionTracker] Startup cleanup removed %d stale keys", deleted)
+        return deleted

@@ -98,6 +98,12 @@ class DataPipelineConfig:
     lifecycle_prefetch_sec: int = 90
     lifecycle_stop_orders_sec: int = 30
     lifecycle_post_resolution_sec: int = 5
+    # PR G: Higher timeframe (1h) price feed WebSocket URLs per asset
+    htf_price_feeds: dict[str, str] = field(default_factory=lambda: {
+        "btc": "wss://stream.binance.com:9443/ws/btcusdt@kline_1h",
+        "eth": "wss://stream.binance.com:9443/ws/ethusdt@kline_1h",
+        "sol": "wss://stream.binance.com:9443/ws/solusdt@kline_1h",
+    })
 
 
 @dataclass
@@ -142,6 +148,13 @@ class TAAgentConfig:
     min_confidence_threshold: float = 0.58
     primary_price_feed: str = "btc"
     price_interval: str = "1m"
+    # PR G: Higher timeframe trend conditioning
+    enable_higher_timeframe: bool = True
+    higher_timeframe_interval: str = "1h"
+    htf_max_points: int = 100
+    htf_ema_fast_period: int = 9
+    htf_ema_slow_period: int = 21
+    htf_bias_max_delta: float = 0.03
 
 
 @dataclass

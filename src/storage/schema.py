@@ -1,0 +1,122 @@
+"""SQLite DDL statements for PolyScalper AI persistence layer."""
+
+TRADES_TABLE = """
+CREATE TABLE IF NOT EXISTS trades (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id        TEXT UNIQUE NOT NULL,
+    market_id       TEXT NOT NULL,
+    direction       TEXT NOT NULL,
+    size            REAL NOT NULL,
+    outcome         TEXT NOT NULL,
+    pnl_pct         REAL NOT NULL,
+    timestamp_placed REAL NOT NULL,
+    timestamp_fill  REAL,
+    expected_cost_bps REAL NOT NULL,
+    realized_cost_bps REAL NOT NULL,
+    order_intent    TEXT NOT NULL,
+    filled          INTEGER NOT NULL DEFAULT 1,
+    setup_id        TEXT DEFAULT 'unknown',
+    exit_reason_code TEXT DEFAULT 'MANUAL',
+    gas_usd         REAL DEFAULT 0.0,
+    llm_usd         REAL DEFAULT 0.0,
+    -- BTC-specific fields
+    btc_price_entry REAL,
+    btc_price_exit  REAL,
+    volatility_regime TEXT,
+    hour_of_day     INTEGER,
+    day_of_week     INTEGER,
+    atr_pct         REAL,
+    simulated       INTEGER DEFAULT 1,
+    created_at      REAL NOT NULL
+);
+"""
+
+TRADES_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_trades_market_id ON trades(market_id);",
+    "CREATE INDEX IF NOT EXISTS idx_trades_timestamp ON trades(timestamp_placed);",
+    "CREATE INDEX IF NOT EXISTS idx_trades_outcome ON trades(outcome);",
+    "CREATE INDEX IF NOT EXISTS idx_trades_setup_id ON trades(setup_id);",
+    "CREATE INDEX IF NOT EXISTS idx_trades_regime ON trades(volatility_regime);",
+    "CREATE INDEX IF NOT EXISTS idx_trades_hour ON trades(hour_of_day);",
+]
+
+PATTERN_MEMORY_TABLE = """
+CREATE TABLE IF NOT EXISTS pattern_memory (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id        TEXT NOT NULL,
+    setup_id        TEXT NOT NULL,
+    regime          TEXT,
+    -- Feature vector (normalized)
+    rsi             REAL,
+    ema_cross       REAL,
+    volume_ratio    REAL,
+    atr_pct         REAL,
+    spread_bps      REAL,
+    imbalance       REAL,
+    confidence      REAL,
+    ev_bps          REAL,
+    -- Outcome
+    outcome         TEXT NOT NULL,
+    pnl_pct         REAL NOT NULL,
+    timestamp       REAL NOT NULL,
+    FOREIGN KEY (trade_id) REFERENCES trades(trade_id)
+);
+"""
+
+PATTERN_MEMORY_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_pattern_regime ON pattern_memory(regime);",
+    "CREATE INDEX IF NOT EXISTS idx_pattern_setup ON pattern_memory(setup_id);",
+    "CREATE INDEX IF NOT EXISTS idx_pattern_timestamp ON pattern_memory(timestamp);",
+]
+
+PARAMETER_SNAPSHOTS_TABLE = """
+CREATE TABLE IF NOT EXISTS parameter_snapshots (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    source          TEXT NOT NULL,
+    parameter_path  TEXT NOT NULL,
+    old_value       TEXT,
+    new_value       TEXT NOT NULL,
+    reason          TEXT,
+    timestamp       REAL NOT NULL
+);
+"""
+
+STRATEGIST_DECISIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS strategist_decisions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    prompt_tokens   INTEGER,
+    completion_tokens INTEGER,
+    model           TEXT,
+    cost_usd        REAL,
+    prompt_summary  TEXT,
+    response_raw    TEXT,
+    decisions_json  TEXT,
+    review_type     TEXT DEFAULT 'regular',
+    timestamp       REAL NOT NULL
+);
+"""
+
+REGIME_HISTORY_TABLE = """
+CREATE TABLE IF NOT EXISTS regime_history (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    regime          TEXT NOT NULL,
+    volatility_bucket TEXT NOT NULL,
+    confidence      REAL NOT NULL,
+    atr_pct         REAL,
+    timestamp       REAL NOT NULL
+);
+"""
+
+REGIME_HISTORY_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_regime_timestamp ON regime_history(timestamp);",
+]
+
+ALL_TABLES = [
+    TRADES_TABLE,
+    PATTERN_MEMORY_TABLE,
+    PARAMETER_SNAPSHOTS_TABLE,
+    STRATEGIST_DECISIONS_TABLE,
+    REGIME_HISTORY_TABLE,
+]
+
+ALL_INDEXES = TRADES_INDEXES + PATTERN_MEMORY_INDEXES + REGIME_HISTORY_INDEXES

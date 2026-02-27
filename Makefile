@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-integration test-phase5-uat coverage lint clean run-local
+.PHONY: test test-unit test-integration test-phase5-uat coverage lint clean run-local start tui logs migrate
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
@@ -33,6 +33,19 @@ coverage:
 # Run all agents locally (requires Redis + venv + .env). Ctrl+C to stop.
 run-local:
 	./scripts/run_all_agents.sh
+
+start:
+	./scripts/start.sh
+
+tui:
+	$(PYTHON) scripts/tui_dashboard.py
+
+logs:
+	@echo "=== Agent Logs ==="
+	@ls -la /var/log/polyscalper/*.log 2>/dev/null || echo "No log files found. Use Docker or supervisord."
+
+migrate:
+	$(PYTHON) -c "from config.loader import load_config; from redis_layer.client import RedisClient; from redis_layer.operations import RedisOperations; from storage.database import DatabaseManager; from storage.migration import migrate_redis_trades_to_sqlite; c = load_config(); r = RedisClient(c.redis); r.connect(); db = DatabaseManager(c.storage.sqlite_path); db.initialize(); n = migrate_redis_trades_to_sqlite(RedisOperations(r), db); print(f'Migrated {n} trades')"
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; true

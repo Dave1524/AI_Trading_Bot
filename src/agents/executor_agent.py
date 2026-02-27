@@ -50,8 +50,7 @@ from executor.trade_log_writer import write_trade_log_to_sqlite
 
 logger = logging.getLogger(__name__)
 
-# Paper mode: simulate outcome by probability; realized cost = expected
-PAPER_CAPITAL_USD = 1.0
+# Paper mode: realized cost = expected; capital comes from config.executor.paper_capital_usd
 
 
 class ExecutorAgent(BaseAgent):
@@ -83,8 +82,16 @@ class ExecutorAgent(BaseAgent):
             self._clob_adapter = PaperClobAdapter()
         if self.config.executor.paper_mode:
             self._position_tracker = PaperPositionTracker(self.redis_ops)
+            # PR E: Cleanup stale paper positions and last-trade keys on startup
+            max_age = getattr(
+                self.config.executor, "stale_position_max_age_sec", 600
+            )
+            n = self._position_tracker.clear_stale_positions(time.time(), max_age)
+            if n > 0:
+                logger.info("[Executor] Startup cleanup removed %d stale keys", n)
         else:
             self._position_tracker = None
+        self._paper_capital_usd: float = self.config.executor.paper_capital_usd
 
     def _cleanup(self) -> None:
         pass
@@ -235,7 +242,7 @@ class ExecutorAgent(BaseAgent):
             )
             return
 
-        size = risk_state.max_size_pct * PAPER_CAPITAL_USD
+        size = risk_state.max_size_pct * self._paper_capital_usd
         if size <= 0:
             logger.debug("[Executor] %s max_size_pct 0 — skip", market_id)
             return
@@ -336,6 +343,16 @@ class ExecutorAgent(BaseAgent):
             logger.debug("[Executor] Could not read market odds for %s: %s", market_id, e)
         return None
 
+    def _read_market_slug(self, market_id: str) -> Optional[str]:
+        """Read market slug from Redis market odds hash (PR D: stable key for dashboard)."""
+        try:
+            data = self.redis_ops.hash_get(market_odds(market_id))
+            if data and data.get("slug"):
+                return str(data["slug"]).strip()
+        except Exception as e:
+            logger.debug("[Executor] Could not read market slug for %s: %s", market_id, e)
+        return None
+
     def _settle_open_positions(self, now_ts: float) -> None:
         """Settlement phase: evaluate all open paper positions against current market odds."""
         active_ids = self._market_ids or self._get_active_market_ids_from_redis()
@@ -352,7 +369,7 @@ class ExecutorAgent(BaseAgent):
                 )
                 continue  # retain position; TTL provides eventual cleanup
 
-            outcome, pnl_pct, exit_code = settle_paper_trade(
+            outcome, net_pnl, exit_code = settle_paper_trade(
                 entry_odds=position.entry_odds,
                 direction=position.direction,
                 current_mid=current_mid,
@@ -362,9 +379,19 @@ class ExecutorAgent(BaseAgent):
                 price_above=position.price_above,
                 time_in_trade_exit_sec=position.time_in_trade_exit_sec,
                 time_horizon_sec=position.time_horizon_sec,
+                expected_cost_bps=position.expected_cost_bps,
+                gas_usd=position.gas_usd,
+                position_size=position.size,
             )
 
-            net_pnl = pnl_pct - (position.expected_cost_bps / 10_000) - (position.gas_usd / position.size)
+            if current_mid == position.entry_odds:
+                logger.warning(
+                    "[Executor] Stale odds detected for %s: settlement mid %.4f == entry %.4f "
+                    "(market price did not update during hold period)",
+                    market_id, current_mid, position.entry_odds,
+                )
+
+            market_slug = self._read_market_slug(market_id)
             log = build_trade_log(
                 market_id=market_id,
                 direction=position.direction,
@@ -381,6 +408,7 @@ class ExecutorAgent(BaseAgent):
                 exit_reason_code=exit_code,
                 gas_usd=position.gas_usd,
                 llm_usd=0.0,
+                market_slug=market_slug,
             )
 
             try:

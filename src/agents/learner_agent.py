@@ -1,7 +1,8 @@
 """Meta-Learner and Backtester agent (SPEC-006).
 
-Reads trade log from Executor, updates weights (bounded), runs Monte Carlo,
-circuit breaker on divergence. Writes learner:weights:current, learner:health.
+Reads trade log from Executor (SQLite preferred, Redis fallback),
+updates weights (bounded), runs Monte Carlo, circuit breaker on divergence.
+Writes learner:weights:current, learner:health.
 Async — not on critical path.
 """
 
@@ -18,6 +19,7 @@ from redis_layer.keys import (
     learner_weights_history,
     learner_baseline,
     learner_health,
+    system_regime_current,
 )
 from redis_layer.operations import RedisOperations
 from risk.trade_log_reader import get_trade_logs_since
@@ -38,9 +40,10 @@ LOOKBACK_SEC = 7 * 24 * 3600  # 7 days
 class MetaLearnerAgent(BaseAgent):
     """Meta-Learner agent — weight calibration from trade outcomes, Monte Carlo, circuit breaker."""
 
-    def __init__(self, config: GlobalConfig, redis_client: RedisClient) -> None:
+    def __init__(self, config: GlobalConfig, redis_client: RedisClient, storage_db=None) -> None:
         super().__init__(name="learner", config=config, redis_client=redis_client)
         self._learning = config.learning
+        self._storage_db = storage_db
 
     def _initialize(self) -> None:
         """Ensure cold-start weights exist if key empty."""
@@ -60,6 +63,35 @@ class MetaLearnerAgent(BaseAgent):
     def _cleanup(self) -> None:
         pass
 
+    def _get_current_regime(self) -> str | None:
+        """Read current regime from Redis."""
+        try:
+            raw = self.redis_ops.string_get(system_regime_current())
+            if raw:
+                data = json.loads(raw)
+                return data.get("regime")
+        except Exception:
+            pass
+        return None
+
+    def _get_sqlite_stats(self) -> dict | None:
+        """Get enriched stats from SQLite if available."""
+        if self._storage_db is None:
+            return None
+        try:
+            from storage import trade_repo
+            since = now_timestamp() - LOOKBACK_SEC
+            return {
+                "win_rate": trade_repo.get_win_rate(self._storage_db, since_ts=since),
+                "by_hour": trade_repo.get_performance_by_hour(self._storage_db, since_ts=since),
+                "by_regime": trade_repo.get_performance_by_regime(self._storage_db, since_ts=since),
+                "by_setup": trade_repo.get_performance_by_setup(self._storage_db, since_ts=since),
+                "total_trades": trade_repo.get_trade_count(self._storage_db),
+            }
+        except Exception as e:
+            logger.warning("[learner] SQLite stats failed: %s", e)
+            return None
+
     def run_cycle(self) -> None:
         """Read trade log, update weights (bounded), check circuit breaker (AC-05)."""
         try:
@@ -70,6 +102,7 @@ class MetaLearnerAgent(BaseAgent):
 
             current = self._get_current_weights()
             health = self._read_health()
+            regime = self._get_current_regime()
 
             if health.get("frozen", False):
                 if self._check_resume(logs, health):
@@ -92,16 +125,28 @@ class MetaLearnerAgent(BaseAgent):
                 )
                 return
 
-            # Weight update (AC-04)
+            # Weight update (AC-04) with regime awareness
             last_n = health.get("last_update_trade_count", 0)
-            result, new_last = compute_weight_update(current, logs, self.config, last_n)
+            result, new_last = compute_weight_update(current, logs, self.config, last_n, regime=regime)
             if result is not None:
                 self.redis_ops.hash_set(learner_weights_current(), result.to_redis_hash())
                 self._append_history(result)
+
+                # Compute richer health payload
+                sqlite_stats = self._get_sqlite_stats()
+                extra = {}
+                if sqlite_stats:
+                    extra["sqlite_win_rate"] = sqlite_stats["win_rate"]
+                    extra["total_trades_sqlite"] = sqlite_stats["total_trades"]
+                    extra["by_regime"] = sqlite_stats["by_regime"]
+                    extra["by_setup"] = sqlite_stats["by_setup"]
+
                 self._write_health(
                     baseline_win_rate=baseline_wr,
                     frozen=False,
                     last_update_trade_count=new_last,
+                    regime=regime,
+                    extra=extra,
                 )
         except Exception as e:
             logger.error("[learner] Cycle error: %s", e)
@@ -131,6 +176,8 @@ class MetaLearnerAgent(BaseAgent):
         frozen: bool = False,
         last_update_trade_count: int = 0,
         reason: str | None = None,
+        regime: str | None = None,
+        extra: dict | None = None,
     ) -> None:
         payload = {
             "baseline_win_rate": baseline_win_rate,
@@ -141,6 +188,10 @@ class MetaLearnerAgent(BaseAgent):
         }
         if reason:
             payload["reason"] = reason
+        if regime:
+            payload["regime"] = regime
+        if extra:
+            payload.update(extra)
         self.redis_ops.string_set(learner_health(), json.dumps(payload))
 
     def _check_resume(self, logs: list, health: dict) -> bool:

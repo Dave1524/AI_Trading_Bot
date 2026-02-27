@@ -21,7 +21,7 @@ from narrative.social_search import StubSocialSearch, SocialSearchInterface
 from narrative.signal_writer import write_narrative_signal
 from openrouter.wrapper import OpenRouterWrapper
 from redis_layer.client import RedisClient
-from redis_layer.keys import market_odds, market_liquidity
+from redis_layer.keys import market_liquidity, market_odds, pipeline_active_market_ids
 from utils.time import now_timestamp
 
 logger = logging.getLogger("polyscalper.agent.narrative")
@@ -59,6 +59,17 @@ class NarrativeDetectionAgent(BaseAgent):
         """No resources to clean up."""
         pass
 
+    def _get_active_market_ids_from_redis(self) -> list[str]:
+        """When config market_ids is empty, use pipeline's published list."""
+        try:
+            raw = self.redis_ops.string_get(pipeline_active_market_ids())
+            if raw:
+                ids = json.loads(raw)
+                return ids if isinstance(ids, list) else []
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return []
+
     def run_cycle(self) -> None:
         """Execute one narrative analysis cycle across all configured markets.
 
@@ -67,9 +78,9 @@ class NarrativeDetectionAgent(BaseAgent):
         if not self._narrative_config.enabled:
             return
 
-        market_ids = self.config.data_pipeline.market_ids
+        market_ids = self.config.data_pipeline.market_ids or self._get_active_market_ids_from_redis()
         if not market_ids:
-            logger.debug("[narrative] No market_ids configured; skipping cycle")
+            logger.debug("[narrative] No market_ids or pipeline list; skipping cycle")
             return
 
         for mid in market_ids:

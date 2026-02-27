@@ -1,4 +1,7 @@
-"""Structured logging setup for PolyScalper AI."""
+"""Structured logging setup for PolyScalper AI.
+
+Preferred logger namespace for new code: polyscalper.<component> (e.g. polyscalper.agent.ta).
+"""
 
 import json
 import logging

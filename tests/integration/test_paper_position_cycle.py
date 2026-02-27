@@ -83,12 +83,13 @@ def _seed_weights(redis_ops: RedisOperations) -> None:
     redis_ops.hash_set(learner_weights_current(), w.to_redis_hash())
 
 
-def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float) -> None:
+def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float, slug: str = "btc-updown-5m") -> None:
     redis_ops.hash_set(market_odds_key(market_id), {
         "best_bid": str(mid - 0.01),
         "best_ask": str(mid + 0.01),
         "mid": str(mid),
         "timestamp": str(time.time()),
+        "slug": slug,
     })
 
 
@@ -132,6 +133,9 @@ class TestPaperPositionCycle:
 
         trade_log_keys = redis_ops.keys_scan("trade:log:*", count=100)
         assert len(trade_log_keys) == 1
+        # PR D: trade log includes market_slug when available in odds
+        log_data = redis_ops.hash_get(trade_log_keys[0])
+        assert log_data.get("market_slug") == "btc-updown-5m"
 
     def test_settlement_win_with_higher_odds(
         self, executor_agent, redis_ops, market_id
@@ -164,6 +168,109 @@ class TestPaperPositionCycle:
         log = redis_ops.hash_get(keys[0])
         assert log["outcome"] == TradeOutcome.LOSS.value
         assert float(log["pnl_pct"]) < 0
+
+    def test_settlement_net_pnl_bounded_at_production_position_size(
+        self, executor_agent, redis_ops, market_id
+    ):
+        """Gas cost must not exceed position value at production max_size_pct (0.003).
+
+        Bug: with PAPER_CAPITAL_USD=1.0, size=0.003*1.0=$0.003, gas_usd/size=3.33
+        → net_pnl ≈ -3.35 for a breakeven trade (impossible: >-100%).
+        Fix: paper_capital_usd=1000.0, size=$3.0, gas_usd/size=0.003 (reasonable).
+        """
+        # Use real production max_size_pct, not the existing tests' workaround of 1.0
+        state = RiskPortfolioState(
+            status="approved",
+            max_size_pct=0.003,
+            reason="ok",
+            timestamp=time.time(),
+        )
+        redis_ops.hash_set(risk_portfolio(), state.to_redis_hash())
+        _seed_ta(redis_ops, market_id)
+        _seed_weights(redis_ops)
+        _seed_odds(redis_ops, market_id, 0.55)
+        redis_ops.string_set(system_data_stale(), "0")
+
+        executor_agent.run_cycle()  # entry
+
+        # Settle at same odds → breakeven raw pnl; only costs should reduce it
+        _seed_odds(redis_ops, market_id, 0.55)
+        redis_ops.delete(executor_last_trade(market_id))
+        executor_agent.run_cycle()  # settlement
+
+        keys = redis_ops.keys_scan("trade:log:*", count=100)
+        assert len(keys) == 1
+        net_pnl = float(redis_ops.hash_get(keys[0])["pnl_pct"])
+        assert net_pnl > -1.0, (
+            f"net_pnl={net_pnl:.4f} is impossibly negative — gas_usd/size blowup "
+            f"(expected > -1.0 for a breakeven trade)"
+        )
+
+    def test_zero_edge_trade_with_costs_is_loss_not_win(
+        self, executor_agent, redis_ops, market_id
+    ):
+        """Bug regression: a trade that settles at entry odds has 0 gross P&L.
+        After subtracting costs, net P&L is negative → outcome MUST be LOSS.
+        Previously this was incorrectly classified as WIN because outcome was
+        determined on gross P&L before costs were deducted.
+        """
+        _seed_market(redis_ops, market_id, mid=0.55)
+        executor_agent.run_cycle()   # entry
+
+        # Settle at SAME odds → 0% gross P&L, costs make it negative
+        _seed_odds(redis_ops, market_id, 0.55)
+        redis_ops.delete(executor_last_trade(market_id))
+        executor_agent.run_cycle()   # settlement
+
+        keys = redis_ops.keys_scan("trade:log:*", count=100)
+        assert len(keys) == 1
+        log = redis_ops.hash_get(keys[0])
+        net_pnl = float(log["pnl_pct"])
+        assert net_pnl < 0, f"Expected negative net P&L, got {net_pnl}"
+        assert log["outcome"] == TradeOutcome.LOSS.value, (
+            f"Zero-edge trade with costs should be LOSS, got {log['outcome']}"
+        )
+
+    def test_restart_after_crash_clears_stale_allows_new_trade(
+        self, redis_client, default_config, redis_ops, market_id
+    ):
+        """PR E: Restart executor clears stale positions; new trade can be placed."""
+        default_config.data_pipeline.market_ids = [market_id]
+        default_config.executor.paper_mode = True
+        default_config.executor.stale_position_max_age_sec = 100  # 100s = stale
+        _seed_market(redis_ops, market_id, mid=0.55)
+
+        # Manually seed a stale position (simulates crash long ago)
+        from executor.paper_position_tracker import PaperPosition
+        stale_pos = PaperPosition(
+            trade_id="stale-1",
+            market_id=market_id,
+            direction="YES",
+            size=1.0,
+            entry_odds=0.55,
+            entry_time=time.time() - 200,  # 200s ago
+            time_horizon_sec=300,
+            time_in_trade_exit_sec=120,
+            price_below=None,
+            price_above=None,
+            expected_cost_bps=5.0,
+            setup_id="ta_baseline",
+            order_intent="MARKET",
+            gas_usd=0.01,
+        )
+        redis_ops.hash_set(paper_position(market_id), stale_pos.to_redis_hash())
+        redis_ops.string_set(executor_last_trade(market_id), "1", ttl=300)
+        assert redis_ops.exists(paper_position(market_id))
+
+        # Restart: cleanup removes stale keys
+        agent = ExecutorAgent(config=default_config, redis_client=redis_client)
+        agent._initialize()
+        assert not redis_ops.exists(paper_position(market_id))
+        assert not redis_ops.exists(executor_last_trade(market_id))
+
+        # Can place new trade
+        agent.run_cycle()
+        assert redis_ops.exists(paper_position(market_id))
 
     def test_open_position_blocks_new_entry(
         self, executor_agent, redis_ops, market_id
