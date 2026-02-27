@@ -1,0 +1,61 @@
+PR E — Executor Resilience: Startup Cleanup of Stale Paper Positions
+Goal
+Ensure executor restarts cannot be blocked by stale paper positions or executor:last_trade:* keys left behind after crashes, while preserving correct behavior during normal runs.
+Scope
+Add a cleanup step on executor startup to clear (or age-out) stale paper positions.
+Keep behavior confined to executor and its paper position tracker.
+Out of scope
+Any changes to risk logic, TA, or pipeline.
+Production live CLOB positions (this is paper-mode only).
+Redis schema changes.
+Architecture / Contracts
+Key contract (SPEC-000 / SPEC-004):
+Paper positions and last trades are stored under:
+paper:position:*
+executor:last_trade:*
+New invariant:
+On executor startup, any paper position older than a configured age (e.g. 2 * time_horizon_sec) is considered stale and removed.
+ADR-style note:
+ADR: Startup sweep for stale paper positions
+Decision: Executor performs a best-effort sweep of paper positions and last-trade keys at startup, deleting entries older than a threshold.
+Rationale: Prevents stale state from blocking new trades after crashes.
+Consequence: In rare cases, an in-flight paper position might be forgotten on restart, which is acceptable in early-stage paper mode.
+Implementation Tasks
+Understand current storage
+Open src/executor/paper_position_tracker.py and identify how timestamps are stored.
+Review src/agents/executor_agent.py startup (_initialize or equivalent) to find the right hook point.
+Design cleanup API
+In paper_position_tracker.py, add a method like clear_stale_positions(now: float, max_age_sec: int) -> int that:
+Scans paper:position:* and executor:last_trade:*.
+Parses timestamps.
+Deletes entries older than the threshold.
+Returns the number of keys deleted (for logging).
+Wire into executor startup
+In ExecutorAgent._initialize() (or equivalent), before starting the main loop:
+Compute max_age_sec from config (e.g. 2 * config.executor.time_horizon_sec or a dedicated config value).
+Call clear_stale_positions(...).
+Log how many stale entries were removed.
+Add unit tests
+Extend tests/unit/test_paper_position_tracker.py or add tests/unit/test_paper_position_cleanup.py:
+Seed fakeredis with a mix of fresh and old paper:position:* and executor:last_trade:* keys.
+Call clear_stale_positions and assert:
+Only old keys are deleted.
+Fresh keys remain.
+Add integration test
+Update tests/integration/test_paper_position_cycle.py:
+Simulate a cycle that leaves positions open.
+Simulate crash by not running close-out.
+Restart executor (new instance) and assert it can place new trades (i.e. it isn’t blocked by stale keys).
+Tests (mandatory)
+Unit
+tests/unit/test_paper_position_cleanup.py (or equivalent) verifying correct deletion behavior.
+Integration
+Extended tests/integration/test_paper_position_cycle.py covering restart scenario.
+Acceptance Criteria (invariants)
+Executor startup always attempts a cleanup sweep.
+After cleanup, no stale paper:position:* or executor:last_trade:* keys older than the threshold remain.
+Fresh positions (from immediately prior healthy runs) are not deleted in normal restarts.
+Risks / Rollback
+Risk: Over-aggressive cleanup deletes positions from a “warm restart.”
+Detection: Integration test and log inspection.
+Rollback: Temporarily disable cleanup call in executor startup (feature flag) while keeping helper code.

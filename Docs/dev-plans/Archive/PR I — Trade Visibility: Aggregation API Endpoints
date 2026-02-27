@@ -1,0 +1,110 @@
+PR I — Trade Visibility: Aggregation API Endpoints
+
+Goal
+Expose aggregated views of the trade log so operators can quickly assess performance by market,
+by setup type, and by exit reason without querying raw trade rows. All reads come from the
+existing SQLite trades table (src/storage/trade_repo.py).
+
+Phase: 1 (Week 1)
+Estimated effort: ~2 days
+
+Scope
+In scope:
+- GET /api/trade-log/markets — trades and summary stats grouped by market_slug.
+- GET /api/trade-log/setups  — win/loss/pnl grouped by setup_id.
+- GET /api/trade-log/exit-reasons — count and pnl breakdown by exit_reason_code.
+- Enhanced filtering on existing GET /api/trade-log — add optional query params:
+    market_id, setup_id, outcome, offset (int), limit (int, max 200).
+
+Out of scope:
+- Frontend tabs or charts (PR J).
+- Per-trade hypothesis context endpoint (PR J).
+- Any writes or mutations to the trade log.
+- Real-time streaming; all endpoints are snapshot/poll.
+
+Architecture / Contracts
+
+Storage (src/storage/trade_repo.py):
+  Existing trades table has columns: trade_id, market_id, market_slug, setup_id,
+  exit_reason_code, outcome, pnl_usdc, entry_price, exit_price, gas_usd, llm_usd, ts_open,
+  ts_close, hypothesis_ids, narrative_bias, learner_weights_snapshot.
+  New query methods added (no schema changes):
+    get_trades_by_market() → list of (market_slug, count, win_rate, total_pnl, avg_pnl)
+    get_trades_by_setup()  → list of (setup_id, count, win_rate, total_pnl, avg_pnl)
+    get_trades_by_exit_reason() → list of (exit_reason_code, count, total_pnl)
+    get_trades_filtered(market_id, setup_id, outcome, offset, limit) → list of TradeRow
+
+API (src/dashboard_api/routes/trade_log.py):
+  New route file or additional routes appended; all use read-only DB access.
+  Response shapes use Pydantic models defined in src/dashboard_api/models/ (new file
+  trade_log_models.py if it does not already exist).
+
+Implementation Tasks
+
+1  src/storage/trade_repo.py
+   - Add get_trades_by_market(): GROUP BY market_slug with COUNT, SUM(pnl_usdc),
+     AVG(pnl_usdc), SUM(outcome='win')/COUNT(*) as win_rate. Return list of dicts.
+   - Add get_trades_by_setup(): same pattern grouped by setup_id.
+   - Add get_trades_by_exit_reason(): GROUP BY exit_reason_code.
+   - Extend get_trades() (or add get_trades_filtered()) to accept optional WHERE filters for
+     market_id, setup_id, outcome and LIMIT/OFFSET for pagination.
+
+2  src/dashboard_api/models/trade_log_models.py (new or extend existing)
+   - MarketSummaryRow: market_slug, trade_count, win_rate, total_pnl_usdc, avg_pnl_usdc
+   - SetupSummaryRow: setup_id, trade_count, win_rate, total_pnl_usdc, avg_pnl_usdc
+   - ExitReasonRow: exit_reason_code, count, total_pnl_usdc
+   - TradeListResponse: items: list[TradeRow], total: int, offset: int, limit: int
+
+3  src/dashboard_api/routes/trade_log.py (extend existing file)
+   - GET /api/trade-log/markets → List[MarketSummaryRow]
+   - GET /api/trade-log/setups  → List[SetupSummaryRow]
+   - GET /api/trade-log/exit-reasons → List[ExitReasonRow]
+   - Extend GET /api/trade-log to accept query params: market_id?, setup_id?, outcome?,
+     offset=0, limit=50 (max 200). Return TradeListResponse.
+
+4  src/dashboard_api/main.py
+   - Confirm new routes are included if trade_log router is already mounted; no change needed
+     if routes are added to the existing router object.
+
+Tests
+
+Unit (tests/unit/test_trade_log_aggregation.py, new):
+  - Seed in-memory SQLite with 20 synthetic trades across 3 markets, 4 setups, 5 exit reasons.
+  - Assert get_trades_by_market() returns 3 rows with correct counts and pnl sums.
+  - Assert get_trades_by_setup() returns 4 rows.
+  - Assert get_trades_by_exit_reason() returns 5 rows.
+  - Assert get_trades_filtered(outcome="win") returns only winning trades.
+  - Assert pagination: offset=0, limit=5 returns 5 rows; offset=5, limit=5 returns next 5.
+
+Integration (tests/integration/test_trade_log_api.py, new):
+  - Spin up FastAPI test client with seeded SQLite.
+  - GET /api/trade-log/markets → 200, correct body structure.
+  - GET /api/trade-log/setups  → 200, correct body structure.
+  - GET /api/trade-log/exit-reasons → 200, correct body structure.
+  - GET /api/trade-log?limit=10&offset=0 → 200, items.length <= 10.
+  - GET /api/trade-log?outcome=win → all returned items have outcome == "win".
+
+Regression: make test green.
+
+Acceptance Criteria
+
+AC-I-01: GET /api/trade-log/markets returns one row per distinct market_slug with trade_count,
+  win_rate (0–1), total_pnl_usdc, avg_pnl_usdc.
+AC-I-02: GET /api/trade-log/setups returns one row per distinct setup_id with same fields.
+AC-I-03: GET /api/trade-log/exit-reasons returns one row per distinct exit_reason_code with
+  count and total_pnl_usdc.
+AC-I-04: GET /api/trade-log supports market_id, setup_id, outcome, offset, limit filters;
+  limit is capped at 200 server-side.
+AC-I-05: All new endpoints return 200 with empty list (not 404/500) when no trades exist.
+AC-I-06: No writes to trades table from any of these endpoints.
+AC-I-07: make test green.
+
+Risks / Rollback
+Risk: GROUP BY queries on large SQLite tables are slow without indexes.
+Mitigation: add indexes on market_slug, setup_id, exit_reason_code, outcome in trade_repo
+  schema migration; if migration is out of scope, add CREATE INDEX IF NOT EXISTS guards.
+Risk: market_slug may be NULL for older trades.
+Mitigation: COALESCE(market_slug, market_id) in query; document this in response.
+Rollback: routes are additive; removing them has no impact on existing endpoints or agents.
+
+Ready to implement.

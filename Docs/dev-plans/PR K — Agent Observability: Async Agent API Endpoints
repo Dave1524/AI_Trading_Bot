@@ -1,0 +1,140 @@
+PR K — Agent Observability: Async Agent API Endpoints
+
+Goal
+Expose operational visibility into the async agents (Risk, Narrative, Meta-Learner, Executor,
+Strategist) via read-only API endpoints, and add two frontend visualisations — exit reason
+pie chart and learner weight history graph.
+
+Phase: 2 (Week 2)
+Estimated effort: ~3 days
+
+Scope
+In scope:
+- GET /api/risk/events — veto event timeline from Redis or SQLite.
+- GET /api/signal/narrative/{market_id} — current narrative signal for a market from Redis.
+- GET /api/learner/weights/history — time-series of learner weight changes.
+- GET /api/executor/metrics — fill success rate, realised slippage stats, retry counts.
+- GET /api/strategist/decisions — strategist decision history from SQLite.
+- Frontend: exit reason distribution pie chart.
+- Frontend: learner weight history line graph.
+
+Out of scope:
+- Writing to any of these stores from the API layer.
+- Changing the data that agents publish (agents already write the data this PR reads).
+- Alerting or notifications based on metric thresholds (future PR).
+
+Architecture / Contracts
+
+Redis keys read (no new keys introduced):
+  risk:events (list or sorted set) — veto events written by RiskManagerAgent.
+  signal:narrative:{market_id} (hash) — narrative signal written by NarrativeDetectionAgent.
+  executor:metrics (hash) — fill_count, reject_count, slippage_sum, retry_count written by
+    ExecutorAgent (PR H adds some of these; this PR reads them).
+
+SQLite tables read:
+  strategist_decisions (src/storage/) — decision history written by StrategistAgent.
+  learner_weight_history (src/storage/) — weight snapshots written by MetaLearnerAgent after
+    each update interval.
+  If learner_weight_history does not yet exist, this PR adds the table (migration guard).
+
+New route files:
+  src/dashboard_api/routes/risk.py (or extend existing)
+  src/dashboard_api/routes/signal.py (extend existing)
+  src/dashboard_api/routes/learner.py (extend existing)
+  src/dashboard_api/routes/executor_metrics.py (new)
+  src/dashboard_api/routes/strategist.py (extend existing)
+
+Implementation Tasks
+
+1  src/dashboard_api/routes/risk.py
+   - GET /api/risk/events?limit=100&since_ts=...
+   - Read from risk:events Redis list (LRANGE) or sorted set; return list of
+     { ts, market_id, reason, portfolio_exposure_pct }.
+   - If key missing, return [].
+
+2  src/dashboard_api/routes/signal.py (extend)
+   - GET /api/signal/narrative/{market_id}
+   - HGETALL signal:narrative:{market_id}; deserialise into NarrativeSignal shape.
+   - 404 if key missing.
+
+3  src/learner/weight_updater.py + src/storage/ (extend)
+   - After each weight update, INSERT a snapshot row into learner_weight_history:
+     (ts INTEGER, weights_json TEXT, trigger TEXT).
+   - Add CREATE TABLE IF NOT EXISTS guard in storage init.
+
+4  src/dashboard_api/routes/learner.py (extend)
+   - GET /api/learner/weights/history?limit=50
+   - SELECT * FROM learner_weight_history ORDER BY ts DESC LIMIT ?
+   - Return list of { ts, weights: dict[str, float], trigger }.
+
+5  src/dashboard_api/routes/executor_metrics.py (new)
+   - GET /api/executor/metrics
+   - HGETALL executor:metrics from Redis; parse fields.
+   - Return { fill_count, reject_count, fill_rate: fill/(fill+reject), slippage_avg_bps,
+             retry_count, last_updated_ts }.
+   - If key missing, return zeros with last_updated_ts=null.
+
+6  src/dashboard_api/routes/strategist.py (extend)
+   - GET /api/strategist/decisions?limit=50&since_ts=...
+   - SELECT from strategist_decisions table.
+   - Return list of { ts, market_id, action, reason, params }.
+
+7  frontend/src/components/ExitReasonPieChart.tsx (new)
+   - Fetch GET /api/trade-log/exit-reasons (from PR I).
+   - Render pie/donut chart using a lightweight chart lib (recharts or chart.js already used
+     in project; use whichever is present).
+   - Show legend with reason code labels and counts.
+
+8  frontend/src/components/WeightHistoryChart.tsx (new)
+   - Fetch GET /api/learner/weights/history.
+   - Render a multi-line time-series chart (one line per weight key).
+   - X axis: timestamp; Y axis: weight value (0–2 typical range).
+   - Empty state: "No weight updates recorded yet."
+
+Tests
+
+Unit (tests/unit/test_observability_endpoints.py, new):
+  - Mock Redis with risk:events, signal:narrative:mkt1, executor:metrics; assert each endpoint
+    returns correct shape.
+  - Assert /api/risk/events returns [] when key missing (not 500).
+  - Assert /api/signal/narrative/unknown returns 404.
+  - Assert /api/executor/metrics returns zeros when key missing.
+
+Unit (tests/unit/test_learner_weight_history.py, new):
+  - Mock SQLite; call weight_updater with new weights; assert row inserted into
+    learner_weight_history with correct ts and weights_json.
+  - Assert GET /api/learner/weights/history returns parsed weights dict, not raw JSON string.
+
+Integration (tests/integration/test_strategist_decisions_api.py, new):
+  - Seed strategist_decisions table; assert GET /api/strategist/decisions returns correct rows.
+
+Regression: make test green.
+
+Acceptance Criteria
+
+AC-K-01: GET /api/risk/events returns a list of veto events with ts, market_id, reason fields;
+  returns [] when no events recorded.
+AC-K-02: GET /api/signal/narrative/{market_id} returns current narrative signal hash or 404.
+AC-K-03: GET /api/learner/weights/history returns time-ordered list of weight snapshots; each
+  item has ts and weights as a parsed dict (not a JSON string).
+AC-K-04: MetaLearnerAgent writes a row to learner_weight_history after each weight update.
+AC-K-05: GET /api/executor/metrics returns fill_count, reject_count, fill_rate, slippage_avg_bps;
+  returns zero-values (not 500) when executor:metrics key is absent.
+AC-K-06: GET /api/strategist/decisions returns decision history rows with ts, action, reason.
+AC-K-07: Exit reason pie chart renders in frontend without console error when data is present or
+  absent.
+AC-K-08: Weight history line chart renders in frontend; handles empty history gracefully.
+AC-K-09: make test green.
+
+Risks / Rollback
+Risk: risk:events key may not exist if RiskManagerAgent has not yet written veto events
+  (new deployments).
+Mitigation: all endpoints return empty collections when keys/tables are absent, not errors.
+Risk: learner_weight_history migration conflicts with existing SQLite schema on upgrade.
+Mitigation: use CREATE TABLE IF NOT EXISTS; no ALTER TABLE; safe to run multiple times.
+Risk: recharts / chart.js version mismatch if frontend dependencies have drifted.
+Mitigation: check package.json before adding; prefer reusing whichever charting lib is present.
+Rollback: all endpoints are additive reads; removing them has no agent or storage impact.
+  Frontend charts can be hidden behind a feature flag if unstable.
+
+Ready to implement.

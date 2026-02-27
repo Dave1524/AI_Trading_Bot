@@ -1,0 +1,59 @@
+PR A — Observability Foundation (Logging + Traceability)
+Goal
+Make all agents and scripts emit structured logs at INFO level by default, with a single, consistent logging setup that can be validated via tests and UAT.
+Scope
+Wire setup_logging into the main runner so agents are no longer silent.
+Ensure logs include agent name and basic traceability (cycle/market IDs where available).
+Add a regression test that proves agents log at INFO level when started via the main script.
+Out of scope
+Changing log formats beyond what src/utils/logging.py already defines.
+Adding distributed tracing, metrics, or external log sinks (Datadog, Loki, etc.).
+Any behavior changes in agents other than logging.
+Architecture / Contracts
+Logging contract:
+All long-lived processes that start agents must call utils.logging.setup_logging(config.logging) exactly once on startup.
+Agent logs use logger names under the polyscalper.* namespace and respect the configured log level.
+Config contract:
+Logging-related config lives under config/defaults.yaml → logging: and config/schema.py:LoggingConfig.
+Log level and handlers are controlled only through config/env overrides, not hard-coded.
+ADR-style note (<=10 lines):
+ADR: Centralize logging initialization in runner
+Decision: scripts/run_agent.py is the single entry point that calls setup_logging once; agents never call basicConfig or similar.
+Alternatives: per-agent logging init (rejected: inconsistent), implicit defaults (rejected: silent).
+Consequences: any future runners must mirror this pattern or reuse a shared helper.
+Implementation Tasks
+Review logging helper and config
+Open src/utils/logging.py and config/schema.py → LoggingConfig, config/defaults.yaml → logging: to confirm expected usage and defaults.
+Wire logging into main runner
+Edit scripts/run_agent.py to:
+Import setup_logging from utils.logging and load_config / GlobalConfig from config.loader / config.schema.
+In main() (before constructing any agents), load config and invoke setup_logging(config.logging).
+Ensure the root logger level is taken from config; do not override with magic constants.
+Ensure agent loggers use consistent namespace
+Spot-check a couple of modules (e.g. src/agents/ta_agent.py, src/agents/executor_agent.py, src/data_pipeline/pipeline_agent.py) and confirm they call logging.getLogger("polyscalper.<component>").
+If any use bare logging.getLogger(__name__) but with a non‑polyscalper package, decide whether to keep or add a parent logger name; keep changes minimal in this PR (prefer not editing agents unless clearly broken).
+Add integration test for logging
+Create tests/integration/test_agent_logging_setup.py.
+Use caplog or similar to:
+Import scripts.run_agent.main (or a smaller helper if main is hard to test).
+Run it in a limited mode (e.g. one dry cycle or with a “no-op agent” fixture if available).
+Assert that:
+setup_logging is called once (e.g. via monkeypatch or by checking logger handlers).
+At least one INFO-level log from an agent or pipeline is captured.
+Document in readiness checklist
+Update Docs/DOC-019-Readiness-Checklist.md:
+Add a check: “scripts/run_agent.py initializes logging; running in paper mode emits INFO logs for pipeline, TA, Risk, Executor.”
+Tests (mandatory)
+Unit / integration
+tests/integration/test_agent_logging_setup.py::test_run_agent_initializes_logging_and_emits_info
+Regression
+Ensure existing logging-related tests in tests/unit/test_utils.py and any others still pass.
+Acceptance Criteria (invariants)
+Running python scripts/run_agent.py ... in paper mode:
+Produces INFO logs from at least data pipeline and one agent without extra configuration.
+No agent or module calls logging.basicConfig or reconfigures global logging after startup.
+The logging config (level, format) can be changed from config/defaults.yaml or env without code changes.
+Risks / Rollback
+Risk: Misconfigured logging might spam stdout or suppress logs.
+Detection: Immediately visible in local runs and CI; integration test failures.
+Rollback: Revert changes in scripts/run_agent.py (and any minor logger renames); logging reverts to previous behavior.

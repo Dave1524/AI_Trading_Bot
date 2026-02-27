@@ -1,0 +1,99 @@
+PR H — Infrastructure Safety: Bounded Redis SCAN + Rejection Rate Logging
+
+Goal
+Fix an unbounded Redis SCAN that will OOM at scale, add consumption-rule rejection rate logging
+so the team can see how often and why orders are rejected, and ensure the logging subsystem is
+correctly initialised at agent startup.
+
+Phase: 0 (Immediate)
+Estimated effort: ~1 day
+
+Scope
+In scope:
+- Replace unbounded SCAN in src/risk/trade_log_reader.py:get_trade_logs_since() with cursor-based
+  pagination that streams keys without materialising all at once, while still honouring a
+  max_keys safety cap.
+- Add per-cycle rejection rate logging in src/agents/executor_agent.py whenever the consumption
+  rule rejects a signal, capturing rejection reason and cumulative counts.
+- Add the missing setup_logging() call in scripts/run_agent.py so structured logs appear from
+  agent startup, not only after the first cycle.
+
+Out of scope:
+- Changing the data model of trade:log:* Redis hashes.
+- Altering the consumption rule logic or thresholds.
+- Persistence of rejection metrics to SQLite (future PR).
+
+Architecture / Contracts
+
+Redis (src/risk/trade_log_reader.py):
+Current: redis.scan(match="trade:log:*") returns all matching keys in one call;
+  max_keys=500 caps the list after the fact but the scan itself is unbounded.
+New invariant: use cursor-based SCAN (redis.scan_iter or explicit cursor loop) to fetch keys
+  incrementally; stop as soon as max_keys is reached and close the cursor, so memory usage is
+  O(max_keys) not O(total keys).
+
+Logging (scripts/run_agent.py):
+Current: setup_logging() is not called before agents are constructed, so early log lines use
+  the default root logger format.
+New invariant: setup_logging() is called before any agent is instantiated.
+
+Rejection metrics (src/agents/executor_agent.py):
+New: each time the consumption rule returns REJECT, log a structured entry including:
+  market_id, rejection_reason, cycle_count, running_rejection_total.
+  Counters live in executor agent instance state; no external storage required in this PR.
+
+Implementation Tasks
+
+1  src/risk/trade_log_reader.py
+   - Replace redis.scan(match=...) with a cursor loop using HSCAN/SCAN; break out of loop once
+     collected key count reaches max_keys.
+   - Keep existing return type (list of trade dicts) unchanged.
+   - Add unit test covering the early-exit path (mock > max_keys keys exist, assert only
+     max_keys are returned and that the cursor was not fully exhausted).
+
+2  scripts/run_agent.py
+   - Add from utils.logging import setup_logging at the top.
+   - Call setup_logging() as the first line in main() before any agent construction.
+   - Verify existing integration tests still pass.
+
+3  src/agents/executor_agent.py
+   - Initialise self._rejection_counts: dict[str, int] = {} in __init__.
+   - After each consumption_rule call that returns REJECT, increment the counter for the
+     rejection reason and emit a structured log.warning with fields:
+       event="signal_rejected", market_id=..., reason=..., cycle_total=...
+   - On each successful SUBMIT, log an info line: event="signal_accepted", market_id=...
+   - No changes to the consumption rule itself.
+
+Tests
+
+Unit:
+  tests/unit/test_trade_log_reader_scan.py (new)
+    - Mock redis client with 1000 trade:log:* keys; assert get_trade_logs_since() returns
+      exactly max_keys=500 entries and calls scan no more than ceil(500/page_size)+1 times.
+    - Mock redis client with 10 keys; assert all 10 are returned without error.
+
+  tests/unit/test_executor_rejection_logging.py (new or extend test_executor_trade_log_writer.py)
+    - Construct ExecutorAgent with a mocked consumption rule that always returns REJECT.
+    - Run one cycle; assert log output contains event="signal_rejected" and reason field.
+
+Regression: make test must pass with no existing test failures.
+
+Acceptance Criteria
+
+AC-H-01: get_trade_logs_since() never materialises more than max_keys keys in memory regardless
+  of total trade:log:* key count in Redis.
+AC-H-02: Cursor is closed/abandoned as soon as max_keys is reached; no full-keyspace scan.
+AC-H-03: Each consumption-rule rejection emits a structured log entry with market_id, reason,
+  and cycle_total fields.
+AC-H-04: setup_logging() is called before any agent is instantiated in run_agent.py.
+AC-H-05: All existing tests continue to pass (make test green).
+
+Risks / Rollback
+Risk: cursor-based pagination changes iteration order relative to timestamp sort; get_trade_logs_since
+  already sorts results by ts after collection, so order during scan is irrelevant.
+Mitigation: confirm existing sort step is preserved.
+Risk: scan_iter behaves differently across fakeredis versions used in tests.
+Mitigation: use explicit cursor loop (SCAN 0 COUNT page_size ...) which is fakeredis-safe.
+Rollback: revert trade_log_reader.py; production impact is latency only (no data loss).
+
+Ready to implement.

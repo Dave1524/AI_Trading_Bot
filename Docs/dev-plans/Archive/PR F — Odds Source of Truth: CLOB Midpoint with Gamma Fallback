@@ -1,0 +1,74 @@
+PR F — Odds Source of Truth: CLOB Midpoint with Gamma Fallback
+Goal
+Make the Polyscalper odds source-of-truth match Polymarket’s CLOB order book (midpoint or best bid/ask), with Gamma used only as a fallback, so displayed odds and execution assumptions are consistent.
+Scope
+Introduce a CLOB market-data client for odds.
+Change the data pipeline to populate market:{id}:odds from CLOB where possible.
+Keep Gamma API as fallback for odds and primary source for metadata (condition IDs, slugs, resolution info).
+Out of scope
+Live order submission (Executor’s CLOB adapter remains unchanged).
+Historical CLOB recording or replay.
+Changes to frontend code beyond consuming the same Redis odds hash.
+Architecture / Contracts
+Redis odds contract (SPEC-001 / SPEC-000):
+market:{id}:odds hash fields:
+best_bid, best_ask, mid, timestamp.
+New invariant:
+When CLOB is reachable and token_id mapping is known:
+market:{id}:odds fields reflect CLOB top-of-book (or midpoint) values.
+When CLOB is unavailable, odds fall back to Gamma-derived values.
+ADR-style note:
+ADR: CLOB as canonical odds source
+Decision: Use Polymarket CLOB order book endpoints for odds; Gamma remains metadata and fallback.
+Rationale: Aligns app with Polymarket live UI and future live execution behavior.
+Consequence: Data pipeline depends on CLOB read endpoints; must be robust to failures with Gamma fallback.
+Implementation Tasks
+Add CLOB base URL to config
+Update config/defaults.yaml → data_pipeline: with clob_api_base_url: "https://clob.polymarket.com" (or similar).
+Update config/schema.py:DataPipelineConfig to include clob_api_base_url: str.
+Ensure any relevant .env examples show POLYMARKET_CLOB_API_URL (already mentioned in docs).
+Implement CLOB market-data client
+Create src/data_pipeline/clob_client.py:
+Functions/methods to:
+Get midpoint or best bid/ask for a given token_id via CLOB endpoints.
+Optionally batch requests if the API supports it.
+Use requests with timeouts and simple retry (similar to PolymarketClient).
+Map condition_id → token_id using Gamma
+In src/data_pipeline/polymarket_client.py (or pipeline_agent.py):
+When fetching markets from Gamma, extract any token ID fields associated with the market’s YES outcome (e.g. clobTokenIds).
+Store mapping {condition_id: token_id} in memory for the cycle.
+Optionally write market:{id}:token_id to Redis for debugging/inspection.
+Change pipeline odds write path
+In src/data_pipeline/pipeline_agent.py:
+After retrieving Gamma markets and building MarketOddsData for metadata/liquidity, attempt to fetch odds from CLOB using token_id.
+If CLOB call succeeds, update MarketOddsData’s best_bid, best_ask, and mid with CLOB values before calling _write_market_odds.
+If CLOB fails or token_id missing, keep existing Gamma-based values.
+Keep the Redis schema unchanged.
+Add unit tests for CLOB client
+tests/unit/test_clob_market_data_client.py:
+Mock HTTP responses for CLOB.
+Assert correct parsing of best bid/ask and midpoint.
+Assert retry logic on transient errors.
+Add integration-style tests for pipeline odds
+Extend tests/integration/test_data_pipeline.py:
+Mock both Gamma and CLOB clients.
+Scenario 1: CLOB returns valid data → Redis market:{id}:odds reflects CLOB values.
+Scenario 2: CLOB fails → Redis market:{id}:odds falls back to Gamma.
+Tests (mandatory)
+Unit
+tests/unit/test_clob_market_data_client.py.
+Integration
+Extended tests/integration/test_data_pipeline.py covering CLOB+Gamma interaction.
+Regression
+Ensure dashboard markets endpoint (src/dashboard_api/routes/polymarket_markets.py) still produces correct YES/NO prices when reading from Redis.
+Acceptance Criteria (invariants)
+For a given market ID with a valid token_id:
+Redis market:{id}:odds is populated using CLOB-derived prices when CLOB is reachable.
+When CLOB is down:
+market:{id}:odds remains populated (Gamma fallback) and the pipeline continues operating; logs a warning about CLOB failure.
+Dashboard and internal consumers do not require any code change to use the new source (contract unchanged).
+Risks / Rollback
+Risk: CLOB API instability halts odds updates.
+Mitigation: Gamma fallback; robust error handling.
+Detection: Logs showing repeated CLOB failures; data staleness flags.
+Rollback: Toggle a config flag (or temporarily code-change) to disable CLOB usage and revert to Gamma-only odds while keeping client code in place.

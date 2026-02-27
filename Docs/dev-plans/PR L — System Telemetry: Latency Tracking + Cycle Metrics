@@ -1,0 +1,127 @@
+PR L — System Telemetry: Latency Tracking + Cycle Metrics
+
+Goal
+Instrument the critical path (<500ms SLA per SPEC-000) so that per-cycle latency is measured
+and surfaced, and add hypothesis match accuracy tracking so the team can see which hypotheses
+fire most often and whether they correlate with wins.
+
+Phase: 3 (Week 3)
+Estimated effort: ~2 days
+
+Scope
+In scope:
+- Cycle latency measurement in src/agents/base.py:_run_loop (wall-clock time per decision cycle).
+- Settlement latency tracking in src/agents/executor_agent.py (time from signal receipt to
+  order submission or rejection).
+- Hypothesis match accuracy tracking: log which hypothesis IDs fired each cycle and whether
+  the trade was a win/loss at settlement.
+- GET /api/metrics/latency endpoint to expose cycle timing percentiles.
+
+Out of scope:
+- Infrastructure-level profiling (APM, Prometheus, Datadog).
+- Changing hypothesis evaluation logic or thresholds.
+- Changing the critical-path SLA value (remains 500ms from SPEC-000).
+- Alerting on SLA breaches (read endpoint only in this PR; alerting is future work).
+
+Architecture / Contracts
+
+New Redis keys (write from agents, read by API):
+  metrics:latency:cycle (sorted set, score=ts, member=latency_ms float as string) — capped to
+    last 1000 entries via ZREMRANGEBYRANK after each write.
+  metrics:latency:settlement (sorted set, same pattern) — executor_agent writes after each
+    signal processed.
+
+New SQLite table (src/storage/):
+  hypothesis_outcomes (ts INTEGER, cycle_id TEXT, hypothesis_ids TEXT (JSON array),
+    market_id TEXT, outcome TEXT, pnl_usdc REAL)
+  Written at settlement by executor_agent or trade_log_writer after outcome is known.
+  CREATE TABLE IF NOT EXISTS guard.
+
+API (src/dashboard_api/routes/metrics.py, new or extend):
+  GET /api/metrics/latency
+    Response: {
+      cycle: { p50_ms, p95_ms, p99_ms, max_ms, sample_count },
+      settlement: { p50_ms, p95_ms, p99_ms, max_ms, sample_count },
+      sla_ms: 500,
+      sla_breach_count_last_100: int
+    }
+  GET /api/metrics/hypothesis-accuracy (optional stretch goal for this PR)
+    Response: list of { hypothesis_id, fire_count, win_count, win_rate }
+
+Implementation Tasks
+
+1  src/agents/base.py (_run_loop)
+   - Record cycle_start = time.monotonic() at top of each cycle.
+   - After all downstream awaits complete (or on cycle end), compute latency_ms.
+   - ZADD metrics:latency:cycle ts latency_ms; ZREMRANGEBYRANK to keep last 1000.
+   - Emit log.debug(event="cycle_latency", latency_ms=latency_ms, cycle_id=...).
+   - If latency_ms > 500: log.warning(event="sla_breach", latency_ms=...).
+
+2  src/agents/executor_agent.py
+   - Record settlement_start at point of signal receipt (start of _process_signal or equivalent).
+   - After order submission or rejection decision, compute settlement_ms.
+   - ZADD metrics:latency:settlement ts settlement_ms; trim to 1000.
+
+3  src/executor/trade_log_writer.py (or executor_agent.py at settlement)
+   - After outcome is resolved (paper settlement or live fill confirmed), INSERT into
+     hypothesis_outcomes: ts, cycle_id (or trade_id), hypothesis_ids (JSON), market_id,
+     outcome, pnl_usdc.
+
+4  src/storage/__init__.py or storage/db.py
+   - Add CREATE TABLE IF NOT EXISTS hypothesis_outcomes migration guard.
+
+5  src/dashboard_api/routes/metrics.py (new or extend existing health/metrics route)
+   - GET /api/metrics/latency:
+     ZRANGEBYSCORE metrics:latency:cycle -inf +inf WITHSCORES for last N.
+     Compute percentiles from the sorted set members (parse floats, numpy.percentile or manual).
+     Count entries > 500ms for sla_breach_count_last_100.
+     Return structured response (see above).
+   - (Stretch) GET /api/metrics/hypothesis-accuracy:
+     SELECT hypothesis_ids, outcome, COUNT(*) FROM hypothesis_outcomes GROUP BY hypothesis_id
+     (requires unnesting JSON array; SQLite JSON_EACH or Python-side aggregation).
+
+Tests
+
+Unit (tests/unit/test_latency_tracking.py, new):
+  - Mock base agent _run_loop; inject a 200ms sleep; assert ZADD was called with value ~200.
+  - Assert ZREMRANGEBYRANK is called after ZADD (cap enforcement).
+  - Inject 600ms sleep; assert log.warning with event="sla_breach".
+
+Unit (tests/unit/test_latency_api.py, new):
+  - Seed metrics:latency:cycle sorted set with 10 values (50ms–600ms).
+  - GET /api/metrics/latency; assert p50, p95, p99 are in expected range.
+  - Assert sla_breach_count_last_100 = 1 (only the 600ms entry).
+
+Unit (tests/unit/test_hypothesis_outcomes.py, new):
+  - Seed hypothesis_outcomes with 10 rows; assert SELECT returns correct win_rate per hypothesis.
+
+Regression: make test green.
+
+Acceptance Criteria
+
+AC-L-01: base.py _run_loop measures wall-clock latency per cycle and writes to
+  metrics:latency:cycle sorted set; sorted set is capped at 1000 entries.
+AC-L-02: A cycle exceeding 500ms emits a structured log.warning with event="sla_breach".
+AC-L-03: executor_agent measures settlement latency (signal receipt to submit/reject decision)
+  and writes to metrics:latency:settlement.
+AC-L-04: At settlement, hypothesis_ids and outcome are written to hypothesis_outcomes SQLite table.
+AC-L-05: GET /api/metrics/latency returns p50, p95, p99, max, sample_count for both cycle and
+  settlement latency buckets, plus sla_ms=500 and sla_breach_count_last_100.
+AC-L-06: When no latency data exists, endpoint returns zeros with sample_count=0 (not 500).
+AC-L-07: make test green.
+
+Risks / Rollback
+Risk: time.monotonic() measures wall-clock including I/O waits; async agents may show high
+  latency due to Redis round-trips, not computation.
+Mitigation: document this in metric description; use as baseline trend indicator not absolute
+  CPU time.
+Risk: ZADD per cycle adds one Redis RTT to the critical path.
+Mitigation: use a fire-and-forget pattern (asyncio.create_task for ZADD); if Redis is
+  unavailable, catch exception and log warning without halting cycle.
+Risk: hypothesis_outcomes table grows unbounded.
+Mitigation: add a LIMIT 10000 keep-last purge on INSERT (DELETE WHERE rowid NOT IN
+  (SELECT rowid FROM hypothesis_outcomes ORDER BY ts DESC LIMIT 10000)); optional for this PR.
+Rollback: latency writes are additive; disabling them requires removing two ZADD calls in
+  base.py and executor_agent.py. No data loss if reverted.
+
+Ready to implement.

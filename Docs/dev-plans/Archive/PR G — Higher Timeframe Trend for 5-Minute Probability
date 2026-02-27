@@ -1,0 +1,73 @@
+PR G — Higher Timeframe Trend for 5-Minute Probability
+
+Goal
+Use a higher timeframe (e.g. 1h) price series to establish directional trend context, then condition the Technical Analyst’s 5-minute-window probability so that short-term signals align with or are weighted by the higher timeframe trend (e.g. 1h up → modest boost to “price up” probability on 5m; 1h down → opposite).
+
+Scope
+Add ingestion and storage of at least one higher-timeframe series (e.g. 1h) per asset alongside existing 1m data.
+Extend the TA agent to read HTF data, derive a trend direction/strength, and incorporate it into the probability mapping used for 5-minute Polymarket markets.
+Config and Redis key usage for HTF (reuse existing price_feed(symbol, interval) pattern where applicable).
+Out of scope
+Multiple HTF intervals (e.g. 4h, 1d) in this PR — one HTF (e.g. 1h) is sufficient for the first iteration.
+Changing playbook or hypothesis logic; this is TA probability conditioning only.
+Executor or Risk Manager changes.
+
+Architecture / Contracts
+
+Redis (SPEC-001 / redis_layer/keys.py):
+Existing: price_feed(symbol, interval) → price:{symbol}:{interval} (sorted set, score=timestamp, member=price).
+New invariant:
+Pipeline writes at least two intervals per asset where HTF is enabled: e.g. price:btc:1m and price:btc:1h.
+TA may read both; 1m remains primary for RSI/EMA on the “entry” timeframe; 1h (or configured HTF) is used only for trend bias.
+No change to signal:ta:{market_id} hash shape; only the way the probability is computed may change (HTF as an extra input).
+
+ADR-style note:
+ADR: Higher timeframe as trend filter for 5m probability
+Decision: Add one configurable higher timeframe (default 1h), stream or aggregate into Redis, and use it in TA to bias probability in trend direction.
+Rationale: 5-minute markets benefit from knowing whether the broader trend is up or down; avoids trading short-term bounces against the dominant trend without adding multiple HTF series in v1.
+Consequence: Pipeline must produce HTF candles (new feed or aggregation from 1m); TA reads one extra key per asset and uses it in _indicators_to_probability (or a small helper).
+
+Implementation Tasks
+
+Config
+Add to config/schema.py (e.g. under ta_agent or data_pipeline): higher_timeframe_interval: str (e.g. "1h"), and optional enable_higher_timeframe: bool.
+Add to config/defaults.yaml matching defaults (e.g. enable_higher_timeframe: true, higher_timeframe_interval: "1h").
+
+Data pipeline — HTF series
+Option A (preferred if low latency): Add a second Binance WebSocket (or REST poll) for kline_1h (or configured interval) per asset and write closes to price_feed(asset, "1h") using the same sorted-set pattern as 1m.
+Option B: Aggregate 1m closes into 1h bars in the pipeline and write to price_feed(asset, "1h") on a schedule (e.g. every hour or every 5m with last complete 1h bar).
+Ensure pipeline writes market:{id}:asset so TA can resolve asset; TA already uses price_feed(asset, interval) with configurable price_interval for the main series.
+
+TA agent — read HTF and compute trend bias
+In src/agents/ta_agent.py:
+When enable_higher_timeframe is true, for each asset (after resolving from market) read price_feed(asset, higher_timeframe_interval) with a reasonable max_points (e.g. 100–200 bars).
+Compute a simple HTF trend: e.g. HTF EMA fast/slow or slope of recent closes. Derive a single signed strength or direction (e.g. -1, 0, +1) and optional magnitude.
+Pass HTF trend into _indicators_to_probability (or a wrapper). In _indicators_to_probability, add a small bias term: e.g. if HTF trend is up, add a small positive delta to probability; if down, add negative delta; cap so final probability remains within existing rails (e.g. [0.35, 0.65] or [0.42, 0.58] when only RSI).
+Keep existing 1m-based RSI/EMA and regime logic; HTF is an additive conditioner, not a replacement.
+
+Redis keys
+Use existing price_feed(symbol, interval). No new key shapes; pipeline and TA use price:{symbol}:1h (or configured interval) as already supported by the template.
+
+Tests
+Unit tests for HTF trend derivation: given a short series of 1h closes, assert trend direction and that probability moves in the expected direction when HTF is applied.
+Unit tests for TA: mock Redis with both 1m and 1h data; assert that when HTF is enabled and 1h is uptrend, probability for a given 1m state is slightly higher than when HTF is disabled or 1h is downtrend.
+Integration (optional): pipeline writes 1m and 1h for one asset; TA runs one cycle and writes signal; assert signal exists and (if feasible) probability differs when HTF data is present vs absent.
+
+Tests (mandatory)
+Unit tests for HTF trend computation (new or in tests/unit/test_ta_agent.py / test_ta_probability_mapping.py).
+Unit tests for TA agent with mocked 1m + 1h Redis data and enable_higher_timeframe on/off.
+Regression: existing TA and pipeline tests still pass; make test passes.
+
+Acceptance Criteria (invariants)
+When enable_higher_timeframe is true and pipeline has written price:{asset}:1h (or configured HTF interval):
+TA reads the HTF series and computes a trend direction.
+The probability written to signal:ta:{market_id} is conditioned by HTF trend (e.g. higher for “up” when HTF is up, lower when HTF is down), within existing probability caps.
+When enable_higher_timeframe is false or HTF data is missing, TA behavior is unchanged from current (no regression).
+Pipeline stores at least two intervals per asset when HTF is enabled (e.g. 1m and 1h).
+
+Risks / Rollback
+Risk: HTF feed adds latency or Binance rate limits (second stream per asset).
+Mitigation: Use a single 1h stream per asset; optional aggregation from 1m if preferred to avoid extra connections.
+Risk: Over-weighting HTF flattens 5m edge (everything follows 1h).
+Mitigation: Keep HTF contribution small (e.g. bounded delta); tune in backtest/paper.
+Rollback: Set enable_higher_timeframe: false in config to revert to current single-timeframe TA; no change to signal contract.

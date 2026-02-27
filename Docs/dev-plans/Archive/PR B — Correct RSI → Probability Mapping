@@ -1,0 +1,63 @@
+PR B — Correct RSI → Probability Mapping
+Goal
+Fix the TA probability mapping so RSI and other indicators produce realistic trade probabilities (no phantom edge), aligning with SPEC-002 and stopping systematic cost-only losses.
+Scope
+Redesign _indicators_to_probability in src/agents/ta_agent.py.
+Add explicit unit tests for the mapping.
+Validate via existing paper-trading tests that trades no longer show purely cost-drag losses.
+Out of scope
+Changing TA indicator calculations themselves (RSI computation etc.).
+Changing playbook logic or signal fusion.
+Any Learner or Risk logic.
+Architecture / Contracts
+Probability contract (SPEC-002):
+StrategySignal.probability is in \[0, 1], with 0.5 as neutral.
+For symmetric up/down markets, high RSI should not be interpreted as 80–90% YES; instead, it modulates probability around 0.5 depending on context.
+New invariant:
+On flat/50–50 markets with no strong structural signal, RSI alone cannot produce > ~0.60 or < ~0.40 probability.
+ADR-style note:
+ADR: RSI as modulator, not direct probability
+Decision: Use RSI (and other indicators) to adjust probability around a neutral baseline, not as a direct probability (e.g., RSI 83 → 0.83).
+Rationale: Prevents huge phantom edge against fee+spread, consistent with SPEC-002.
+Consequence: Probability ranges become narrower and more realistic; any “big edge” must come from multiple aligned signals.
+Implementation Tasks
+Read TA spec and current implementation
+Revisit Docs/Architecture_Specs/SPEC-002-technical-analyst-agent.md (name inferred) for intended mapping logic.
+Open src/agents/ta_agent.py and locate _indicators_to_probability() and its callers.
+Design corrected mapping
+Define a function (in ta_agent.py or a small helper module) that:
+Starts from a baseline (e.g. 0.5).
+Applies bounded adjustments based on RSI, structure, and any other indicators.
+Clamps final probability to \[0.4, 0.6] or similar for “weak” signals; only very strong multi-signal alignment reaches e.g. 0.65–0.7.
+Implement mapping
+Replace the direct RSI-as-probability logic with the new mapping.
+Keep the function signature identical and avoid changing public contracts.
+Add focused unit tests
+Create tests/unit/test_ta_probability_mapping.py.
+Add tests such as:
+test_rsi_high_reduces_bullish_prob_in_overbought_region
+test_rsi_low_reduces_bearish_prob_in_oversold_region
+test_probability_remains_within_bounds
+Use deterministic inputs (mock indicators) so tests do not depend on actual price series.
+Run higher-level tests
+Run make test, paying attention to:
+tests/e2e/test_paper_trading_canary.py
+Any metrics/PNL regression tests.
+Tests (mandatory)
+Unit
+tests/unit/test_ta_probability_mapping.py (new).
+Integration / E2E
+Existing E2E paper trading tests (no changes, but they must pass).
+Regression
+Optional assertion: inspect last test_report JSON for average expected edge vs realized PnL to confirm no obvious phantom edge.
+Acceptance Criteria (invariants)
+For fixed synthetic indicator inputs:
+Probability ordering matches expectations (e.g., RSI 80 < probability for RSI 60 when combined with bearish context).
+No probability outputs exceed 0.75 or fall below 0.25 on 50/50 markets without strong structural alignment (exact bounds can be adjusted but must be tested).
+Paper-trading E2E tests no longer show “every trade loses” purely from cost when signals are neutral.
+Risks / Rollback
+Risk: Mapping too conservative → very few trades.
+Detection: Paper-trading tests show near-zero trade count.
+Rollback: Revert _indicators_to_probability and its tests; mapping returns to prior behavior (while keeping logging and other PRs intact).
+Risk: Overfitting mapping to tests.
+Mitigation: Keep mapping formula simple, documented, and justified in SPEC-002 notes.

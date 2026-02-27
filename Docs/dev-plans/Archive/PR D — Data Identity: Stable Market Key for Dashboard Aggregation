@@ -1,0 +1,66 @@
+PR D — Data Identity: Stable Market Key for Dashboard Aggregation
+Goal
+Fix the dashboard “Performance by Market” panel so it aggregates trades by a stable, human-readable market identity instead of rotating condition IDs, aligning with SPEC-008.
+Scope
+Identify or introduce a stable market identifier (e.g. market_slug or asset+window+direction) used consistently in:
+Trade logs (trade:log:{trade_id} / src/storage/trade_repo.py).
+Dashboard API (src/dashboard_api/routes/trade_log.py or similar).
+Frontend aggregation (frontend/views/PolymarketView.tsx).
+Out of scope
+Changing the shape of other dashboard views (health, positions, learner).
+Renaming Polymarket markets or changing their on-chain IDs.
+Any executor logic beyond reading/writing the same trade log fields.
+Architecture / Contracts
+New contract: Stable market identity
+Define a field on trade logs (e.g. market_slug or market_key) that:
+Maps 1:1 to a human-stable concept like “BTC Up or Down — 5 Min”.
+Does not change every 5 minutes the way condition IDs do.
+This field becomes the canonical grouping key for dashboard aggregation.
+ADR-style note:
+ADR: Use Polymarket market slug as dashboard key
+Decision: Use the Polymarket slug (or derived stable string) as the primary key for dashboard aggregation instead of condition IDs.
+Rationale: Slug remains stable across rolling contracts and is already present in metadata; minimizes new schema.
+Consequence: Trade log writer must persist slug; any new trade log readers should use slug for aggregation.
+Implementation Tasks
+Identify where trade logs are written and read
+Open src/executor/trade_log_writer.py and src/storage/trade_repo.py.
+Confirm which fields are written to trade:log:{trade_id} (must align with SPEC-000).
+Extend trade log contract with stable key
+If not present, add market_slug (or market_key) to:
+src/contracts/trade_log.py
+Trade log writer: ensure the executor passes slug from market metadata (likely retrieved earlier in the decision cycle).
+Ensure existing logs remain readable; treat market_slug as optional for old entries.
+Update dashboard API
+Inspect src/dashboard_api/routes/trade_log.py (or equivalent).
+Ensure the API returns market_slug for each trade record, falling back to market_id when absent.
+Fix frontend aggregation
+Open frontend/views/PolymarketView.tsx.
+Replace current perf-by-market key (condition ID) with:
+market_slug when present;
+fallback to market_id or a short string when not.
+Ensure the UI shows the human-readable name/slug.
+Add frontend unit test
+Add frontend/views/__tests__/PolymarketView.test.tsx:
+Mock /api/trade-log response containing multiple trades across different slugs.
+Assert that perf-by-market sections aggregate correctly and no longer show “0 trades” when trades exist.
+Migration considerations
+Because trade logs are in Redis and ephemeral in early development, no heavy migration is needed:
+Consumers must tolerate missing market_slug (use fallback).
+Over time, new trades populate the new field.
+Tests (mandatory)
+Unit
+New tests for trade log contract (e.g. tests/unit/test_trade_log_contract.py) checking serialization of market_slug.
+API
+Extend existing dashboard API tests to confirm market_slug presence.
+Frontend
+frontend/views/__tests__/PolymarketView.test.tsx as above.
+Acceptance Criteria (invariants)
+A new trade log entry must include market_slug (or equivalent stable key).
+Dashboard “Performance by Market”:
+Groups trades by stable key.
+Displays non-zero counts when trades exist in logs.
+Existing trade log entries without market_slug are still displayed (using fallback key) without errors.
+Risks / Rollback
+Risk: Misaligned slug mapping → aggregation merges different markets.
+Detection: Visual inspection; tests with multiple synthetic markets.
+Rollback: Revert trade log schema change and frontend aggregation to prior behavior; plan a more conservative key later.

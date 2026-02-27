@@ -1,0 +1,57 @@
+PR C — Trade Safety: Baseline Exit Rules
+Goal
+Ensure baseline TA fallback signals have sane exit rules (time-based and simple invalidations) so trades cannot hang indefinitely or only exit at full horizon in unsafe ways.
+Scope
+Update baseline TA signal construction in src/agents/ta_signal_builder.py.
+Use InvalidationRules from src/contracts to encode time- and condition-based exits.
+Add unit tests around baseline signal invalidations.
+Out of scope
+Changing playbook-specific exit rules (which already use 120s, etc.).
+Risk Manager stop-loss and exposure logic.
+Executor implementation (other than consuming updated contracts as-is).
+Architecture / Contracts
+Signal contract (SPEC-004 / src/contracts/signal.py):
+Every StrategySignal must have non-trivial invalidations and a time_horizon_sec consistent with that.
+New invariant:
+Baseline fallback signals must:
+Set a non-zero time_in_trade_exit_sec (e.g. 120s by default).
+Include at least one invalidation condition for strong price move against the position.
+ADR-style note:
+ADR: Baseline exits mirror playbook safety
+Decision: Baseline fallback uses a simple, conservative set of invalidations largely mirroring playbook defaults (shorter time-in-trade, basic adverse-move stop).
+Rationale: Avoid trades that only close at full horizon with no invalidation, consistent with SPEC-004 safety guarantees.
+Implementation Tasks
+Review contracts and builder
+Open src/contracts/signal.py and locate InvalidationRules.
+Inspect src/agents/ta_signal_builder.py for where baseline signals are created (the code path noted in the snag).
+Design baseline invalidations
+Decide on default values, e.g.:
+time_in_trade_exit_sec = 120
+One or two simple invalidation flags (e.g. “strong opposite move” or “break below invalidation level”).
+Ensure these defaults fit within SPEC-004’s expectations and don’t conflict with Risk-based exits.
+Implement new defaults
+Update baseline signal creation in ta_signal_builder.py to construct InvalidationRules with the new defaults instead of zeroed-out values.
+Leave playbook signals untouched.
+Add unit tests
+Create or extend tests/unit/test_ta_signal_builder_baseline.py:
+test_baseline_signal_has_nonzero_time_in_trade_exit
+test_baseline_signal_invalidation_flags_set
+Make tests independent of runtime market data (use dummy inputs).
+Verify end-to-end behavior
+Run make test, focusing on:
+tests/unit/test_paper_position_tracker.py
+Integration tests for paper position cycle (tests/integration/test_paper_position_cycle.py) to confirm trades now exit according to updated rules.
+Tests (mandatory)
+Unit
+tests/unit/test_ta_signal_builder_baseline.py.
+Integration
+Reuse existing paper position / executor cycle tests; no new integration suite required.
+Acceptance Criteria (invariants)
+Every baseline signal emitted by ta_signal_builder has:
+invalidations.time_in_trade_exit_sec > 0.
+In a paper-trade simulation, trades opened by baseline signals cannot remain open beyond the configured exit time without being closed or invalidated.
+Risks / Rollback
+Risk: Too aggressive exits → reduced sample size or missed recoveries.
+Detection: Integration tests / simple backtests show dramatically fewer completed trades.
+Rollback: Revert ta_signal_builder changes while leaving contracts/tests; or dial parameters back while keeping structure.
+

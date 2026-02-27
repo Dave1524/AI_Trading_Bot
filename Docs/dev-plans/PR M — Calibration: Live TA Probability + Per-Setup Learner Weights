@@ -1,0 +1,153 @@
+PR M — Calibration: Live TA Probability + Per-Setup Learner Weights
+
+Goal
+Replace static RSI→probability mapping with live win-rate-per-bucket calibration, extend the
+Meta-Learner to track per-setup weights in addition to the current global weights, lower the
+narrative weight activation threshold once a minimum trade history exists, and validate the cost
+model against realised fill slippage data.
+
+Phase: 4 (Week 4+)
+Estimated effort: ~4 days
+Depends on: PR L (hypothesis_outcomes table must exist), PR K (weight history table must exist),
+  PR H (rejection rate logging for cost-model validation baseline)
+
+Scope
+In scope:
+- Live probability calibration: bin TA probability output into N buckets (e.g. 10); track
+  realised win rate per bucket over rolling window; apply calibration multiplier.
+- Per-setup learner weight tracking: MetaLearnerAgent maintains separate weight vectors per
+  setup_id in addition to the global vector.
+- Narrative weight threshold: lower from 20 good trades to 10 if narrative_weight > 0 has
+  been observed at least once after initial window.
+- Cost model validation: compare configured slippage assumptions against realised slippage
+  from trade log; emit calibration warning if deviation > 20%.
+
+Out of scope:
+- Changing the RSI / EMA indicator computation itself.
+- Altering the consumption rule EV threshold or break-even formula.
+- UI changes (calibration data surfaced via existing /api/metrics endpoints from PR K/L).
+- Live trading (paper mode only; calibration data accumulates in paper mode first).
+
+Architecture / Contracts
+
+New Redis key:
+  ta:calibration:{market_id} (hash) — bucket_N_wins, bucket_N_total for N in 0..9.
+  Written by TA agent after each settled trade is reported back.
+  Read by TA agent at probability mapping time.
+
+Updated Redis key:
+  learner:weights:per_setup:{setup_id} (hash) — agent weights keyed by setup_id.
+  Written by MetaLearnerAgent alongside existing learner:weights:current.
+
+Config additions (config/defaults.yaml + config/schema.py):
+  ta_calibration_enabled: bool (default true)
+  ta_calibration_window: int (default 200 — trades to keep in bucket stats)
+  ta_calibration_buckets: int (default 10)
+  narrative_min_trades_for_activation: int (default 10; was hardcoded 20)
+  per_setup_weights_enabled: bool (default true)
+  cost_model_slippage_validation_enabled: bool (default true)
+  cost_model_slippage_tolerance_pct: float (default 20.0)
+
+Implementation Tasks
+
+1  src/agents/ta_agent.py + src/agents/ta_signal_builder.py
+   - After _indicators_to_probability() produces raw_prob, bin it into calibration bucket
+     idx = int(raw_prob * ta_calibration_buckets).
+   - Read ta:calibration:{market_id} from Redis; if bucket has ≥ 10 samples, compute
+     calibrated_prob = bucket_wins / bucket_total; blend: final_prob = 0.7*raw_prob + 0.3*calibrated_prob.
+   - If ta_calibration_enabled is false or bucket has < 10 samples, use raw_prob unchanged.
+   - Write signal:ta:{market_id} with an additional field calibration_bucket and sample_count.
+
+2  src/executor/trade_log_writer.py (or a new calibration_updater module)
+   - After outcome is known (paper settlement), determine which calibration bucket the TA
+     probability belonged to (read from trade log or signal snapshot).
+   - HINCRBY ta:calibration:{market_id} bucket_{idx}_total 1
+   - HINCRBY ta:calibration:{market_id} bucket_{idx}_wins 1 (if outcome == "win")
+   - Trim old data: if total > ta_calibration_window, subtract oldest observation
+     (maintain a FIFO queue per bucket or simply scale down by ratio on each trim).
+
+3  src/learner/weight_updater.py
+   - After each global weight update, also compute per-setup weights:
+     for each setup_id in recent trades window: run weight update using only trades with
+     that setup_id (if ≥ learning_update_interval / 5 samples available).
+   - Write to learner:weights:per_setup:{setup_id}.
+   - Write to learner_weight_history (from PR K schema) with trigger="per_setup_{setup_id}".
+
+4  src/agents/executor_agent.py (signal fusion)
+   - When fusing signals, if per_setup_weights_enabled and setup_id is known and
+     learner:weights:per_setup:{setup_id} exists, use per-setup weights instead of global.
+   - Fall back to global weights if per-setup key missing or setup_id unknown.
+
+5  src/agents/narrative_agent.py
+   - Replace hardcoded threshold 20 with config.narrative_min_trades_for_activation.
+   - Add logic: if narrative_weight has ever been > 0 (read from weight history), lower
+     effective threshold to max(5, narrative_min_trades_for_activation // 2) so that once
+     the model has seen the narrative signal once, it activates more readily.
+
+6  src/edge_model/cost_model.py (or a new validation module)
+   - Add validate_slippage_assumptions(trade_log: list[Trade]) → CalibrationReport:
+     Compute mean realised slippage from trade log (exit_price - entry_price deviation from
+     expected); compare to assumed_slippage_bps from config.
+   - If deviation > cost_model_slippage_tolerance_pct, emit log.warning with calibration
+     suggestion.
+   - Called by MetaLearnerAgent once per learning_update_interval.
+
+Tests
+
+Unit (tests/unit/test_ta_calibration.py, new):
+  - Seed ta:calibration fake Redis with bucket_3_wins=7, bucket_3_total=10.
+  - Assert TA probability in bucket 3 is blended toward 0.7 (7/10 win rate).
+  - Assert when calibration disabled or < 10 samples, raw_prob is used unchanged.
+
+Unit (tests/unit/test_per_setup_weights.py, new):
+  - Seed 15 trades for setup_id="wyckoff_spring", 5 wins.
+  - Run weight updater; assert learner:weights:per_setup:wyckoff_spring is written.
+  - Assert executor uses per-setup weights when setup_id matches.
+
+Unit (tests/unit/test_narrative_threshold.py, new):
+  - Assert narrative agent activates at 10 trades when narrative_min_trades_for_activation=10.
+  - Assert threshold halves when weight has been > 0 previously.
+
+Unit (tests/unit/test_cost_model_validation.py, new):
+  - Build trade list with realised slippage 2x assumed; assert validate_slippage_assumptions
+    returns CalibrationReport with deviation > tolerance and warning flag set.
+
+Integration (tests/integration/test_calibration_cycle.py, new):
+  - Run two cycles with fake Redis; confirm calibration buckets are incremented after outcome.
+  - Confirm per-setup weight key is written after learning_update_interval trades.
+
+Regression: make test green.
+
+Acceptance Criteria
+
+AC-M-01: When a calibration bucket has ≥ 10 samples, TA probability for that bucket is blended
+  (70% raw + 30% calibrated win rate); raw probability used when < 10 samples or flag disabled.
+AC-M-02: ta:calibration:{market_id} is incremented after each settled trade with the correct
+  bucket index.
+AC-M-03: Per-setup learner weight keys are written to Redis after each weight update when
+  per_setup_weights_enabled is true and sufficient setup-specific trades exist.
+AC-M-04: Executor uses per-setup weights when available; falls back to global weights silently.
+AC-M-05: narrative_min_trades_for_activation is read from config (default 10, down from 20).
+AC-M-06: Narrative activation threshold halves after the narrative weight has been > 0 at least
+  once in the weight history.
+AC-M-07: validate_slippage_assumptions() emits a log.warning when realised slippage deviates
+  from assumed by more than cost_model_slippage_tolerance_pct.
+AC-M-08: All changes are paper-mode safe; no live order logic is touched.
+AC-M-09: make test green.
+
+Risks / Rollback
+Risk: calibration blending biases probability toward recent regime (non-stationary markets).
+Mitigation: use a rolling window (ta_calibration_window) so old data ages out; blend weight 0.3
+  keeps raw signal dominant.
+Risk: per-setup weight computation with < N/5 samples is noisy.
+Mitigation: gate on minimum sample count (≥ learning_update_interval / 5); fall back to global.
+Risk: narrative threshold change causes over-reliance on narrative during low-data periods.
+Mitigation: add a hard floor (min 5 trades) regardless of threshold; keep config-controlled.
+Risk: cost model validation runs on paper trades that may not reflect live fill dynamics.
+Mitigation: mark calibration report as paper_mode=true; treat as indicative only until 500+
+  live trades are available per SPEC-000 live-mode gate.
+Rollback: all features are behind config flags (ta_calibration_enabled,
+  per_setup_weights_enabled, cost_model_slippage_validation_enabled); set to false to revert
+  to current behaviour without code changes.
+
+Ready to implement.

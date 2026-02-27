@@ -1,0 +1,120 @@
+PR J — Trade Visibility: Attribution Endpoint + Frontend Performance Tabs
+
+Goal
+Surface the full decision context (hypothesis fired, narrative bias, learner weights) for each
+individual trade via a new API endpoint, and add two frontend tabs — "Performance by Market"
+and "Setup Performance" — that consume the aggregation endpoints from PR I.
+
+Phase: 1 (Week 1)
+Estimated effort: ~2 days
+Depends on: PR I (aggregation endpoints must exist before frontend tabs are wired up)
+
+Scope
+In scope:
+- GET /api/trade-log/{id}/context endpoint returning hypothesis_ids, narrative_bias, and
+  learner_weights_snapshot stored at trade time.
+- "Performance by Market" tab in the React frontend.
+- "Setup Performance" tab in the React frontend.
+- TradeDetailModal extension to show context fields.
+
+Out of scope:
+- Writing or backfilling context fields for trades that lack them (older trades simply return
+  what is stored; missing fields return null).
+- Agent-side changes to what is captured at trade time (already stored per SPEC-004).
+- New Redis keys or schema changes.
+
+Architecture / Contracts
+
+Storage (src/storage/trade_repo.py):
+  No schema changes. Existing columns used:
+    hypothesis_ids (JSON array string), narrative_bias (float or null),
+    learner_weights_snapshot (JSON object string).
+  New query method: get_trade_context(trade_id) → TradeContextRow | None
+
+API (src/dashboard_api/routes/trade_log.py or new routes/trade_context.py):
+  GET /api/trade-log/{id}/context
+    Response: { trade_id, hypothesis_ids: list[str], narrative_bias: float|null,
+                learner_weights: dict[str, float]|null, ts_open, market_slug }
+
+Frontend (frontend/src/):
+  New tab component: PerformanceByMarketTab — reads GET /api/trade-log/markets.
+  New tab component: SetupPerformanceTab — reads GET /api/trade-log/setups.
+  Existing TradeDetailModal extended with a "Context" section showing hypothesis_ids,
+    narrative_bias, learner_weights (collapsible, renders as key/value list).
+  New hook: useTradeContext(tradeId) → { data, loading, error } with 0 auto-refresh
+    (context is historical, no polling needed).
+
+Implementation Tasks
+
+1  src/storage/trade_repo.py
+   - Add get_trade_context(trade_id: str) → dict | None:
+     SELECT trade_id, hypothesis_ids, narrative_bias, learner_weights_snapshot,
+            ts_open, market_slug FROM trades WHERE trade_id = ? LIMIT 1.
+   - Parse hypothesis_ids and learner_weights_snapshot from JSON strings; return parsed dicts.
+
+2  src/dashboard_api/routes/trade_log.py (extend)
+   - Add GET /api/trade-log/{trade_id}/context.
+   - 404 if trade_id not found.
+   - Response model: TradeContextResponse (pydantic).
+
+3  frontend/src/hooks/useTradeContext.ts (new)
+   - Fetch /api/trade-log/{id}/context once on mount; no polling.
+   - Return { data: TradeContext | null, loading: bool, error: string | null }.
+
+4  frontend/src/components/PerformanceByMarketTab.tsx (new)
+   - Fetch GET /api/trade-log/markets on mount (poll interval 30s optional).
+   - Render a sortable table: columns = market_slug, trades, win_rate (%), total_pnl_usdc,
+     avg_pnl_usdc.
+   - Empty state: "No trades recorded yet."
+
+5  frontend/src/components/SetupPerformanceTab.tsx (new)
+   - Fetch GET /api/trade-log/setups on mount (poll 30s optional).
+   - Render sortable table: setup_id, trades, win_rate (%), total_pnl, avg_pnl.
+
+6  frontend/src/components/TradeDetailModal.tsx (extend)
+   - When a trade row is clicked and modal opens, call useTradeContext(trade.id).
+   - Render a "Decision Context" collapsible section:
+       Hypotheses: comma-separated list of hypothesis_ids (or "none").
+       Narrative bias: numeric or "n/a".
+       Learner weights: key/value pairs (agent_name → weight).
+   - If context API returns 404 or null fields, show "Context not available for this trade."
+
+7  frontend/src/App.tsx or layout (extend)
+   - Add tabs: "By Market" and "By Setup" alongside existing trade list tab.
+
+Tests
+
+Backend unit (tests/unit/test_trade_context_endpoint.py, new):
+  - Seed SQLite with one trade that has hypothesis_ids, narrative_bias, learner_weights_snapshot.
+  - Assert GET /api/trade-log/{id}/context returns 200 with correct parsed fields.
+  - Assert GET /api/trade-log/unknown-id/context returns 404.
+  - Assert trade with NULL hypothesis_ids returns hypothesis_ids: [] (not error).
+
+Frontend (manual / Playwright smoke):
+  - Navigate to dashboard; confirm "By Market" and "By Setup" tabs render without console error.
+  - Click a trade row; confirm "Decision Context" section appears in modal.
+
+Regression: make test green.
+
+Acceptance Criteria
+
+AC-J-01: GET /api/trade-log/{id}/context returns trade_id, hypothesis_ids (list), narrative_bias
+  (float or null), learner_weights (dict or null), ts_open, market_slug for a known trade_id.
+AC-J-02: Unknown trade_id returns 404.
+AC-J-03: "Performance by Market" tab renders a table with one row per market_slug when trades
+  exist; shows empty state when no trades exist.
+AC-J-04: "Setup Performance" tab renders a table with one row per setup_id when trades exist.
+AC-J-05: TradeDetailModal shows "Decision Context" section using data from the context endpoint;
+  null fields render as "n/a" not as errors.
+AC-J-06: No new writes to trades table from any of these endpoints.
+AC-J-07: make test green.
+
+Risks / Rollback
+Risk: hypothesis_ids or learner_weights_snapshot may be stored as None (older trades pre-SPEC-004).
+Mitigation: backend returns [] / {} for null columns; frontend handles both gracefully.
+Risk: adding tabs changes layout and may break existing trade list if shared state is mismanaged.
+Mitigation: tabs use independent fetch hooks; existing trade list hook is unchanged.
+Rollback: frontend tab additions are additive; removing tab components has no backend impact.
+  Backend context endpoint is read-only; removing it has no agent impact.
+
+Ready to implement.
