@@ -9,6 +9,11 @@ from .trade_repo import (
     get_performance_by_regime,
     get_performance_by_setup,
     get_trade_count,
+    get_trades_by_market,
+    get_trades_by_setup_summary,
+    get_trades_by_setup,
+    get_trades_by_exit_reason,
+    get_trades_filtered,
 )
 from .pattern_repo import (
     insert_pattern,
@@ -34,6 +39,11 @@ __all__ = [
     "get_performance_by_regime",
     "get_performance_by_setup",
     "get_trade_count",
+    "get_trades_by_market",
+    "get_trades_by_setup_summary",
+    "get_trades_by_setup",
+    "get_trades_by_exit_reason",
+    "get_trades_filtered",
     "insert_pattern",
     "find_similar_patterns",
     "get_setup_success_rates",

@@ -159,3 +159,99 @@ def get_trade_count(db: DatabaseManager) -> int:
     cursor = db.execute("SELECT COUNT(*) as cnt FROM trades")
     row = cursor.fetchone()
     return row["cnt"] if row else 0
+
+
+def _has_column(db: DatabaseManager, column_name: str) -> bool:
+    """Return True when trades table has the requested column."""
+    cursor = db.execute("PRAGMA table_info(trades)")
+    columns = {row["name"] for row in cursor.fetchall()}
+    return column_name in columns
+
+
+def get_trades_by_market(db: DatabaseManager) -> list[dict]:
+    """Group trades by market slug (fallback: market_id)."""
+    market_expr = "COALESCE(market_slug, market_id)" if _has_column(db, "market_slug") else "market_id"
+    cursor = db.execute(
+        f"""SELECT {market_expr} AS market_slug,
+            COUNT(*) AS trade_count,
+            CASE WHEN COUNT(*) = 0 THEN 0.0
+                ELSE CAST(SUM(CASE WHEN outcome = 'win' THEN 1 ELSE 0 END) AS REAL) / COUNT(*)
+            END AS win_rate,
+            COALESCE(SUM(pnl_pct), 0.0) AS total_pnl_usdc,
+            COALESCE(AVG(pnl_pct), 0.0) AS avg_pnl_usdc
+        FROM trades
+        GROUP BY {market_expr}
+        ORDER BY trade_count DESC"""
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_trades_by_setup_summary(db: DatabaseManager) -> list[dict]:
+    """Group trades by setup_id with counts, win-rate, and pnl summary."""
+    cursor = db.execute(
+        """SELECT setup_id,
+            COUNT(*) AS trade_count,
+            CASE WHEN COUNT(*) = 0 THEN 0.0
+                ELSE CAST(SUM(CASE WHEN outcome = 'win' THEN 1 ELSE 0 END) AS REAL) / COUNT(*)
+            END AS win_rate,
+            COALESCE(SUM(pnl_pct), 0.0) AS total_pnl_usdc,
+            COALESCE(AVG(pnl_pct), 0.0) AS avg_pnl_usdc
+        FROM trades
+        GROUP BY setup_id
+        ORDER BY trade_count DESC"""
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_trades_by_setup(db: DatabaseManager) -> list[dict]:
+    """Alias for grouped setup summary."""
+    return get_trades_by_setup_summary(db)
+
+
+def get_trades_by_exit_reason(db: DatabaseManager) -> list[dict]:
+    """Group trades by exit_reason_code with count and total pnl."""
+    cursor = db.execute(
+        """SELECT exit_reason_code,
+            COUNT(*) AS count,
+            COALESCE(SUM(pnl_pct), 0.0) AS total_pnl_usdc
+        FROM trades
+        GROUP BY exit_reason_code
+        ORDER BY count DESC"""
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_trades_filtered(
+    db: DatabaseManager,
+    market_id: str | None = None,
+    setup_id: str | None = None,
+    outcome: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+) -> tuple[list[dict], int]:
+    """Return filtered trades and total rows matching filters."""
+    conditions: list[str] = []
+    params: list = []
+    if market_id:
+        conditions.append("market_id = ?")
+        params.append(market_id)
+    if setup_id:
+        conditions.append("setup_id = ?")
+        params.append(setup_id)
+    if outcome:
+        conditions.append("outcome = ?")
+        params.append(outcome)
+
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    total_cursor = db.execute(f"SELECT COUNT(*) AS cnt FROM trades {where}", tuple(params))
+    total_row = total_cursor.fetchone()
+    total = int(total_row["cnt"]) if total_row else 0
+
+    page_cursor = db.execute(
+        f"""SELECT * FROM trades
+        {where}
+        ORDER BY timestamp_placed DESC
+        LIMIT ? OFFSET ?""",
+        tuple([*params, limit, offset]),
+    )
+    return [dict(row) for row in page_cursor.fetchall()], total

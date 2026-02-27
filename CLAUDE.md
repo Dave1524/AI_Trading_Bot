@@ -49,6 +49,20 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 - `system:health:{agent}` - Agent heartbeats (1s)
 - `system:data_stale` - Data staleness flag ("0" = fresh, "1" = halt trading)
 
+## Git Workflow
+
+Each plan-based PR is developed in an isolated git worktree under `.worktrees/`:
+
+```
+git worktree add .worktrees/<branch-name> -b <branch-name>
+# work, commit, then from the main directory:
+git merge <branch-name> --no-ff
+git worktree remove .worktrees/<branch-name>
+git branch -d <branch-name>
+```
+
+**Critical rule: commit all in-progress work on master before creating a new worktree.** A worktree starts from HEAD, so any uncommitted changes in the main directory will be absent — causing import errors or test failures in the worktree. Use `wip: <description>` commit messages for incomplete work rather than leaving it uncommitted.
+
 ## Development Rules
 
 - Always reference the Architecture Specs in `Docs/Architecture_Specs/` (SPEC-000–008) and Strategy Specs in `Docs/Strategy_Specs/` (STRAT-001–005) when implementing features
