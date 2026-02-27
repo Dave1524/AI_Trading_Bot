@@ -46,3 +46,12 @@ def write_trade_log_to_redis(redis_ops: RedisOperations, trade_id: str, log: Tra
     """Write TradeLog to Redis at trade:log:{trade_id}."""
     key = trade_log_key(trade_id)
     redis_ops.hash_set(key, log.to_redis_hash())
+
+
+def write_trade_log_to_sqlite(db, trade_id: str, log: TradeLog, **kwargs) -> None:
+    """Write TradeLog to SQLite. Failure must not block trading."""
+    try:
+        from storage.trade_repo import insert_trade
+        insert_trade(db, trade_id, log, **kwargs)
+    except Exception:
+        pass

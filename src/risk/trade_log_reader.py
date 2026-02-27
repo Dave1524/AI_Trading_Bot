@@ -21,7 +21,7 @@ def get_trade_logs_since(
     Used for 24h window (daily/drawdown) and 15 min window (consecutive loss).
     Bounded by max_keys to stay within 50ms latency budget.
     """
-    keys = redis_ops.keys_scan(TRADE_LOG_PATTERN, count=max_keys)
+    keys = redis_ops.keys_scan(TRADE_LOG_PATTERN, count=max_keys, page_size=100)
     logs: list[TradeLog] = []
     for key in keys:
         try:

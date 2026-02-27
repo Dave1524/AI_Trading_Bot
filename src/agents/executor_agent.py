@@ -70,6 +70,7 @@ class ExecutorAgent(BaseAgent):
         self._clob_adapter = clob_adapter  # None -> use Paper when paper_mode
         self._storage_db = storage_db  # Optional SQLite DatabaseManager for dual-write
         self._market_ids: list[str] = []
+        self._rejection_counts: dict[str, int] = {}
 
     def _initialize(self) -> None:
         self._market_ids = getattr(self.config.data_pipeline, "market_ids", []) or []
@@ -217,11 +218,12 @@ class ExecutorAgent(BaseAgent):
         if ta_signal is None:
             return
         if not passes_consumption_rule(ta_signal.ev_after_costs_bps, min_buffer_bps):
-            logger.info(
-                "[Executor] %s ev_after_costs_bps %.1f <= buffer %.1f — skip",
-                market_id,
-                ta_signal.ev_after_costs_bps,
-                min_buffer_bps,
+            reason = "ev_below_buffer"
+            self._rejection_counts[reason] = self._rejection_counts.get(reason, 0) + 1
+            cycle_total = sum(self._rejection_counts.values())
+            logger.warning(
+                "event=signal_rejected market_id=%s reason=%s ev_after_costs_bps=%.1f buffer=%.1f cycle_total=%d",
+                market_id, reason, ta_signal.ev_after_costs_bps, min_buffer_bps, cycle_total,
             )
             return
 
@@ -245,6 +247,8 @@ class ExecutorAgent(BaseAgent):
             logger.error("[Executor] %s place failed after retries: %s", market_id, result.error_message)
             self._alert_after_failure(market_id, result.error_message)
             return
+
+        logger.info("event=signal_accepted market_id=%s direction=%s", market_id, fused.direction)
 
         gas_usd = getattr(self.config.cost_model, "gas_usd_per_trade", 0.01)
         trade_id = f"{market_id}:{int(now_ts * 1000)}"
