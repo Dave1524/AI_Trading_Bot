@@ -50,3 +50,12 @@ class TradeListResponse(BaseModel):
     total: int
     offset: int
     limit: int
+
+
+class TradeContextResponse(BaseModel):
+    trade_id: str
+    hypothesis_ids: list[str] = []
+    narrative_bias: float | None = None
+    learner_weights: dict[str, float] | None = None
+    ts_open: float
+    market_slug: str

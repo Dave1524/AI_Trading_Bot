@@ -1,5 +1,6 @@
 """Trade CRUD operations for SQLite persistence."""
 
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -19,6 +20,9 @@ def insert_trade(
     volatility_regime: str | None = None,
     atr_pct: float | None = None,
     simulated: bool = True,
+    hypothesis_ids: str | None = None,
+    narrative_bias: float | None = None,
+    learner_weights_snapshot: str | None = None,
 ) -> None:
     """Insert a trade into the trades table."""
     ts = log.timestamp_placed
@@ -30,8 +34,9 @@ def insert_trade(
             timestamp_placed, timestamp_fill, expected_cost_bps, realized_cost_bps,
             order_intent, filled, setup_id, exit_reason_code, gas_usd, llm_usd,
             btc_price_entry, btc_price_exit, volatility_regime,
-            hour_of_day, day_of_week, atr_pct, simulated, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            hour_of_day, day_of_week, atr_pct, simulated, created_at,
+            market_slug, hypothesis_ids, narrative_bias, learner_weights_snapshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             trade_id,
             log.market_id,
@@ -57,6 +62,10 @@ def insert_trade(
             atr_pct,
             int(simulated),
             time.time(),
+            getattr(log, "market_slug", None),
+            hypothesis_ids,
+            narrative_bias,
+            learner_weights_snapshot,
         ),
     )
     db.commit()
@@ -255,3 +264,39 @@ def get_trades_filtered(
         tuple([*params, limit, offset]),
     )
     return [dict(row) for row in page_cursor.fetchall()], total
+
+
+def get_trade_context(db: DatabaseManager, trade_id: str) -> dict | None:
+    """Return decision context for a single trade, or None if not found."""
+    market_expr = "COALESCE(market_slug, market_id)" if _has_column(db, "market_slug") else "market_id"
+    cursor = db.execute(
+        f"""SELECT trade_id, hypothesis_ids, narrative_bias,
+                   learner_weights_snapshot, timestamp_placed AS ts_open,
+                   {market_expr} AS market_slug
+            FROM trades WHERE trade_id = ? LIMIT 1""",
+        (trade_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    result = dict(row)
+    # Parse JSON fields with safe defaults
+    raw_hyp = result.get("hypothesis_ids")
+    if raw_hyp:
+        try:
+            result["hypothesis_ids"] = json.loads(raw_hyp)
+        except (json.JSONDecodeError, TypeError):
+            result["hypothesis_ids"] = []
+    else:
+        result["hypothesis_ids"] = []
+
+    raw_weights = result.get("learner_weights_snapshot")
+    if raw_weights:
+        try:
+            result["learner_weights"] = json.loads(raw_weights)
+        except (json.JSONDecodeError, TypeError):
+            result["learner_weights"] = None
+    else:
+        result["learner_weights"] = None
+    result.pop("learner_weights_snapshot", None)
+    return result

@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { TradingViewChart } from '../components/TradingViewChart'
 import { EquityCurve } from '../components/EquityCurve'
 import { TradeDetailModal } from '../components/TradeDetailModal'
+import { PerformanceByMarketTab } from '../components/PerformanceByMarketTab'
+import { SetupPerformanceTab } from '../components/SetupPerformanceTab'
 import { useHealth } from '../hooks/useHealth'
 import { useMetrics } from '../hooks/useMetrics'
 import { useTrades } from '../hooks/useTrades'
@@ -9,6 +11,8 @@ import { useMarketData } from '../hooks/useMarketData'
 import { useSystemLogs } from '../hooks/useSystemLogs'
 import { useTradeEvents } from '../hooks/useTradeEvents'
 import type { BotState, AgentStatus, Trade, TradeEvent } from '../types'
+
+type TradeSubTab = 'log' | 'byMarket' | 'bySetup'
 
 interface CommandCenterProps {
   botState: BotState
@@ -29,6 +33,7 @@ const AGENT_DISPLAY: Record<string, { name: string; icon: string }> = {
 export function CommandCenter({ botState, dockerStatus, onBotToggle }: CommandCenterProps) {
   const [selectedTimeframe, setSelectedTimeframe] = useState<'1m' | '5m'>('1m')
   const [selectedTrade, setSelectedTrade] = useState<Trade | TradeEvent | null>(null)
+  const [tradeTab, setTradeTab] = useState<TradeSubTab>('log')
 
   // Fetch real data via hooks
   const health = useHealth()
@@ -230,75 +235,109 @@ export function CommandCenter({ botState, dockerStatus, onBotToggle }: CommandCe
           </div>
         </div>
 
-        {/* Trade Log */}
+        {/* Trade Log (tabbed: Log / By Market / By Setup) */}
         <div style={{ background: '#0d1117', border: 'none', flex: 0.8 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderBottom: '1px solid #1b2332', background: '#0f1520' }}>
-            <span style={{ fontSize: 10, fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1.5 }}>Trade Log</span>
-            <span style={{ fontSize: 9, color: '#4a5568' }}>{tradeHistory.length} TRADES TODAY</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              {([
+                { id: 'log' as TradeSubTab, label: 'Trade Log' },
+                { id: 'byMarket' as TradeSubTab, label: 'By Market' },
+                { id: 'bySetup' as TradeSubTab, label: 'By Setup' },
+              ]).map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setTradeTab(tab.id)}
+                  style={{
+                    padding: '3px 10px',
+                    borderRadius: 3,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    background: tradeTab === tab.id ? '#1f6feb30' : 'transparent',
+                    color: tradeTab === tab.id ? '#58a6ff' : '#4a5568',
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    textTransform: 'uppercase',
+                    letterSpacing: 0.5,
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            {tradeTab === 'log' && (
+              <span style={{ fontSize: 9, color: '#4a5568' }}>{tradeHistory.length} TRADES TODAY</span>
+            )}
           </div>
-          <div style={{ overflowY: 'auto', maxHeight: 220 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #1b2332' }}>
-                  {['Time', 'Market', 'Side', 'Setup', 'Size', 'P&L'].map((h) => (
-                    <th key={h} style={{ padding: '6px 8px', textAlign: 'left', fontSize: 9, color: '#4a5568', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {tradeHistory.length > 0 ? (
-                  tradeHistory.map((trade, idx) => {
-                    const direction = String(trade.direction || '—')
-                    const pnlPct = Number(trade.pnl_pct || 0)
-                    const timestamp = trade.timestamp_placed ? new Date(trade.timestamp_placed * 1000).toLocaleTimeString('nl-NL', { hour12: false, timeZone: 'Europe/Amsterdam' }) : '—'
 
-                    return (
-                      <tr
-                        key={idx}
-                        onClick={() => setSelectedTrade(trade)}
-                        style={{ borderBottom: '1px solid #1b233230', cursor: 'pointer', transition: 'background 0.15s' }}
-                        onMouseEnter={(e) => (e.currentTarget.style.background = '#161b22')}
-                        onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                      >
-                        <td style={{ padding: '5px 8px', color: '#6b7280', fontVariantNumeric: 'tabular-nums' }}>{timestamp}</td>
-                        <td style={{ padding: '5px 8px', color: '#c9d1d9' }}>{String(trade.market_id || '—').slice(0, 15)}</td>
-                        <td style={{ padding: '5px 8px' }}>
-                          <span style={{
-                            padding: '1px 6px',
-                            borderRadius: 3,
-                            fontSize: 9,
-                            fontWeight: 700,
-                            background: direction.includes('YES') || direction.includes('LONG') ? '#10b98115' : '#ef444415',
-                            color: direction.includes('YES') || direction.includes('LONG') ? '#10b981' : '#ef4444',
-                          }}>
-                            {direction}
-                          </span>
-                        </td>
-                        <td style={{ padding: '5px 8px', fontVariantNumeric: 'tabular-nums' }}>{trade.setup_id || '—'}</td>
-                        <td style={{ padding: '5px 8px', fontVariantNumeric: 'tabular-nums' }}>${(trade.size || 0).toFixed(2)}</td>
-                        <td style={{
-                          padding: '5px 8px',
-                          fontWeight: 600,
-                          fontVariantNumeric: 'tabular-nums',
-                          color: pnlPct >= 0 ? '#10b981' : '#ef4444',
-                        }}>
-                          {pnlPct >= 0 ? '+' : ''}{(pnlPct * 100).toFixed(2)}%
-                        </td>
-                      </tr>
-                    )
-                  })
-                ) : (
-                  <tr>
-                    <td colSpan={6} style={{ padding: '16px', textAlign: 'center', color: '#6b7280' }}>
-                      {trades.loading ? 'Loading trades...' : 'No trades yet'}
-                    </td>
+          {tradeTab === 'log' && (
+            <div style={{ overflowY: 'auto', maxHeight: 220 }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid #1b2332' }}>
+                    {['Time', 'Market', 'Side', 'Setup', 'Size', 'P&L'].map((h) => (
+                      <th key={h} style={{ padding: '6px 8px', textAlign: 'left', fontSize: 9, color: '#4a5568', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                        {h}
+                      </th>
+                    ))}
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {tradeHistory.length > 0 ? (
+                    tradeHistory.map((trade, idx) => {
+                      const direction = String(trade.direction || '—')
+                      const pnlPct = Number(trade.pnl_pct || 0)
+                      const timestamp = trade.timestamp_placed ? new Date(trade.timestamp_placed * 1000).toLocaleTimeString('nl-NL', { hour12: false, timeZone: 'Europe/Amsterdam' }) : '—'
+
+                      return (
+                        <tr
+                          key={idx}
+                          onClick={() => setSelectedTrade(trade)}
+                          style={{ borderBottom: '1px solid #1b233230', cursor: 'pointer', transition: 'background 0.15s' }}
+                          onMouseEnter={(e) => (e.currentTarget.style.background = '#161b22')}
+                          onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                        >
+                          <td style={{ padding: '5px 8px', color: '#6b7280', fontVariantNumeric: 'tabular-nums' }}>{timestamp}</td>
+                          <td style={{ padding: '5px 8px', color: '#c9d1d9' }}>{String(trade.market_id || '—').slice(0, 15)}</td>
+                          <td style={{ padding: '5px 8px' }}>
+                            <span style={{
+                              padding: '1px 6px',
+                              borderRadius: 3,
+                              fontSize: 9,
+                              fontWeight: 700,
+                              background: direction.includes('YES') || direction.includes('LONG') ? '#10b98115' : '#ef444415',
+                              color: direction.includes('YES') || direction.includes('LONG') ? '#10b981' : '#ef4444',
+                            }}>
+                              {direction}
+                            </span>
+                          </td>
+                          <td style={{ padding: '5px 8px', fontVariantNumeric: 'tabular-nums' }}>{trade.setup_id || '—'}</td>
+                          <td style={{ padding: '5px 8px', fontVariantNumeric: 'tabular-nums' }}>${(trade.size || 0).toFixed(2)}</td>
+                          <td style={{
+                            padding: '5px 8px',
+                            fontWeight: 600,
+                            fontVariantNumeric: 'tabular-nums',
+                            color: pnlPct >= 0 ? '#10b981' : '#ef4444',
+                          }}>
+                            {pnlPct >= 0 ? '+' : ''}{(pnlPct * 100).toFixed(2)}%
+                          </td>
+                        </tr>
+                      )
+                    })
+                  ) : (
+                    <tr>
+                      <td colSpan={6} style={{ padding: '16px', textAlign: 'center', color: '#6b7280' }}>
+                        {trades.loading ? 'Loading trades...' : 'No trades yet'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {tradeTab === 'byMarket' && <PerformanceByMarketTab />}
+          {tradeTab === 'bySetup' && <SetupPerformanceTab />}
         </div>
       </div>
 

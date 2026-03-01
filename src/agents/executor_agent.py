@@ -262,6 +262,12 @@ class ExecutorAgent(BaseAgent):
 
         if self.config.executor.paper_mode:
             entry_odds = self._read_market_mid(market_id) or ta_signal.probability
+            # PR J: capture decision context at entry time
+            _setup = getattr(ta_signal, "setup_id", "unknown")
+            _hyp_ids = json.dumps([_setup])
+            _narr_bias = narrative_signal.bias if narrative_signal and hasattr(narrative_signal, "bias") else None
+            _narr_bias_f = float(_narr_bias) if _narr_bias is not None else None
+            _lw_snap = json.dumps({"ta": weights.ta, "narrative": weights.narrative, "learner": weights.learner})
             position = PaperPosition(
                 trade_id=trade_id,
                 market_id=market_id,
@@ -274,9 +280,12 @@ class ExecutorAgent(BaseAgent):
                 price_below=ta_signal.invalidations.price_below,
                 price_above=ta_signal.invalidations.price_above,
                 expected_cost_bps=ta_signal.expected_cost_bps,
-                setup_id=getattr(ta_signal, "setup_id", "unknown"),
+                setup_id=_setup,
                 order_intent=ta_signal.order_intent.value,
                 gas_usd=gas_usd,
+                hypothesis_ids=_hyp_ids,
+                narrative_bias=_narr_bias_f,
+                learner_weights_snapshot=_lw_snap,
             )
             self._position_tracker.store(position)
             logger.info(
@@ -436,4 +445,7 @@ class ExecutorAgent(BaseAgent):
                     position.trade_id,
                     log,
                     simulated=True,
+                    hypothesis_ids=getattr(position, "hypothesis_ids", None),
+                    narrative_bias=getattr(position, "narrative_bias", None),
+                    learner_weights_snapshot=getattr(position, "learner_weights_snapshot", None),
                 )

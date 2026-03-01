@@ -130,6 +130,33 @@ export type RiskLimit = {
 
 export type ViewType = 'command' | 'polymarket' | 'charts'
 
+// ── Trade Context & Aggregation Types (PR J) ────────────────────
+
+export type TradeContext = {
+  trade_id: string
+  hypothesis_ids: string[]
+  narrative_bias: number | null
+  learner_weights: Record<string, number> | null
+  ts_open: number
+  market_slug: string
+}
+
+export type MarketSummary = {
+  market_slug: string
+  trade_count: number
+  win_rate: number
+  total_pnl_usdc: number
+  avg_pnl_usdc: number
+}
+
+export type SetupSummary = {
+  setup_id: string
+  trade_count: number
+  win_rate: number
+  total_pnl_usdc: number
+  avg_pnl_usdc: number
+}
+
 // ── Signal & Trade Event Types ──────────────────────────────────
 
 export type TASignal = {
