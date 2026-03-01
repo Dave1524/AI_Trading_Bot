@@ -5,7 +5,7 @@ import os
 import sqlite3
 import threading
 
-from .schema import ALL_TABLES, ALL_INDEXES
+from .schema import ALL_TABLES, ALL_INDEXES, TRADES_MIGRATIONS
 
 logger = logging.getLogger(__name__)
 
@@ -44,14 +44,24 @@ class DatabaseManager:
         return self._get_connection()
 
     def initialize(self) -> None:
-        """Create all tables and indexes."""
+        """Create all tables, indexes, and run migrations."""
         conn = self._get_connection()
         for ddl in ALL_TABLES:
             conn.execute(ddl)
         for idx in ALL_INDEXES:
             conn.execute(idx)
+        self._run_migrations(conn)
         conn.commit()
         logger.info("SQLite database initialized at %s", self._db_path)
+
+    def _run_migrations(self, conn: sqlite3.Connection) -> None:
+        """Run idempotent ALTER TABLE migrations for the trades table."""
+        cursor = conn.execute("PRAGMA table_info(trades)")
+        existing = {row[1] for row in cursor.fetchall()}
+        for col_name, alter_sql in TRADES_MIGRATIONS:
+            if col_name not in existing:
+                conn.execute(alter_sql)
+                logger.info("Migration: added column '%s' to trades table", col_name)
 
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         conn = self._get_connection()

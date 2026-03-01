@@ -65,6 +65,9 @@ def write_trade_log_to_sqlite(
     volatility_regime: str | None = None,
     atr_pct: float | None = None,
     simulated: bool = True,
+    hypothesis_ids: str | None = None,
+    narrative_bias: float | None = None,
+    learner_weights_snapshot: str | None = None,
 ) -> None:
     """Write TradeLog to SQLite. Failure must not block trading."""
     try:
@@ -76,6 +79,9 @@ def write_trade_log_to_sqlite(
             volatility_regime=volatility_regime,
             atr_pct=atr_pct,
             simulated=simulated,
+            hypothesis_ids=hypothesis_ids,
+            narrative_bias=narrative_bias,
+            learner_weights_snapshot=learner_weights_snapshot,
         )
     except Exception as e:
         logger.error("SQLite trade write failed (non-blocking): %s", e)

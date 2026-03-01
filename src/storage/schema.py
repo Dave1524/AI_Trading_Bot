@@ -120,3 +120,13 @@ ALL_TABLES = [
 ]
 
 ALL_INDEXES = TRADES_INDEXES + PATTERN_MEMORY_INDEXES + REGIME_HISTORY_INDEXES
+
+# ── Migrations (idempotent ALTER TABLE statements) ──────────────────
+# Each migration is a (column_name, ALTER TABLE statement) tuple.
+# database.py checks column existence before running each one.
+TRADES_MIGRATIONS = [
+    ("market_slug", "ALTER TABLE trades ADD COLUMN market_slug TEXT"),
+    ("hypothesis_ids", "ALTER TABLE trades ADD COLUMN hypothesis_ids TEXT"),
+    ("narrative_bias", "ALTER TABLE trades ADD COLUMN narrative_bias REAL"),
+    ("learner_weights_snapshot", "ALTER TABLE trades ADD COLUMN learner_weights_snapshot TEXT"),
+]

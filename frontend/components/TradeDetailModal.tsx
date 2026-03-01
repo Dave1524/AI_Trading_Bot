@@ -1,3 +1,4 @@
+import { useTradeContext } from '../hooks/useTradeContext'
 import type { Trade, TradeEvent } from '../types'
 
 type TradeDetailData = Trade | TradeEvent
@@ -12,6 +13,8 @@ function get(trade: TradeDetailData, key: string): any {
 }
 
 export function TradeDetailModal({ trade, onClose }: TradeDetailModalProps) {
+  const tradeId = get(trade, 'trade_id') as string | undefined
+  const ctx = useTradeContext(tradeId)
   const marketId = get(trade, 'market_id') || '—'
   const direction = get(trade, 'direction') || '—'
   const outcome = get(trade, 'outcome') || '—'
@@ -137,6 +140,33 @@ export function TradeDetailModal({ trade, onClose }: TradeDetailModalProps) {
             <Row label="Realized" value={`${realizedBps.toFixed(1)} bps`} />
             <Row label="Gas" value={`$${gasUsd.toFixed(4)}`} />
             <Row label="LLM" value={`$${llmUsd.toFixed(4)}`} />
+          </Section>
+
+          {/* Decision Context (PR J) */}
+          <Section title="DECISION CONTEXT">
+            {ctx.loading ? (
+              <div style={{ color: '#6b7280', fontSize: 11, padding: '3px 0' }}>Loading context...</div>
+            ) : ctx.error || !ctx.data ? (
+              <div style={{ color: '#6b7280', fontSize: 11, padding: '3px 0' }}>Context not available for this trade.</div>
+            ) : (
+              <>
+                <Row
+                  label="Hypotheses"
+                  value={ctx.data.hypothesis_ids.length > 0 ? ctx.data.hypothesis_ids.join(', ') : 'none'}
+                />
+                <Row
+                  label="Narrative bias"
+                  value={ctx.data.narrative_bias !== null ? ctx.data.narrative_bias.toFixed(2) : 'n/a'}
+                />
+                {ctx.data.learner_weights ? (
+                  Object.entries(ctx.data.learner_weights).map(([key, val]) => (
+                    <Row key={key} label={`Weight: ${key}`} value={val.toFixed(3)} />
+                  ))
+                ) : (
+                  <Row label="Learner weights" value="n/a" />
+                )}
+              </>
+            )}
           </Section>
         </div>
       </div>

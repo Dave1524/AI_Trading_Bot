@@ -67,4 +67,9 @@ export const API = {
   // Signal & trade events
   currentSignal: () => apiGet('/signal/current'),
   tradeEvents: (limit = 20) => apiGet(`/trade-log/latest-events?limit=${limit}`),
+
+  // PR J: Trade context + aggregation
+  tradeContext: (id: string) => apiGet(`/trade-log/${id}/context`),
+  tradeLogMarkets: () => apiGet('/trade-log/markets'),
+  tradeLogSetups: () => apiGet('/trade-log/setups'),
 }

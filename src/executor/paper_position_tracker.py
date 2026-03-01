@@ -28,9 +28,13 @@ class PaperPosition:
     setup_id: str
     order_intent: str
     gas_usd: float
+    # PR J: decision context captured at entry
+    hypothesis_ids: Optional[str] = None       # JSON array string, e.g. '["odds_lag"]'
+    narrative_bias: Optional[float] = None
+    learner_weights_snapshot: Optional[str] = None  # JSON object string
 
     def to_redis_hash(self) -> dict[str, str]:
-        return {
+        h = {
             "trade_id": self.trade_id,
             "market_id": self.market_id,
             "direction": self.direction,
@@ -46,10 +50,17 @@ class PaperPosition:
             "order_intent": self.order_intent,
             "gas_usd": str(self.gas_usd),
         }
+        if self.hypothesis_ids is not None:
+            h["hypothesis_ids"] = self.hypothesis_ids
+        if self.narrative_bias is not None:
+            h["narrative_bias"] = str(self.narrative_bias)
+        if self.learner_weights_snapshot is not None:
+            h["learner_weights_snapshot"] = self.learner_weights_snapshot
+        return h
 
     @classmethod
     def from_redis_hash(cls, data: dict[str, str]) -> "PaperPosition":
-        return cls(
+        kwargs: dict = dict(
             trade_id=data["trade_id"],
             market_id=data["market_id"],
             direction=data["direction"],
@@ -65,6 +76,14 @@ class PaperPosition:
             order_intent=data["order_intent"],
             gas_usd=float(data["gas_usd"]),
         )
+        # Backward-compat: older positions may lack context fields
+        if "hypothesis_ids" in data:
+            kwargs["hypothesis_ids"] = data["hypothesis_ids"]
+        if data.get("narrative_bias"):
+            kwargs["narrative_bias"] = float(data["narrative_bias"])
+        if "learner_weights_snapshot" in data:
+            kwargs["learner_weights_snapshot"] = data["learner_weights_snapshot"]
+        return cls(**kwargs)
 
 
 def settle_paper_trade(

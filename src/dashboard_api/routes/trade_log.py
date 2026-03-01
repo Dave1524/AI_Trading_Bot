@@ -15,6 +15,7 @@ from dashboard_api.models.trade_log_models import (
     ExitReasonRow,
     MarketSummaryRow,
     SetupSummaryRow,
+    TradeContextResponse,
     TradeListResponse,
     TradeRow,
 )
@@ -23,6 +24,7 @@ from redis_layer.operations import RedisOperations
 from risk.trade_log_reader import get_trade_logs_since
 from storage.database import DatabaseManager
 from storage.trade_repo import (
+    get_trade_context,
     get_trades_by_exit_reason,
     get_trades_by_market,
     get_trades_by_setup,
@@ -75,6 +77,19 @@ def get_trade_log_by_exit_reason() -> list[ExitReasonRow]:
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Storage unavailable: {e}")
     return [ExitReasonRow(**row) for row in get_trades_by_exit_reason(db)]
+
+
+@router.get("/trade-log/{trade_id}/context", response_model=TradeContextResponse)
+def get_trade_context_endpoint(trade_id: str) -> TradeContextResponse:
+    """Return decision context for a single trade."""
+    try:
+        db = _get_storage_db()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Storage unavailable: {e}")
+    ctx = get_trade_context(db, trade_id)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail=f"Trade {trade_id} not found")
+    return TradeContextResponse(**ctx)
 
 
 @router.get("/trade-log")
