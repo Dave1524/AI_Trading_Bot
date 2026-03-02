@@ -81,6 +81,7 @@ class ExecutorAgent(BaseAgent):
         self._skipped_abstain: int = 0
         self._orders_opened_this_cycle: int = 0
         self._settled_this_cycle: int = 0
+        self._smoke_test_ran: bool = False
         self._metrics: dict[str, int | float] = {
             "fill_count": 0,
             "reject_count": 0,
@@ -130,8 +131,81 @@ class ExecutorAgent(BaseAgent):
                 "[Executor] SQLite persistence disabled — trades written to Redis only, not to command center"
             )
 
+        if os.environ.get("SMOKE_TEST") == "1" and not self._smoke_test_ran:
+            self._run_smoke_test()
+            self._smoke_test_ran = True
+
     def _cleanup(self) -> None:
         pass
+
+    def _run_smoke_test(self) -> None:
+        """Write one synthetic trade log entry through the real write path.
+
+        Called once from _initialize() when SMOKE_TEST=1.
+        Does NOT place an order, open a position, or alter any metrics.
+        Sets is_smoke_test=true extra field in the Redis hash.
+        """
+        market_id = "smoke_test_market"
+        trade_id = f"{market_id}:{int(time.time() * 1000)}"
+        now_ts = time.time()
+        direction = "YES"
+        size = 1.0  # $1 nominal
+        outcome = TradeOutcome.WIN
+        pnl_pct = 0.01  # 1% synthetic win
+        setup_id = "smoke_test"
+        exit_code = ExitReasonCode.FILLED_TP
+        order_intent = OrderIntent.MAKER_LIMIT
+        expected_cost_bps = 10.0
+        realized_cost_bps = 10.0
+        gas_usd = 0.0
+        llm_usd = 0.0
+        market_slug = "smoke-test"
+
+        logger.info("event=smoke_test_start trade_id=%s", trade_id)
+        log = build_trade_log(
+            market_id=market_id,
+            direction=direction,
+            size=size,
+            outcome=outcome,
+            pnl_pct=pnl_pct,
+            timestamp_placed=now_ts,
+            expected_cost_bps=expected_cost_bps,
+            realized_cost_bps=realized_cost_bps,
+            order_intent=order_intent,
+            filled=True,
+            timestamp_fill=now_ts,
+            setup_id=setup_id,
+            exit_reason_code=exit_code,
+            gas_usd=gas_usd,
+            llm_usd=llm_usd,
+            market_slug=market_slug,
+        )
+        try:
+            write_trade_log_to_redis(self.redis_ops, trade_id, log)
+            extra = log.to_redis_hash()
+            extra["is_smoke_test"] = "true"
+            # Use the same key pattern as write_trade_log_to_redis but add the extra field.
+            self.redis_ops.hash_set(f"trade:log:{trade_id}", extra)
+            logger.info("event=smoke_test_redis_ok trade_id=%s", trade_id)
+        except Exception as e:
+            logger.warning("event=smoke_test_redis_error trade_id=%s error=%s", trade_id, e)
+            return
+
+        if self._storage_db is not None:
+            try:
+                write_trade_log_to_sqlite(
+                    self._storage_db,
+                    trade_id,
+                    log,
+                    simulated=True,
+                    hypothesis_ids=None,
+                    narrative_bias=None,
+                    learner_weights_snapshot=None,
+                )
+                logger.info("event=smoke_test_sqlite_ok trade_id=%s", trade_id)
+            except Exception as e:
+                logger.warning("event=smoke_test_sqlite_error trade_id=%s error=%s", trade_id, e)
+        logger.info("event=smoke_test_complete trade_id=%s", trade_id)
 
     def _get_active_market_ids_from_redis(self) -> list[str]:
         """When config market_ids is empty, use pipeline's published list."""

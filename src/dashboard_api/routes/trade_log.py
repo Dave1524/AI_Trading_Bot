@@ -1,6 +1,7 @@
 """Trade log endpoints — SQLite aggregation + Redis recent events."""
 
 from functools import lru_cache
+import logging
 import time
 from datetime import datetime
 from typing import Any
@@ -9,6 +10,8 @@ from zoneinfo import ZoneInfo
 _TZ = ZoneInfo("Europe/Amsterdam")
 
 from fastapi import APIRouter, HTTPException, Query
+
+logger = logging.getLogger(__name__)
 
 from config.loader import load_config
 from dashboard_api.models.trade_log_models import (
@@ -21,10 +24,11 @@ from dashboard_api.models.trade_log_models import (
 )
 from redis_layer.client import RedisClient
 from redis_layer.operations import RedisOperations
-from risk.trade_log_reader import get_trade_logs_since
+from risk.trade_log_reader import get_trade_log_entries_since, get_trade_logs_since
 from storage.database import DatabaseManager
 from storage.trade_repo import (
     get_trade_context,
+    get_trade_count,
     get_trades_by_exit_reason,
     get_trades_by_market,
     get_trades_by_setup,
@@ -32,6 +36,9 @@ from storage.trade_repo import (
 )
 
 router = APIRouter()
+
+# Monitoring: last GET /trade-log response (source + count) for diagnostics
+_last_trade_log_response: dict[str, Any] = {"source": None, "count": 0, "ts": 0}
 
 
 def _get_redis_ops() -> RedisOperations:
@@ -100,7 +107,7 @@ def get_trade_log(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1),
 ) -> dict[str, Any]:
-    """Return filtered/paginated trades from SQLite."""
+    """Return filtered/paginated trades from SQLite, with Redis fallback when SQLite is empty."""
     capped_limit = min(limit, 200)
     try:
         db = _get_storage_db()
@@ -138,11 +145,121 @@ def get_trade_log(
                 market_slug=row.get("market_slug"),
             )
         )
+
+    source = "sqlite"
+    # Fallback: when no filters and SQLite has no trades, show Redis-only trades (e.g. executor without storage_db)
+    if total == 0 and offset == 0 and market_id is None and setup_id is None and outcome is None:
+        try:
+            logger.info("[trade-log] SQLite empty; attempting Redis fallback for command center")
+            ops = _get_redis_ops()
+            # Use 30-day window to avoid excluding trades due to clock skew or older runs
+            since = time.time() - (86400 * 30)
+            entries = get_trade_log_entries_since(ops, since, max_keys=500)
+            logger.info("[trade-log] Redis fallback: %d trade log entries found", len(entries))
+            source = "redis"
+            # Newest first for display; apply offset/limit
+            entries_desc = list(reversed(entries))[offset : offset + capped_limit]
+            for tid, log in entries_desc:
+                items.append(
+                    TradeRow(
+                        trade_id=tid,
+                        market_id=log.market_id,
+                        direction=log.direction,
+                        size=log.size,
+                        outcome=log.outcome.value,
+                        pnl_pct=log.pnl_pct,
+                        timestamp_placed=log.timestamp_placed,
+                        timestamp_fill=log.timestamp_fill,
+                        expected_cost_bps=log.expected_cost_bps,
+                        realized_cost_bps=log.realized_cost_bps,
+                        order_intent=log.order_intent.value,
+                        filled=log.filled,
+                        setup_id=log.setup_id or None,
+                        exit_reason_code=log.exit_reason_code.value,
+                        gas_usd=log.gas_usd,
+                        llm_usd=log.llm_usd,
+                        market_slug=log.market_slug,
+                    )
+                )
+            total = len(entries)
+        except Exception as e:
+            logger.exception("[trade-log] Redis fallback failed: %s", e)
+
     response = TradeListResponse(items=items, total=total, offset=offset, limit=capped_limit).model_dump()
     # Backward compatibility for existing dashboard consumers.
     response["trades"] = response["items"]
     response["count"] = response["total"]
+    # Monitoring: expose source and count so frontend can show "N trades (source: Redis/SQLite)"
+    response["_meta"] = {"source": source, "count": total}
+    _last_trade_log_response["source"] = source
+    _last_trade_log_response["count"] = total
+    _last_trade_log_response["ts"] = time.time()
     return response
+
+
+@router.get("/trade-log/diagnostics")
+def get_trade_log_diagnostics() -> dict[str, Any]:
+    """Return trade-log pipeline status for monitoring: Redis key count, SQLite total, last API response.
+
+    Use this to verify trades are written (Redis/SQLite) and wired to the frontend (last_response).
+    """
+    out: dict[str, Any] = {
+        "redis_key_count": None,
+        "sqlite_total": None,
+        "last_response": dict(_last_trade_log_response),
+    }
+    try:
+        db = _get_storage_db()
+        out["sqlite_total"] = get_trade_count(db)
+    except Exception as e:
+        out["sqlite_error"] = str(e)
+    try:
+        ops = _get_redis_ops()
+        keys = ops.keys_scan("trade:log:*", count=10_000, page_size=500)
+        out["redis_key_count"] = len(keys)
+    except Exception as e:
+        out["redis_error"] = str(e)
+    return out
+
+
+@router.get("/debug/trades")
+def get_debug_trades(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    """Return last N trade log entries from Redis only — no SQLite.
+
+    Use for smoke-test verification and debugging when SQLite is unavailable.
+    Returns:  {"count": N, "source": "redis", "trades": [...]}
+    Each trade dict is the raw Redis hash (string values) plus "trade_id".
+    """
+    capped_limit = min(limit, 100)
+    try:
+        ops = _get_redis_ops()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Redis unavailable: {e}")
+
+    keys = ops.keys_scan("trade:log:*", count=10_000, page_size=500)
+    entries: list[tuple[str, dict[str, str]]] = []
+    for key in keys:
+        h = ops.hash_get(key)
+        if not h:
+            continue
+        trade_id = key.split("trade:log:", 1)[1] if "trade:log:" in key else key
+        entries.append((trade_id, h))
+
+    def _ts(entry: tuple[str, dict[str, str]]) -> float:
+        _, h = entry
+        try:
+            return float(h.get("timestamp_placed", "0") or "0")
+        except (TypeError, ValueError):
+            return 0.0
+
+    entries.sort(key=_ts, reverse=True)
+    entries = entries[:capped_limit]
+    trades: list[dict[str, Any]] = []
+    for trade_id, h in entries:
+        item: dict[str, Any] = dict(h)
+        item["trade_id"] = trade_id
+        trades.append(item)
+    return {"count": len(trades), "source": "redis", "trades": trades}
 
 
 @router.get("/trade-log/latest-events")

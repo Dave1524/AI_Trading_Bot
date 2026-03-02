@@ -139,6 +139,7 @@ ExecutorAgent(config: GlobalConfig, redis_client: RedisClient, clob_adapter: Clo
   SLA: critical path < 500ms
   ._metrics: dict — {fill_count, reject_count, slippage_sum_bps, retry_count}  [PR-K/2026-03-02]
   ._flush_metrics(now_ts: float) → None  [PR-K/2026-03-02]
+  ._run_smoke_test() → None  [PR-O/2026-03-02] — Write one synthetic smoke-test TradeLog via normal write path when SMOKE_TEST=1.
 
 ---
 
@@ -256,6 +257,7 @@ GET /trade-log                   → list[TradeLogEntry]                  [route
 GET /trade-log/markets           → list[MarketSummaryRow]               [routes/trade_log.py]
 GET /trade-log/setups            → list[SetupSummaryRow]                [routes/trade_log.py]
 GET /trade-log/exit-reasons      → list[ExitReasonRow]                  [routes/trade_log.py]
+GET /api/debug/trades            → {count,source,trades} (Redis-only trade-log snapshot for smoke test / debugging)  [routes/trade_log.py]  [PR-O/2026-03-02]
 GET /api/metrics/latency/stats   → {cycle:{p50_ms,p95_ms,p99_ms,max_ms,sample_count}, settlement:{...}, sla_ms, sla_breach_count_last_100}  [routes/latency.py]  [PR-L/2026-03-02]
 GET /api/risk/events?limit=100&since_ts=<float> → {events:[{ts,market_id,reason,portfolio_exposure_pct}], count}  [routes/risk.py]  [PR-K/2026-03-02]
 GET /api/signal/narrative/{market_id} → {bias,confidence,summary,source} | 404  [routes/signal.py]  [PR-K/2026-03-02]

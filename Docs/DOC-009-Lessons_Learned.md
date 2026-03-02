@@ -12,6 +12,12 @@ No new lessons — implementation matched brief. WARNING-level event codes and p
 
 ---
 
+## PR-O — SMOKE_TEST=1 end-to-end (2026-03-02)
+
+No new lessons — implementation matched brief. Smoke-test uses the same TradeLog write functions as real trades, with tests patching `_get_redis_ops` to use fakeredis for `/api/debug/trades`.
+
+---
+
 ## S-000 — Architecture foundation
 
 ✓ Contracts first → single import source; fakeredis + conftest avoids real Redis  
