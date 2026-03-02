@@ -69,7 +69,10 @@ git branch -d <branch-name>
 - Follow the implementation roadmap in `Docs/DOC-005-Roadmap.md` (Phase 1 -> Phase 6)
 - Check ADRs in `Docs/ADRs/` for architectural decisions before proposing alternatives
 - Check `Docs/DOC-010-Snag_List.md` at session start; add new items discovered during implementation
-- Run `make test` (not raw pytest) to ensure correct PYTHONPATH
+- Run `make test` (not raw pytest) to ensure correct PYTHONPATH; this runs unit + integration in parallel, excluding slow e2e tests
+  - `make test-unit` — fastest, for active development
+  - `make test-slow` — slow e2e (500-trade simulations, docker, heartbeat threads); run before PR/merge
+  - `make test-all` — full suite; CI only
 - Never bypass risk management checks or circuit breakers
 - All agents must publish heartbeats to `system:health:{agent}`
 - LLM calls must have timeouts (3s max) with rule-based fallback
@@ -135,10 +138,20 @@ from openrouter import OpenRouterWrapper
 
 ## Session Workflow
 
-Each Claude Code implementation session follows these steps (see `Docs/DOC-004-Development_Plan.md` §6 for full details):
+Three commands, three separate sessions. Always `/clear` between plan and implement.
 
-1. **Read** target spec + `CLAUDE.md` + `Docs/DOC-004-Development_Plan.md` + `Docs/DOC-009-Lessons_Learned.md` + `Docs/DOC-010-Snag_List.md` for open issues and prior learnings + existing `src/contracts/`
-2. **Plan** — identify acceptance criteria, files to create/modify, test approach
-3. **Build** against acceptance criteria; use shared contracts, never redefine data shapes locally
-4. **Test** — write tests alongside code, run `pytest tests/` before finishing
-5. **Update** — log session in `DOC-004-Development_Plan.md` (§5), update shared infra inventory (§4), mark gate checks (§3), add lessons learned to `Docs/DOC-009-Lessons_Learned.md`, add new source paths to this file if needed
+| Command | Session type | Reads | Writes |
+|---------|-------------|-------|--------|
+| `/plan-feature <spec-id>` | Planning | interfaces.md + spec + relevant source | `.claude/briefs/current.md` |
+| `/implement` | Implementation | brief + listed source files + conftest | code + tests |
+| `/finish` | Wrap-up | brief + project docs | interfaces.md, DOC-004, DOC-009, DOC-010 |
+
+**Flow:**
+```
+/plan-feature SPEC-008   →  brief written
+/clear
+/implement               →  code + tests + make test passes
+/finish                  →  docs updated, brief archived
+```
+
+See `.claude/commands/` for full command definitions.
