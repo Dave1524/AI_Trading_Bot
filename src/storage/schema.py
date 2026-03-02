@@ -111,15 +111,77 @@ REGIME_HISTORY_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_regime_timestamp ON regime_history(timestamp);",
 ]
 
+LATENCY_EVENTS_TABLE = """
+CREATE TABLE IF NOT EXISTS latency_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    cycle_id        TEXT NOT NULL,
+    agent_name      TEXT NOT NULL,
+    stage_name      TEXT NOT NULL,
+    start_ms        INTEGER NOT NULL,
+    end_ms          INTEGER NOT NULL,
+    duration_ms     INTEGER NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'success',
+    error_msg       TEXT,
+    metadata        TEXT,
+    archived_at     INTEGER NOT NULL
+);
+"""
+
+LATENCY_EVENTS_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_latency_cycle ON latency_events(cycle_id);",
+    "CREATE INDEX IF NOT EXISTS idx_latency_agent ON latency_events(agent_name);",
+    "CREATE INDEX IF NOT EXISTS idx_latency_start ON latency_events(start_ms);",
+]
+
+LEARNER_WEIGHT_HISTORY_TABLE = """
+CREATE TABLE IF NOT EXISTS learner_weight_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts            REAL NOT NULL,
+    weights_json  TEXT NOT NULL,
+    trigger       TEXT NOT NULL DEFAULT 'weight_update'
+);
+"""
+
+LEARNER_WEIGHT_HISTORY_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_learner_wh_ts ON learner_weight_history(ts);",
+]
+
+HYPOTHESIS_OUTCOMES_TABLE = """
+CREATE TABLE IF NOT EXISTS hypothesis_outcomes (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              INTEGER NOT NULL,
+    cycle_id        TEXT NOT NULL,
+    hypothesis_ids  TEXT NOT NULL,
+    market_id       TEXT NOT NULL,
+    outcome         TEXT NOT NULL,
+    pnl_usdc        REAL NOT NULL
+);
+"""
+
+HYPOTHESIS_OUTCOMES_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_hyp_outcomes_ts ON hypothesis_outcomes(ts);",
+    "CREATE INDEX IF NOT EXISTS idx_hyp_outcomes_market ON hypothesis_outcomes(market_id);",
+]
+
 ALL_TABLES = [
     TRADES_TABLE,
     PATTERN_MEMORY_TABLE,
     PARAMETER_SNAPSHOTS_TABLE,
     STRATEGIST_DECISIONS_TABLE,
     REGIME_HISTORY_TABLE,
+    LATENCY_EVENTS_TABLE,
+    LEARNER_WEIGHT_HISTORY_TABLE,
+    HYPOTHESIS_OUTCOMES_TABLE,
 ]
 
-ALL_INDEXES = TRADES_INDEXES + PATTERN_MEMORY_INDEXES + REGIME_HISTORY_INDEXES
+ALL_INDEXES = (
+    TRADES_INDEXES
+    + PATTERN_MEMORY_INDEXES
+    + REGIME_HISTORY_INDEXES
+    + LATENCY_EVENTS_INDEXES
+    + LEARNER_WEIGHT_HISTORY_INDEXES
+    + HYPOTHESIS_OUTCOMES_INDEXES
+)
 
 # ── Migrations (idempotent ALTER TABLE statements) ──────────────────
 # Each migration is a (column_name, ALTER TABLE statement) tuple.

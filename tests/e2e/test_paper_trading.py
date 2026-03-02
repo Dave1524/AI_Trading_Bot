@@ -22,7 +22,6 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 
 from agents.executor_agent import ExecutorAgent
-from tests.conftest import redis_client, default_config
 
 
 def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float) -> None:
@@ -56,6 +55,7 @@ def _seed_pipeline(redis_ops: RedisOperations, market_id: str, probability: floa
     redis_ops.hash_set(learner_weights_current(), w.to_redis_hash())
 
 
+@pytest.mark.slow
 class TestPaperTrading:
     """Phase 5 gate 3: 500+ paper trades; gate 4: win rate vs break-even."""
 

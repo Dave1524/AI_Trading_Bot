@@ -31,6 +31,8 @@ from redis_layer.operations import RedisOperations
 from risk.trade_log_reader import get_trade_logs_since
 
 from agents.base import BaseAgent
+from observability.latency_writer import LatencyWriter
+from storage.database import DatabaseManager
 from .ta_contrarian import apply_contrarian_logic
 from .ta_indicators import compute_all_indicators
 from .ta_signal_builder import build_ta_signal
@@ -51,6 +53,9 @@ class TechnicalAnalystAgent(BaseAgent):
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._ta_config = config.ta_agent
         self._market_ids: list[str] = []
+        self._latency_db = DatabaseManager(config.storage.sqlite_path)
+        self._latency_db.initialize()
+        self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
 
     def _initialize(self) -> None:
         """Load TA config, validate indicator parameters, resolve market list."""
@@ -101,6 +106,7 @@ class TechnicalAnalystAgent(BaseAgent):
             logger.debug("[TA] No markets to process (config and pipeline list empty)")
             return
 
+        cycle_id = f"cycle_{int(time.time() * 1000)}"
         # Daily trade count for playbook G4
         start_of_day_ts = (int(time.time()) // 86400) * 86400
         daily_trades_today = len(get_trade_logs_since(self.redis_ops, float(start_of_day_ts)))
@@ -115,6 +121,29 @@ class TechnicalAnalystAgent(BaseAgent):
         htf_interval = getattr(self._ta_config, "higher_timeframe_interval", "1h")
         htf_max_points = getattr(self._ta_config, "htf_max_points", 100)
 
+        with self.latency_writer.track_stage(
+            cycle_id, "ta_agent", "signal_generation", metadata={"market_count": len(cycle_market_ids)}
+        ):
+            self._run_ta_cycle_loop(
+                cycle_market_ids,
+                daily_trades_today,
+                asset_cache,
+                htf_enabled,
+                htf_interval,
+                htf_max_points,
+                htf_bias_cache,
+            )
+
+    def _run_ta_cycle_loop(
+        self,
+        cycle_market_ids: list[str],
+        daily_trades_today: int,
+        asset_cache: dict,
+        htf_enabled: bool,
+        htf_interval: str,
+        htf_max_points: int,
+        htf_bias_cache: dict[str, float],
+    ) -> None:
         for market_id in cycle_market_ids:
             try:
                 # Determine asset for this market from Redis (written by pipeline)

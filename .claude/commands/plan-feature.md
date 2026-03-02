@@ -41,7 +41,21 @@ read interfaces.md again before opening source files.
 If acceptance criteria are ambiguous or you must choose between approaches, ask ONE targeted
 question. Otherwise skip this step.
 
-### 5. Write `.claude/briefs/current.md`
+### 5. Write the brief to a unique named file AND current.md
+
+**Derive a filename slug** from $ARGUMENTS:
+- If $ARGUMENTS contains a PR label like "PR K" or "pr-k", use it: `pr-k-agent-observability.md`
+- If $ARGUMENTS contains a SPEC ID like "SPEC-004", use it: `spec-004-executor.md`
+- Otherwise, kebab-case the first 5 words of the description: `add-latency-tracking.md`
+
+**Before writing, archive the existing brief** (if any):
+- If `.claude/briefs/current.md` exists, copy it to `.claude/briefs/archive/<existing-slug>-<date>.md`
+  using the Read tool to read it, then Write tool to write the archive copy.
+- Use the first line of the existing file (the `# Brief: ...` heading) to derive the archive name.
+
+**Then write the brief to TWO locations:**
+1. `.claude/briefs/<slug>.md` — permanent named copy
+2. `.claude/briefs/current.md` — overwrite so /implement still works
 
 Write the brief using this exact format:
 
@@ -78,7 +92,9 @@ GET /api/endpoint → ResponseType
 
 After writing the brief, print:
 ```
-Brief written to .claude/briefs/current.md
+Brief written to:
+  .claude/briefs/<slug>.md  (permanent)
+  .claude/briefs/current.md (for /implement)
 
 Files to touch: [count]
   Modify: [list]

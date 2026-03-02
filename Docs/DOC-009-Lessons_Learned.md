@@ -163,4 +163,21 @@
 
 ---
 
+## PR L — System Telemetry: Latency Tracking + Cycle Metrics (2026-03-02)
+
+✓ `BaseAgent._running = False` by default — tests that call `_run_loop()` directly must set `agent._running = True` before the call, otherwise the while-loop exits immediately without executing
+✓ Cycle latency sorted set: member=`str(latency_ms)`, score=`time.time()` float — lets you query both by value (percentiles via member sort) and by time (score range); consistent pattern for both cycle and settlement keys
+✓ `_sorted_set_percentiles` helper avoids code duplication between cycle and settlement stats; pattern: `sorted(float(m) for m, _ in entries)` then index by percentile fraction
+✗ Don't confuse `sorted_set_rev_range_by_rank` return type — in fakeredis it returns members-only by default, not (member, score) tuples; the `withscores` param controls this; test assertions must match
+📖 Settlement latency tracks wall-clock from `_process_market` entry to each exit point — place `settlement_start_ms = int(time.monotonic() * 1000)` at the very top of the method, before any early returns
+📖 `KEY_REGISTRY` count test (`test_registry_count`) must be updated whenever keys are added; easy to miss — currently 25 entries after PR L
+
+## PR K — Agent Observability (2026-03-02)
+
+✓ FastAPI runs sync route handlers in a thread pool — SQLite `:memory:` databases create a new connection per thread, so a seeded in-memory DB is invisible to the route handler. Always use file-based DBs (tmp_path fixture) when testing sync FastAPI endpoints that open their own DB connection.
+✓ `unittest.mock.patch(target, side_effect=factory_fn)` is required (not `return_value`) when the patched callable must construct a new object each time it is called — e.g. `_open_weight_history_db` must return a fresh `DatabaseManager` per call, or the thread-pool issue resurfaces.
+✓ Routes using `Depends(get_redis_ops)` must be tested via `app.dependency_overrides[get_redis_ops] = lambda: mock_ops`; routes calling `get_redis_ops()` directly must be tested via `patch("module.get_redis_ops", return_value=...)`.
+✓ `sorted_set_trim(key, max_count)` already supports a single integer form — no additional overload needed for capping sorted sets to N entries.
+✗ Don't mix `return_value` and `side_effect` on the same mock — `side_effect` takes precedence and silently ignores `return_value`.
+
 *(Add new entries above this line after each spec session.)*

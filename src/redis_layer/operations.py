@@ -123,6 +123,42 @@ class RedisOperations:
             logger.error("list_trim failed for %s: %s", key, e)
             raise
 
+    # --- Stream operations (latency events) ---
+
+    def stream_add(self, key: str, fields: dict[str, str], maxlen: int = 1000) -> str:
+        """Append entry to a Redis Stream; auto-trim to maxlen."""
+        try:
+            return self._r.xadd(key, fields, maxlen=maxlen, approximate=True)
+        except redis.RedisError as e:
+            logger.error("stream_add failed for %s: %s", key, e)
+            raise
+
+    def stream_range(
+        self, key: str, start: str = "-", end: str = "+"
+    ) -> list[tuple[str, dict]]:
+        """Read all entries between start and end (inclusive)."""
+        try:
+            return self._r.xrange(key, min=start, max=end)
+        except redis.RedisError as e:
+            logger.error("stream_range failed for %s: %s", key, e)
+            raise
+
+    def stream_trim(self, key: str, maxlen: int) -> None:
+        """Trim stream to at most maxlen entries (exact)."""
+        try:
+            self._r.xtrim(key, maxlen=maxlen, approximate=False)
+        except redis.RedisError as e:
+            logger.error("stream_trim failed for %s: %s", key, e)
+            raise
+
+    def stream_len(self, key: str) -> int:
+        """Return number of entries in stream."""
+        try:
+            return self._r.xlen(key)
+        except redis.RedisError as e:
+            logger.error("stream_len failed for %s: %s", key, e)
+            raise
+
     # --- Key scanning ---
 
     def keys_scan(self, pattern: str, count: int = 100, page_size: int = 100) -> list[str]:

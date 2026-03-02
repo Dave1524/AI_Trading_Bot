@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 from contracts.enums import AgentStatus
 from config.schema import GlobalConfig
 from redis_layer.client import RedisClient
-from redis_layer.keys import system_health, learner_weights_current
+from redis_layer.keys import system_health, learner_weights_current, metrics_latency_cycle
 from redis_layer.operations import RedisOperations
 from utils.time import now_timestamp, elapsed_ms
 
@@ -117,6 +117,20 @@ class BaseAgent(ABC):
                 logger.error("[%s] Cycle error: %s", self.name, e)
                 self._enter_safe_state(f"cycle_error: {e}")
                 break
+
+            # AC-L-01/02: Cycle latency tracking
+            cycle_latency_ms = int(elapsed_ms(cycle_start))
+            try:
+                self.redis_ops.sorted_set_add(
+                    metrics_latency_cycle(), {str(cycle_latency_ms): time.time()}
+                )
+                self.redis_ops.sorted_set_trim(metrics_latency_cycle(), 1000)
+            except Exception as _e:
+                logger.warning("[%s] Cycle latency write failed: %s", self.name, _e)
+            if cycle_latency_ms > 500:
+                logger.warning(
+                    "[%s] event=sla_breach latency_ms=%d", self.name, cycle_latency_ms
+                )
 
             self._sleep_remaining(cycle_start)
 

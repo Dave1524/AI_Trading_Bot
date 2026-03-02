@@ -128,7 +128,54 @@ export type RiskLimit = {
   unit: string
 }
 
-export type ViewType = 'command' | 'polymarket' | 'charts'
+export type ViewType = 'command' | 'polymarket' | 'charts' | 'latency' | 'agents'
+
+// ── Latency Observability Types ─────────────────────────────────
+
+export type LatencyEvent = {
+  cycle_id: string
+  agent_name: string
+  stage_name: string
+  start_ms: number
+  end_ms: number
+  duration_ms: number
+  status: 'success' | 'failure' | 'timeout'
+  error_msg: string | null
+  metadata: Record<string, unknown>
+}
+
+export type LatencyStageStats = {
+  agent_name: string
+  stage_name: string
+  p50: number
+  p95: number
+  p99: number
+  min: number
+  max: number
+  count: number
+  sla_breach_pct: number
+}
+
+export type CriticalPathStats = {
+  p50: number
+  p95: number
+  p99: number
+  min: number
+  max: number
+  count: number
+  sla_ms: number
+}
+
+export type LatencySummaryResponse = {
+  stages: LatencyStageStats[]
+  critical_path: CriticalPathStats
+  total_events: number
+}
+
+export type LatencyEventsResponse = {
+  events: LatencyEvent[]
+  count: number
+}
 
 // ── Trade Context & Aggregation Types (PR J) ────────────────────
 
@@ -232,3 +279,40 @@ export type TradeEventsResponse = {
   events: TradeEvent[]
   count: number
 }
+
+// ── Agent Observability Types (PR K) ────────────────────────────────────────
+
+export type RiskEvent = {
+  ts: number
+  market_id: string
+  reason: string
+  portfolio_exposure_pct: number
+}
+
+export type RiskEventsResponse = { events: RiskEvent[]; count: number }
+
+export type WeightSnapshot = {
+  ts: number
+  weights: Record<string, number>
+  trigger: string
+}
+
+export type WeightHistoryResponse = { history: WeightSnapshot[]; count: number }
+
+export type ExecutorMetrics = {
+  fill_count: number
+  reject_count: number
+  fill_rate: number
+  slippage_avg_bps: number
+  retry_count: number
+  last_updated_ts: number | null
+}
+
+export type ExitReasonRow = {
+  exit_reason_code: string
+  count: number
+  win_rate: number
+  avg_pnl_pct: number
+}
+
+export type ExitReasonsResponse = { exit_reasons: ExitReasonRow[] }

@@ -38,6 +38,20 @@
 - Critical paths: 100%
 - Overall: > 80%
 
+### Tiered Execution
+
+Tests are split into fast (default) and slow tiers via the `@pytest.mark.slow` marker. E2E tests that run large simulations, threading, or `time.sleep` loops are marked slow and excluded from the default run.
+
+| Command | What runs | When |
+|---------|-----------|------|
+| `make test` | Unit + integration, parallel (`-n auto`), no slow | Default dev loop |
+| `make test-unit` | Unit only, parallel | Active coding |
+| `make test-integration` | Integration only, parallel | After infra changes |
+| `make test-slow` | Slow e2e only (500-trade sim, docker, heartbeat) | Before PR/merge |
+| `make test-all` | Full suite, parallel | CI |
+
+**Slow tests** (marked `@pytest.mark.slow`): `test_paper_trading`, `test_reliability`, `test_btc_5min_24h_simulation`, `test_heartbeat_pipeline`, `test_docker`.
+
 ---
 
 ## 3. Gate Types

@@ -20,8 +20,10 @@ from contracts import (
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
     executor_last_trade,
+    executor_metrics,
     learner_weights_current,
     market_odds,
+    metrics_latency_settlement,
     pipeline_active_market_ids,
     pipeline_lifecycle,
     risk_portfolio,
@@ -33,6 +35,8 @@ from redis_layer.operations import RedisOperations
 
 from agents.base import BaseAgent
 from alerting.sender import LogAlertSender
+from observability.latency_writer import LatencyWriter
+from storage.database import DatabaseManager
 from executor import (
     fuse_signal,
     passes_consumption_rule,
@@ -70,6 +74,15 @@ class ExecutorAgent(BaseAgent):
         self._storage_db = storage_db  # Optional SQLite DatabaseManager for dual-write
         self._market_ids: list[str] = []
         self._rejection_counts: dict[str, int] = {}
+        self._metrics: dict[str, int | float] = {
+            "fill_count": 0,
+            "reject_count": 0,
+            "slippage_sum_bps": 0.0,
+            "retry_count": 0,
+        }
+        self._latency_db = DatabaseManager(config.storage.sqlite_path)
+        self._latency_db.initialize()
+        self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
 
     def _initialize(self) -> None:
         self._market_ids = getattr(self.config.data_pipeline, "market_ids", []) or []
@@ -77,6 +90,16 @@ class ExecutorAgent(BaseAgent):
             logger.info(
                 "[Executor] No market_ids in config; will use pipeline:active_market_ids when set"
             )
+        # Restore metrics counters from Redis (survive soft restarts)
+        try:
+            existing = self.redis_ops.hash_get(executor_metrics())
+            if existing:
+                self._metrics["fill_count"] = int(existing.get("fill_count", "0"))
+                self._metrics["reject_count"] = int(existing.get("reject_count", "0"))
+                self._metrics["slippage_sum_bps"] = float(existing.get("slippage_sum_bps", "0.0"))
+                self._metrics["retry_count"] = int(existing.get("retry_count", "0"))
+        except Exception as e:
+            logger.debug("[Executor] Could not restore metrics from Redis: %s", e)
         if self._clob_adapter is None and not self.config.executor.paper_mode:
             raise ValueError("Executor requires clob_adapter when not in paper_mode")
         if self._clob_adapter is None:
@@ -171,8 +194,10 @@ class ExecutorAgent(BaseAgent):
         if not cycle_market_ids:
             logger.debug("[Executor] No markets to process")
             return
+        cycle_id = f"cycle_{int(time.time() * 1000)}"
         for market_id in cycle_market_ids:
             self._process_market(
+                cycle_id=cycle_id,
                 market_id=market_id,
                 now_ts=now_ts,
                 risk_state=risk_state,
@@ -181,6 +206,7 @@ class ExecutorAgent(BaseAgent):
                 min_buffer_bps=min_buffer_bps,
                 max_slip=max_slip,
             )
+        self._flush_metrics(now_ts)
 
     def _get_weights(self) -> LearnerWeights:
         try:
@@ -191,8 +217,20 @@ class ExecutorAgent(BaseAgent):
             logger.warning("[Executor] Failed to read learner weights: %s", e)
         return LearnerWeights(ta=1.0, narrative=0.0, learner=0.0)
 
+    def _write_settlement_latency(self, start_ms: int) -> None:
+        """Write settlement latency (signal-read to decision) to sorted set (AC-L-03)."""
+        latency_ms = int(time.monotonic() * 1000) - start_ms
+        try:
+            self.redis_ops.sorted_set_add(
+                metrics_latency_settlement(), {str(latency_ms): time.time()}
+            )
+            self.redis_ops.sorted_set_trim(metrics_latency_settlement(), 1000)
+        except Exception as e:
+            logger.warning("[Executor] Settlement latency write failed: %s", e)
+
     def _process_market(
         self,
+        cycle_id: str,
         market_id: str,
         now_ts: float,
         risk_state: RiskPortfolioState,
@@ -201,6 +239,8 @@ class ExecutorAgent(BaseAgent):
         min_buffer_bps: float,
         max_slip: float,
     ) -> None:
+        settlement_start_ms = int(time.monotonic() * 1000)
+
         # Per-market cycle guard: skip if already traded within cycle_interval_sec
         try:
             if self.redis_ops.string_get(executor_last_trade(market_id)):
@@ -217,39 +257,49 @@ class ExecutorAgent(BaseAgent):
         ta_signal = self._read_ta_signal(market_id)
         narrative_signal = self._read_narrative_signal(market_id)
 
-        fused = fuse_signal(ta_signal, narrative_signal, weights, min_conf)
+        with self.latency_writer.track_stage(cycle_id, "executor_agent", "signal_fusion"):
+            fused = fuse_signal(ta_signal, narrative_signal, weights, min_conf)
         if fused.direction is None:
             logger.debug("[Executor] %s abstain (confidence %.3f)", market_id, fused.confidence)
+            self._write_settlement_latency(settlement_start_ms)
             return
 
         if ta_signal is None:
             return
-        if not passes_consumption_rule(ta_signal.ev_after_costs_bps, min_buffer_bps):
-            reason = "ev_below_buffer"
-            self._rejection_counts[reason] = self._rejection_counts.get(reason, 0) + 1
-            cycle_total = sum(self._rejection_counts.values())
-            logger.warning(
-                "event=signal_rejected market_id=%s reason=%s ev_after_costs_bps=%.1f buffer=%.1f cycle_total=%d",
-                market_id, reason, ta_signal.ev_after_costs_bps, min_buffer_bps, cycle_total,
-            )
-            return
+        with self.latency_writer.track_stage(cycle_id, "executor_agent", "order_validation"):
+            if not passes_consumption_rule(ta_signal.ev_after_costs_bps, min_buffer_bps):
+                reason = "ev_below_buffer"
+                self._rejection_counts[reason] = self._rejection_counts.get(reason, 0) + 1
+                self._metrics["reject_count"] = int(self._metrics["reject_count"]) + 1
+                cycle_total = sum(self._rejection_counts.values())
+                logger.warning(
+                    "event=signal_rejected market_id=%s reason=%s ev_after_costs_bps=%.1f buffer=%.1f cycle_total=%d",
+                    market_id, reason, ta_signal.ev_after_costs_bps, min_buffer_bps, cycle_total,
+                )
+                self._write_settlement_latency(settlement_start_ms)
+                return
 
-        estimated_slippage_pct = 0.0  # Paper: no real book; tests inject via mock
-        if slippage_reject(estimated_slippage_pct, max_slip):
-            logger.warning(
-                "[Executor] %s slippage %.2f%% > max %.2f%% — reject",
-                market_id,
-                estimated_slippage_pct * 100,
-                max_slip * 100,
-            )
-            return
+            estimated_slippage_pct = 0.0  # Paper: no real book; tests inject via mock
+            if slippage_reject(estimated_slippage_pct, max_slip):
+                self._metrics["reject_count"] = int(self._metrics["reject_count"]) + 1
+                logger.warning(
+                    "[Executor] %s slippage %.2f%% > max %.2f%% — reject",
+                    market_id,
+                    estimated_slippage_pct * 100,
+                    max_slip * 100,
+                )
+                self._write_settlement_latency(settlement_start_ms)
+                return
 
         size = risk_state.max_size_pct * self._paper_capital_usd
         if size <= 0:
             logger.debug("[Executor] %s max_size_pct 0 — skip", market_id)
+            self._write_settlement_latency(settlement_start_ms)
             return
 
-        result = self._place_with_retry(market_id, fused.direction, size, ta_signal.order_intent.value)
+        with self.latency_writer.track_stage(cycle_id, "executor_agent", "execution"):
+            result = self._place_with_retry(market_id, fused.direction, size, ta_signal.order_intent.value)
+        self._write_settlement_latency(settlement_start_ms)
         if not result.success:
             logger.error("[Executor] %s place failed after retries: %s", market_id, result.error_message)
             self._alert_after_failure(market_id, result.error_message)
@@ -288,6 +338,7 @@ class ExecutorAgent(BaseAgent):
                 learner_weights_snapshot=_lw_snap,
             )
             self._position_tracker.store(position)
+            self._metrics["fill_count"] = int(self._metrics["fill_count"]) + 1
             logger.info(
                 "[Executor] Paper position opened %s dir=%s entry_odds=%.4f trade_id=%s",
                 market_id, fused.direction, entry_odds, trade_id,
@@ -330,6 +381,8 @@ class ExecutorAgent(BaseAgent):
         backoff_base = self.config.executor.retry_backoff_base_sec
         last_result: PlaceResult = PlaceResult(success=False, error_message="no attempt")
         for attempt in range(retry_max):
+            if attempt > 0:
+                self._metrics["retry_count"] = int(self._metrics["retry_count"]) + 1
             result = self._clob_adapter.place_order(market_id, direction, size, order_intent)
             if result.success:
                 return result
@@ -337,6 +390,19 @@ class ExecutorAgent(BaseAgent):
             if attempt < retry_max - 1:
                 time.sleep(backoff_base * (2 ** attempt))
         return last_result
+
+    def _flush_metrics(self, now_ts: float) -> None:
+        """Write in-memory metrics counters to executor:metrics Redis hash."""
+        try:
+            self.redis_ops.hash_set(executor_metrics(), {
+                "fill_count": str(int(self._metrics["fill_count"])),
+                "reject_count": str(int(self._metrics["reject_count"])),
+                "slippage_sum_bps": str(float(self._metrics["slippage_sum_bps"])),
+                "retry_count": str(int(self._metrics["retry_count"])),
+                "last_updated_ts": str(now_ts),
+            })
+        except Exception as e:
+            logger.warning("[Executor] Failed to flush metrics: %s", e)
 
     def _alert_after_failure(self, market_id: str, error_message: str | None) -> None:
         msg = (
@@ -432,6 +498,22 @@ class ExecutorAgent(BaseAgent):
                     market_id, e,
                 )
                 continue  # do NOT clear — retry next cycle
+
+            # AC-L-04: write hypothesis_ids and outcome to hypothesis_outcomes table
+            if self._storage_db is not None:
+                try:
+                    hyp_ids = getattr(position, "hypothesis_ids", None) or "[]"
+                    pnl_usdc = net_pnl * position.size
+                    self._storage_db.execute(
+                        """INSERT INTO hypothesis_outcomes
+                           (ts, cycle_id, hypothesis_ids, market_id, outcome, pnl_usdc)
+                           VALUES (?,?,?,?,?,?)""",
+                        (int(now_ts * 1000), position.trade_id, hyp_ids,
+                         market_id, outcome.value, pnl_usdc),
+                    )
+                    self._storage_db.commit()
+                except Exception as e:
+                    logger.warning("[Executor] hypothesis_outcomes write failed: %s", e)
 
             self._position_tracker.clear(market_id)
             logger.info(

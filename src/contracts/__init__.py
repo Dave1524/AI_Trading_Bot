@@ -41,6 +41,7 @@ from .hypothesis import (
     HYPOTHESIS_WYCKOFF_UPTHRUST,
     HYPOTHESIS_BOS_RETEST,
 )
+from .latency_event import LatencyEvent
 
 __all__ = [
     "MarketState",
@@ -91,4 +92,5 @@ __all__ = [
     "LearningImprovementMetric",
     "ReliabilityMetric",
     "DailyTradesMetric",
+    "LatencyEvent",
 ]

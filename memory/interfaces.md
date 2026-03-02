@@ -88,6 +88,10 @@ system_data_stale() → str                 # system:data_stale
 pipeline_active_market_ids() → str        # pipeline:active_market_ids
 paper_position(market_id) → str          # paper:position:{market_id}
 latency_events_stream() → str              # latency:events:stream
+metrics_latency_cycle() → str              # metrics:latency:cycle (sorted_set, capped 1000)  [PR-L/2026-03-02]
+metrics_latency_settlement() → str         # metrics:latency:settlement (sorted_set, capped 1000)  [PR-L/2026-03-02]
+risk_events() → str                        # risk:events (sorted_set, score=ts, capped 500)  [PR-K/2026-03-02]
+executor_metrics() → str                   # executor:metrics (hash: fill_count, reject_count, slippage_sum_bps, retry_count, last_updated_ts)  [PR-K/2026-03-02]
 
 ---
 
@@ -116,8 +120,9 @@ TechnicalAnalystAgent(config: GlobalConfig, redis_client: RedisClient)
 RiskManagerAgent(config: GlobalConfig, redis_client: RedisClient, capital_usd: float | None)
   AGENT_NAME = "risk"
   Reads: signal_ta, trade logs
-  Writes: risk_portfolio()
+  Writes: risk_portfolio(), risk_events()
   SLA: < 50ms
+  ._write_risk_event(market_id, reason, portfolio_exposure_pct, now_ts) → None  [PR-K/2026-03-02]
 
 ---
 
@@ -125,8 +130,10 @@ RiskManagerAgent(config: GlobalConfig, redis_client: RedisClient, capital_usd: f
 ExecutorAgent(config: GlobalConfig, redis_client: RedisClient, clob_adapter: ClobAdapter | None, storage_db: DatabaseManager | None)
   AGENT_NAME = "executor"
   Reads: signal_ta, signal_narrative, risk_portfolio, learner_weights_current, market_odds
-  Writes: trade:log:{trade_id}, paper:position:{market_id}
+  Writes: trade:log:{trade_id}, paper:position:{market_id}, executor_metrics()
   SLA: critical path < 500ms
+  ._metrics: dict — {fill_count, reject_count, slippage_sum_bps, retry_count}  [PR-K/2026-03-02]
+  ._flush_metrics(now_ts: float) → None  [PR-K/2026-03-02]
 
 ---
 
@@ -142,7 +149,9 @@ NarrativeDetectionAgent(config: GlobalConfig, redis_client: RedisClient, openrou
 MetaLearnerAgent(config: GlobalConfig, redis_client: RedisClient, storage_db: DatabaseManager | None)
   .run_monte_carlo_cycle() → tuple[float, float, bool]
   .run_baseline_backtest_cycle() → dict
+  ._append_history(w: LearnerWeights, trigger: str = "weight_update") → None  [PR-K/2026-03-02]
   NOTE: async 60s loop — never on critical path
+  NOTE: _append_history writes to learner_weight_history SQLite table when storage_db provided
 
 ---
 
@@ -242,3 +251,27 @@ GET /trade-log                   → list[TradeLogEntry]                  [route
 GET /trade-log/markets           → list[MarketSummaryRow]               [routes/trade_log.py]
 GET /trade-log/setups            → list[SetupSummaryRow]                [routes/trade_log.py]
 GET /trade-log/exit-reasons      → list[ExitReasonRow]                  [routes/trade_log.py]
+GET /api/metrics/latency/stats   → {cycle:{p50_ms,p95_ms,p99_ms,max_ms,sample_count}, settlement:{...}, sla_ms, sla_breach_count_last_100}  [routes/latency.py]  [PR-L/2026-03-02]
+GET /api/risk/events?limit=100&since_ts=<float> → {events:[{ts,market_id,reason,portfolio_exposure_pct}], count}  [routes/risk.py]  [PR-K/2026-03-02]
+GET /api/signal/narrative/{market_id} → {bias,confidence,summary,source} | 404  [routes/signal.py]  [PR-K/2026-03-02]
+GET /api/learner/weights/history?limit=50 → {history:[{ts,weights:{ta,narrative,learner},trigger}], count}  [routes/learner.py]  [PR-K/2026-03-02]
+GET /api/executor/metrics → {fill_count,reject_count,fill_rate,slippage_avg_bps,retry_count,last_updated_ts}  [routes/executor_metrics.py]  [PR-K/2026-03-02]
+GET /api/strategist/decisions?limit=50 → {decisions:[{ts,model,decisions,review_type,cost_usd}], count}  [routes/strategist.py]  [PR-K/2026-03-02]
+
+---
+
+## storage/schema.py
+HYPOTHESIS_OUTCOMES_TABLE — hypothesis_outcomes: id, ts (epoch_ms), cycle_id, hypothesis_ids (JSON), market_id, outcome, pnl_usdc  [PR-L/2026-03-02]
+Indexes: idx_hyp_outcomes_ts, idx_hyp_outcomes_market
+LEARNER_WEIGHT_HISTORY_TABLE — learner_weight_history: id, ts REAL, weights_json TEXT, trigger TEXT DEFAULT 'weight_update'  [PR-K/2026-03-02]
+Index: idx_learner_wh_ts
+
+---
+
+## storage/strategist_repo.py
+insert_strategist_decision(db, model, prompt_tokens, completion_tokens, cost_usd, prompt_summary, response_raw, decisions: list[dict], review_type) → int
+get_recent_decisions(db, limit=5) → list[dict]  (parses decisions_json → decisions key)
+insert_parameter_snapshot(db, source, parameter_path, old_value, new_value, reason) → None
+get_parameter_history(db, parameter_path=None, limit=50) → list[dict]
+insert_regime_history(db, regime, volatility_bucket, confidence, atr_pct=None) → None
+get_recent_regimes(db, limit=20) → list[dict]

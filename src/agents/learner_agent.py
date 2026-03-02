@@ -12,6 +12,8 @@ import time
 
 from agents.base import BaseAgent
 from config.schema import GlobalConfig
+from observability.latency_writer import LatencyWriter
+from storage.database import DatabaseManager
 from contracts import LearnerWeights
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
@@ -44,6 +46,9 @@ class MetaLearnerAgent(BaseAgent):
         super().__init__(name="learner", config=config, redis_client=redis_client)
         self._learning = config.learning
         self._storage_db = storage_db
+        self._latency_db = DatabaseManager(config.storage.sqlite_path)
+        self._latency_db.initialize()
+        self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
 
     def _initialize(self) -> None:
         """Ensure cold-start weights exist if key empty."""
@@ -94,9 +99,11 @@ class MetaLearnerAgent(BaseAgent):
 
     def run_cycle(self) -> None:
         """Read trade log, update weights (bounded), check circuit breaker (AC-05)."""
+        cycle_id = f"cycle_{int(time.time() * 1000)}"
         try:
-            since = now_timestamp() - LOOKBACK_SEC
-            logs = get_trade_logs_since(self.redis_ops, since, max_keys=500)
+            with self.latency_writer.track_stage(cycle_id, "learner_agent", "backtesting"):
+                since = now_timestamp() - LOOKBACK_SEC
+                logs = get_trade_logs_since(self.redis_ops, since, max_keys=500)
             if not logs:
                 return
 
@@ -126,11 +133,12 @@ class MetaLearnerAgent(BaseAgent):
                 return
 
             # Weight update (AC-04) with regime awareness
-            last_n = health.get("last_update_trade_count", 0)
-            result, new_last = compute_weight_update(current, logs, self.config, last_n, regime=regime)
+            with self.latency_writer.track_stage(cycle_id, "learner_agent", "weight_calibration"):
+                last_n = health.get("last_update_trade_count", 0)
+                result, new_last = compute_weight_update(current, logs, self.config, last_n, regime=regime)
             if result is not None:
                 self.redis_ops.hash_set(learner_weights_current(), result.to_redis_hash())
-                self._append_history(result)
+                self._append_history(result, trigger="weight_update")
 
                 # Compute richer health payload
                 sqlite_stats = self._get_sqlite_stats()
@@ -222,14 +230,25 @@ class MetaLearnerAgent(BaseAgent):
         except Exception as e:
             logger.warning("[learner] Revert failed: %s", e)
 
-    def _append_history(self, w: LearnerWeights) -> None:
+    def _append_history(self, w: LearnerWeights, trigger: str = "weight_update") -> None:
         try:
             raw = json.dumps(w.to_redis_hash())
             self.redis_ops.list_push(learner_weights_history(), raw)
             # Keep last 100 entries
             self.redis_ops.list_trim(learner_weights_history(), -100, -1)
         except Exception as e:
-            logger.debug("[learner] Append history: %s", e)
+            logger.debug("[learner] Append history Redis: %s", e)
+
+        if self._storage_db is not None:
+            try:
+                ts = now_timestamp()
+                self._storage_db.execute(
+                    "INSERT INTO learner_weight_history (ts, weights_json, trigger) VALUES (?, ?, ?)",
+                    (ts, raw, trigger),
+                )
+                self._storage_db.commit()
+            except Exception as e:
+                logger.debug("[learner] Append history SQLite: %s", e)
 
     def run_monte_carlo_cycle(self) -> tuple[float, float, bool]:
         """Run Monte Carlo for go-live gate. Call periodically or on demand."""

@@ -78,7 +78,7 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["learner:weights:history"] == "list"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 20
+        assert len(KEY_REGISTRY) == 25
 
     def test_system_data_stale_in_registry(self):
         assert KEY_REGISTRY["system:data_stale"] == "string"

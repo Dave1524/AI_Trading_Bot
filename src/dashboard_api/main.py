@@ -57,6 +57,24 @@ except Exception as e:
     logger.error(f"Failed to import signal routes: {e}")
     signal_routes = None
 
+try:
+    from dashboard_api.routes import latency as latency_routes
+except Exception as e:
+    logger.error(f"Failed to import latency routes: {e}")
+    latency_routes = None
+
+try:
+    from dashboard_api.routes import risk as risk_events_routes
+except Exception as e:
+    logger.error(f"Failed to import risk events routes: {e}")
+    risk_events_routes = None
+
+try:
+    from dashboard_api.routes import executor_metrics as executor_metrics_routes
+except Exception as e:
+    logger.error(f"Failed to import executor_metrics routes: {e}")
+    executor_metrics_routes = None
+
 app = FastAPI(
     title="PolyScalper Dashboard API",
     description="Real-time API for bot control, agent health, metrics, market data, and positions (SPEC-008)",
@@ -94,6 +112,12 @@ if docker_status:
     app.include_router(docker_status.router, prefix="/api", tags=["docker"])
 if signal_routes:
     app.include_router(signal_routes.router, prefix="/api", tags=["signal"])
+if latency_routes:
+    app.include_router(latency_routes.router, prefix="/api", tags=["latency"])
+if risk_events_routes:
+    app.include_router(risk_events_routes.router, prefix="/api", tags=["risk-events"])
+if executor_metrics_routes:
+    app.include_router(executor_metrics_routes.router, prefix="/api", tags=["executor-metrics"])
 
 # Strategist & Lifecycle routes
 try:

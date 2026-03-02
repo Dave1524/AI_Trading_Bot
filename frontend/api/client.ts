@@ -2,6 +2,8 @@
  * Centralized API client for dashboard
  */
 
+import type { LatencySummaryResponse, LatencyEventsResponse } from '../types'
+
 const API_BASE = '/api'
 
 export interface ApiResponse<T> {
@@ -72,4 +74,26 @@ export const API = {
   tradeContext: (id: string) => apiGet(`/trade-log/${id}/context`),
   tradeLogMarkets: () => apiGet('/trade-log/markets'),
   tradeLogSetups: () => apiGet('/trade-log/setups'),
+
+  // Latency observability
+  latencySummary: () => apiGet<LatencySummaryResponse>('/metrics/latency/summary'),
+  latencyEvents: (agent?: string, cycleId?: string) => {
+    const params = new URLSearchParams()
+    if (agent) params.set('agent', agent)
+    if (cycleId) params.set('cycle_id', cycleId)
+    const qs = params.toString()
+    return apiGet<LatencyEventsResponse>(`/metrics/latency${qs ? `?${qs}` : ''}`)
+  },
+
+  // PR K: Agent observability
+  riskEvents: (limit = 100, since_ts?: number) =>
+    apiGet(`/risk/events?limit=${limit}${since_ts != null ? `&since_ts=${since_ts}` : ''}`),
+  narrativeSignal: (marketId: string) =>
+    apiGet(`/signal/narrative/${marketId}`),
+  learnerWeightsHistory: (limit = 50) =>
+    apiGet(`/learner/weights/history?limit=${limit}`),
+  executorMetrics: () => apiGet('/executor/metrics'),
+  strategistDecisions: (limit = 50) =>
+    apiGet(`/strategist/decisions?limit=${limit}`),
+  exitReasons: () => apiGet('/trade-log/exit-reasons'),
 }

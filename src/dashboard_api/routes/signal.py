@@ -30,6 +30,26 @@ def _safe_hash(ops: Any, key: str) -> dict[str, str] | None:
     return data
 
 
+@router.get("/signal/narrative/{market_id}")
+def get_narrative_signal(market_id: str) -> dict[str, Any]:
+    """Return current narrative signal hash for a specific market.
+
+    AC-K-02: returns 404 when signal key is absent.
+    """
+    ops = get_redis_ops()
+    if ops is None:
+        raise HTTPException(status_code=503, detail="Redis unavailable")
+    data = ops.hash_get(f"signal:narrative:{market_id}")
+    if not data:
+        raise HTTPException(status_code=404, detail=f"No narrative signal for market {market_id!r}")
+    return {
+        "bias": data.get("bias"),
+        "confidence": _float(data.get("confidence")),
+        "summary": data.get("summary", ""),
+        "source": data.get("source"),
+    }
+
+
 @router.get("/signal/current")
 def get_current_signal() -> dict[str, Any]:
     """Aggregate all live bot state into a single response for the frontend."""

@@ -23,6 +23,12 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+markers = [
+    "slow: marks tests as slow (large simulations, sleep loops, docker) — skip with -m 'not slow'",
+    "integration: marks integration tests",
+    "e2e: marks end-to-end tests",
+    "canary: marks canary smoke tests that require live infrastructure",
+]
 
 [tool.coverage.run]
 source = ["src"]

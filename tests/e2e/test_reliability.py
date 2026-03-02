@@ -21,7 +21,6 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 
 from agents.executor_agent import ExecutorAgent
-from tests.conftest import redis_client, default_config
 
 
 def _seed_odds(redis_ops: RedisOperations, market_id: str, mid: float = 0.62) -> None:
@@ -55,6 +54,7 @@ def _seed_pipeline(redis_ops: RedisOperations, market_id: str) -> None:
     redis_ops.hash_set(learner_weights_current(), w.to_redis_hash())
 
 
+@pytest.mark.slow
 class TestReliability:
     """Phase 5 gate 6: 100 cycles complete with zero unrecoverable errors."""
 

@@ -12,6 +12,7 @@ from redis_layer.client import RedisClient
 from redis_layer.keys import (
     market_liquidity,
     pipeline_active_market_ids,
+    risk_events,
     risk_portfolio,
     signal_ta,
     system_data_stale,
@@ -23,6 +24,8 @@ from risk.trade_log_reader import get_trade_logs_since
 
 from agents.base import BaseAgent
 from alerting.sender import LogAlertSender
+from observability.latency_writer import LatencyWriter
+from storage.database import DatabaseManager
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,9 @@ class RiskManagerAgent(BaseAgent):
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._capital_usd = capital_usd if capital_usd is not None else DEFAULT_CAPITAL_USD
         self._market_ids: list[str] = []
+        self._latency_db = DatabaseManager(config.storage.sqlite_path)
+        self._latency_db.initialize()
+        self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
 
     def _initialize(self) -> None:
         """Load market list, validate risk config."""
@@ -81,6 +87,7 @@ class RiskManagerAgent(BaseAgent):
 
     def run_cycle(self) -> None:
         """One cycle: check stale, read TA signals, evaluate risk, write risk:portfolio."""
+        cycle_id = f"cycle_{int(time.time() * 1000)}"
         now_ts = time.time()
 
         # 1. Check data staleness
@@ -113,36 +120,38 @@ class RiskManagerAgent(BaseAgent):
             self._write_veto("no_markets", now_ts)
             return
         evaluated = False
-        for market_id in cycle_market_ids:
-            signal, snapshot = self._read_signal_and_liquidity(market_id)
-            if signal is None or snapshot is None:
-                continue
-            evaluated = True
+        with self.latency_writer.track_stage(cycle_id, "risk_agent", "eligibility_check"):
+            for market_id in cycle_market_ids:
+                signal, snapshot = self._read_signal_and_liquidity(market_id)
+                if signal is None or snapshot is None:
+                    continue
+                evaluated = True
 
-            # Open positions: MVP none (Executor not yet writing open orders)
-            open_positions: list[OpenPosition] = []
+                # Open positions: MVP none (Executor not yet writing open orders)
+                open_positions: list[OpenPosition] = []
 
-            # Proposed size from Kelly
-            proposed_size_pct = 0.0  # Evaluator will use Kelly from probability
+                # Proposed size from Kelly
+                proposed_size_pct = 0.0  # Evaluator will use Kelly from probability
 
-            state = evaluate_risk(
-                trade_logs_24h=trade_logs_24h,
-                trade_logs_15min=trade_logs_15min,
-                proposed_size_pct=proposed_size_pct,
-                probability=signal.probability,
-                available_liquidity_usd=snapshot.available_liquidity_usd,
-                capital_usd=self._capital_usd,
-                open_positions=open_positions,
-                now_ts=now_ts,
-                config=self.config,
-            )
-            if state.reason == "drawdown_circuit_breaker":
-                LogAlertSender().send(
-                    "drawdown_safe_mode",
-                    "Drawdown circuit breaker triggered; entering safe mode",
-                )
-            self._write_risk_portfolio(state)
-            break  # Evaluate first market only; overwrite each if multiple
+                with self.latency_writer.track_stage(cycle_id, "risk_agent", "risk_eval"):
+                    state = evaluate_risk(
+                        trade_logs_24h=trade_logs_24h,
+                        trade_logs_15min=trade_logs_15min,
+                        proposed_size_pct=proposed_size_pct,
+                        probability=signal.probability,
+                        available_liquidity_usd=snapshot.available_liquidity_usd,
+                        capital_usd=self._capital_usd,
+                        open_positions=open_positions,
+                        now_ts=now_ts,
+                        config=self.config,
+                    )
+                    if state.reason == "drawdown_circuit_breaker":
+                        LogAlertSender().send(
+                            "drawdown_safe_mode",
+                            "Drawdown circuit breaker triggered; entering safe mode",
+                        )
+                    self._write_risk_portfolio(state)
+                break  # Evaluate first market only; overwrite each if multiple
 
         if not evaluated:
             # No TA signals — write approved with 0 size (Executor abstains)
@@ -189,7 +198,8 @@ class RiskManagerAgent(BaseAgent):
             )
         return (signal, snapshot)
 
-    def _write_veto(self, reason: str, now_ts: float) -> None:
+    def _write_veto(self, reason: str, now_ts: float, market_id: str = "") -> None:
+        self._write_risk_event(market_id, reason, 0.0, now_ts)
         self._write_risk_portfolio(
             RiskPortfolioState(
                 status="veto",
@@ -198,6 +208,25 @@ class RiskManagerAgent(BaseAgent):
                 timestamp=now_ts,
             )
         )
+
+    def _write_risk_event(
+        self,
+        market_id: str,
+        reason: str,
+        portfolio_exposure_pct: float,
+        now_ts: float,
+    ) -> None:
+        """Append a veto/risk event to the risk:events sorted set (score=ts)."""
+        try:
+            member = json.dumps({
+                "market_id": market_id,
+                "reason": reason,
+                "portfolio_exposure_pct": portfolio_exposure_pct,
+            })
+            self.redis_ops.sorted_set_add(risk_events(), {member: now_ts})
+            self.redis_ops.sorted_set_trim(risk_events(), 500)
+        except Exception as e:
+            logger.warning("[Risk] Failed to write risk event: %s", e)
 
     def _write_risk_portfolio(self, state: RiskPortfolioState) -> None:
         try:

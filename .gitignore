@@ -18,6 +18,7 @@ env/
 .idea/
 .vscode/
 .cursor/
+!.cursor/cli.json
 *.swp
 *.swo
 

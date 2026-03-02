@@ -1,20 +1,31 @@
-.PHONY: test test-unit test-integration test-phase5-uat coverage lint clean run-local start tui logs migrate
+.PHONY: test test-unit test-integration test-slow test-all test-phase5-uat coverage lint clean run-local start tui logs migrate
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
+# Default: fast (unit + integration, parallel, no slow e2e)
 test:
-	$(PYTHON) -m pytest tests/ -v
+	$(PYTHON) -m pytest tests/unit/ tests/integration/ -n auto -q -m "not slow"
 
+# Unit tests only — fastest, use during active development
 test-unit:
-	$(PYTHON) -m pytest tests/unit/ -v
+	$(PYTHON) -m pytest tests/unit/ -n auto -q
 
+# Integration tests only
 test-integration:
-	$(PYTHON) -m pytest tests/integration/ -v
+	$(PYTHON) -m pytest tests/integration/ -n auto -q
+
+# Slow e2e tests (large simulations, sleep loops, docker) — run before PR/merge
+test-slow:
+	$(PYTHON) -m pytest tests/e2e/ -v -m "slow"
+
+# Full suite — CI only
+test-all:
+	$(PYTHON) -m pytest tests/ -n auto -q
 
 # Phase 5 UAT: Backtester & Executor (DOC-018, DOC-006 §4 Phase 5)
 test-phase5-uat:
-	$(PYTHON) -m pytest \
+	$(PYTHON) -m pytest -n auto \
 		tests/e2e/test_full_pipeline.py \
 		tests/e2e/test_paper_trading.py \
 		tests/e2e/test_monte_carlo.py \

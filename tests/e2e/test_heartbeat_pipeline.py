@@ -34,6 +34,7 @@ class HeartbeatTestAgent(BaseAgent):
 AGENT_NAMES = ["data_pipeline", "ta_agent", "risk_manager", "executor", "narrative", "learner"]
 
 
+@pytest.mark.slow
 class TestHeartbeatPipeline:
     def test_all_agents_publish_heartbeats(self, fake_redis_server):
         """AC-03: All agents write heartbeat to system:health:{agent}."""

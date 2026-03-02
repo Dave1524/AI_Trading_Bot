@@ -52,10 +52,17 @@ def redis_ops(redis_client):
     return RedisOperations(redis_client)
 
 
-@pytest.fixture
-def default_config(tmp_path):
-    """Load default configuration from the project's defaults.yaml."""
+@pytest.fixture(scope="session")
+def _base_config():
+    """Load config once per session (avoids repeated YAML file reads)."""
     return load_config()
+
+
+@pytest.fixture
+def default_config(_base_config):
+    """Per-test deepcopy of config so mutations don't bleed between tests."""
+    import copy
+    return copy.deepcopy(_base_config)
 
 
 @pytest.fixture

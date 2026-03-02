@@ -15,6 +15,8 @@ import time
 
 from agents.base import BaseAgent
 from config.schema import GlobalConfig, NarrativeAgentConfig
+from observability.latency_writer import LatencyWriter
+from storage.database import DatabaseManager
 from contracts.narrative_signal import BIAS_NEUTRAL, SOURCE_FALLBACK, NarrativeSignal
 from narrative.sentiment import analyze_sentiment
 from narrative.social_search import StubSocialSearch, SocialSearchInterface
@@ -47,6 +49,9 @@ class NarrativeDetectionAgent(BaseAgent):
         self._narrative_config: NarrativeAgentConfig = config.narrative_agent
         self._wrapper = openrouter_wrapper
         self._social_search = social_search or StubSocialSearch()
+        self._latency_db = DatabaseManager(config.storage.sqlite_path)
+        self._latency_db.initialize()
+        self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
 
     def _initialize(self) -> None:
         """Create OpenRouter wrapper if not injected (testability)."""
@@ -83,28 +88,31 @@ class NarrativeDetectionAgent(BaseAgent):
             logger.debug("[narrative] No market_ids or pipeline list; skipping cycle")
             return
 
+        cycle_id = f"cycle_{int(time.time() * 1000)}"
         for mid in market_ids:
             try:
-                self._analyze_market(mid)
+                self._analyze_market(cycle_id, mid)
             except Exception as e:
                 logger.error("[narrative] Error analyzing market %s: %s", mid, e)
 
-    def _analyze_market(self, market_id: str) -> None:
+    def _analyze_market(self, cycle_id: str, market_id: str) -> None:
         """Analyze a single market: build context, call LLM, write signal."""
         context = self._build_market_context(market_id)
 
-        signal = analyze_sentiment(
-            market_id=market_id,
-            market_context=context,
-            wrapper=self._wrapper,
-            config=self._narrative_config,
-        )
+        with self.latency_writer.track_stage(cycle_id, "narrative_agent", "sentiment_analysis"):
+            signal = analyze_sentiment(
+                market_id=market_id,
+                market_context=context,
+                wrapper=self._wrapper,
+                config=self._narrative_config,
+            )
 
-        write_narrative_signal(
-            redis_ops=self.redis_ops,
-            signal=signal,
-            ttl_sec=self._narrative_config.signal_ttl_sec,
-        )
+        with self.latency_writer.track_stage(cycle_id, "narrative_agent", "weight_update"):
+            write_narrative_signal(
+                redis_ops=self.redis_ops,
+                signal=signal,
+                ttl_sec=self._narrative_config.signal_ttl_sec,
+            )
 
     def _build_market_context(self, market_id: str) -> dict:
         """Read minimal market context from Redis for LLM prompt."""

@@ -17,7 +17,8 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 
 from agents.base import BaseAgent
-from .clob_client import fetch_clob_odds
+from observability.latency_writer import LatencyWriter
+from storage.database import DatabaseManager
 from .clob_ws_client import ClobWsClient
 from .polymarket_client import PolymarketClient
 from .price_feed_client import MultiAssetPriceFeedClient, PriceFeedClient
@@ -81,6 +82,9 @@ class PipelineAgent(BaseAgent):
         self._lifecycles: dict[str, MarketLifecycle] = {}
         # Legacy single lifecycle reference (used by tests / lifecycle write)
         self._lifecycle = MarketLifecycle()
+        self._latency_db = DatabaseManager(config.storage.sqlite_path)
+        self._latency_db.initialize()
+        self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
 
     def _initialize(self) -> None:
         """Start all price feed WebSockets and CLOB WebSocket."""
@@ -100,66 +104,76 @@ class PipelineAgent(BaseAgent):
 
     def run_cycle(self) -> None:
         """Fetch Polymarket + price, write Redis, update staleness."""
+        cycle_id = f"cycle_{int(time.time() * 1000)}"
         stale_threshold = self.config.risk.stale_data_threshold_sec
         now = time.time()
         is_stale = False
 
-        # 1. Fetch Polymarket data
-        try:
-            slug_contains = getattr(
-                self.config.data_pipeline, "market_slug_contains", None
-            ) or []
-            market_ids_override = self._market_ids if self._market_ids else None
+        # 1. Fetch Polymarket data (ingest)
+        with self.latency_writer.track_stage(cycle_id, "pipeline_agent", "ingest"):
+            try:
+                slug_contains = getattr(
+                    self.config.data_pipeline, "market_slug_contains", None
+                ) or []
+                market_ids_override = self._market_ids if self._market_ids else None
 
-            if market_ids_override:
-                markets_data = self._poly.fetch_active_markets(
-                    market_ids=market_ids_override,
-                )
-            else:
-                # Gamma /events with closed=false returns future markets first; the
-                # current live 5-min window is often excluded. Fetch current live
-                # by slug first, then merge with general /events fetch.
-                current_live: list = []
-                updown_prefixes = [
-                    s for s in slug_contains
-                    if s and "-updown-5m" in s.lower()
-                ]
-                if updown_prefixes:
-                    try:
-                        current_live = self._poly.fetch_current_live_markets(
-                            slug_prefixes=updown_prefixes,
-                            window_sec=300,
-                        )
-                    except Exception as e:
-                        logger.debug(
-                            "[Pipeline] fetch_current_live failed (non-critical): %s",
-                            e,
-                        )
-
-                if current_live:
-                    # Use only current+next 5-min windows; from_events returns future
-                    # markets (22h+) which would show as "next" instead of 9:40-9:45.
-                    markets_data = current_live
-                else:
-                    from_events = self._poly.fetch_active_markets(
-                        limit=100,
-                        market_ids=None,
-                        slug_contains=slug_contains if slug_contains else None,
+                if market_ids_override:
+                    markets_data = self._poly.fetch_active_markets(
+                        market_ids=market_ids_override,
                     )
-                    markets_data = from_events
-        except Exception as e:
-            logger.error("[Pipeline] Polymarket fetch failed: %s", e)
-            is_stale = True
-            markets_data = []
+                else:
+                    # Gamma /events with closed=false returns future markets first; the
+                    # current live 5-min window is often excluded. Fetch current live
+                    # by slug first, then merge with general /events fetch.
+                    current_live: list = []
+                    updown_prefixes = [
+                        s for s in slug_contains
+                        if s and "-updown-5m" in s.lower()
+                    ]
+                    if updown_prefixes:
+                        try:
+                            current_live = self._poly.fetch_current_live_markets(
+                                slug_prefixes=updown_prefixes,
+                                window_sec=300,
+                            )
+                        except Exception as e:
+                            logger.debug(
+                                "[Pipeline] fetch_current_live failed (non-critical): %s",
+                                e,
+                            )
 
-        # 2. Polymarket staleness: if we got data, use its timestamp
-        poly_ts = now
-        if markets_data:
-            poly_ts = max(m.timestamp for m in markets_data)
-        if now - poly_ts > stale_threshold and not is_stale:
-            is_stale = True
+                    if current_live:
+                        # Use only current+next 5-min windows; from_events returns future
+                        # markets (22h+) which would show as "next" instead of 9:40-9:45.
+                        markets_data = current_live
+                    else:
+                        from_events = self._poly.fetch_active_markets(
+                            limit=100,
+                            market_ids=None,
+                            slug_contains=slug_contains if slug_contains else None,
+                        )
+                        markets_data = from_events
+            except Exception as e:
+                logger.error("[Pipeline] Polymarket fetch failed: %s", e)
+                is_stale = True
+                markets_data = []
 
-        # 3. Multi-asset price feeds (optional - don't mark stale if unavailable)
+            # 2. Polymarket staleness: if we got data, use its timestamp
+            poly_ts = now
+            if markets_data:
+                poly_ts = max(m.timestamp for m in markets_data)
+            if now - poly_ts > stale_threshold and not is_stale:
+                is_stale = True
+
+        # 3. Multi-asset price feeds + CLOB + write odds (preprocessing)
+        with self.latency_writer.track_stage(cycle_id, "pipeline_agent", "preprocessing"):
+            self._run_pipeline_preprocessing(now, stale_threshold, markets_data)
+
+        # 4b. Publish active market IDs (publish)
+        with self.latency_writer.track_stage(cycle_id, "pipeline_agent", "publish"):
+            self._run_pipeline_publish(markets_data, now, is_stale)
+
+    def _run_pipeline_preprocessing(self, now: float, stale_threshold: float, markets_data: list) -> None:
         for asset in self._multi_price_feed.assets:
             price_pt = self._multi_price_feed.get_latest(asset)
             if price_pt:
@@ -179,8 +193,7 @@ class PipelineAgent(BaseAgent):
                     logger.debug("[Pipeline] HTF feed %s not available yet (non-critical)", asset)
 
         # 4. Write market odds, liquidity, and asset mapping
-        # PR F: CLOB WS primary, REST fallback, Gamma fallback. Skip CLOB for enable_order_book=False.
-        clob_url = getattr(self.config.data_pipeline, "clob_api_base_url", None) or "https://clob.polymarket.com"
+        # CLOB WebSocket only — no REST fallback; live odds from WS. Skip CLOB for enable_order_book=False.
         CLOB_MAX_SPREAD = 0.5  # Reject CLOB if spread > 50¢ (e.g. bid 0.01, ask 0.99)
         current_token_ids = {
             m.token_id for m in markets_data
@@ -197,31 +210,29 @@ class PipelineAgent(BaseAgent):
             self._last_subscribed_token_ids = current_token_ids.copy()
         for m in markets_data:
             clob = None
-            if getattr(m, "enable_order_book", True) and getattr(m, "token_id", None):
-                if self._clob_ws is not None:
-                    clob = self._clob_ws.get_odds(m.token_id)
-                if clob is None:
-                    clob = fetch_clob_odds(m.token_id, base_url=clob_url)
-                use_clob = clob and (clob.best_ask - clob.best_bid) <= CLOB_MAX_SPREAD
-                if use_clob:
-                    m.best_bid = clob.best_bid
-                    m.best_ask = clob.best_ask
-                    m.mid = clob.mid
-                    m.mid_price = clob.mid
-                    m.timestamp = clob.timestamp
-                elif clob:
-                    logger.debug(
-                        "[Pipeline] CLOB spread too wide (%.2f) for %s, using Gamma",
-                        clob.best_ask - clob.best_bid,
-                        m.market_id[:16],
-                    )
-                else:
-                    logger.debug("[Pipeline] CLOB fallback to Gamma for %s", m.market_id[:16])
+            if getattr(m, "enable_order_book", True) and getattr(m, "token_id", None) and self._clob_ws is not None:
+                clob = self._clob_ws.get_odds(m.token_id)
+            use_clob = clob and (clob.best_ask - clob.best_bid) <= CLOB_MAX_SPREAD
+            if use_clob:
+                m.best_bid = clob.best_bid
+                m.best_ask = clob.best_ask
+                m.mid = clob.mid
+                m.mid_price = clob.mid
+                m.timestamp = clob.timestamp
+            elif clob:
+                logger.debug(
+                    "[Pipeline] CLOB spread too wide (%.2f) for %s, using Gamma",
+                    clob.best_ask - clob.best_bid,
+                    m.market_id[:16],
+                )
+            else:
+                logger.debug("[Pipeline] No CLOB from WS for %s, using Gamma", m.market_id[:16])
             self._write_market_odds(m)
             self._write_market_liquidity(m)
             if m.asset:
                 self.redis_ops.string_set(f"market:{m.market_id}:asset", m.asset)
 
+    def _run_pipeline_publish(self, markets_data: list, now: float, is_stale: bool) -> None:
         # 4b. Publish active market IDs so TA/Risk/Executor can use them when config market_ids is empty
         active_ids = [m.market_id for m in markets_data]
         self.redis_ops.string_set(

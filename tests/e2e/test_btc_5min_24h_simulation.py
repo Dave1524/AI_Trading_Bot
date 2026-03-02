@@ -79,6 +79,7 @@ def _setup_market(redis_ops, market_id):
     })
 
 
+@pytest.mark.slow
 class TestBtc5Min24hSimulation:
     def test_12_market_cycles(self, redis_client, redis_ops, db):
         """Simulate 12 complete market cycles (1 hour).

@@ -92,6 +92,31 @@ def paper_position(market_id: str) -> str:
     return f"paper:position:{market_id}"
 
 
+def latency_events_stream() -> str:
+    """Redis Stream for agent latency events (rolling 1000-entry window)."""
+    return "latency:events"
+
+
+def risk_events() -> str:
+    """Sorted set of risk veto events (score=ts). Keep last 500."""
+    return "risk:events"
+
+
+def executor_metrics() -> str:
+    """Hash of executor fill/reject/slippage counters."""
+    return "executor:metrics"
+
+
+def metrics_latency_cycle() -> str:
+    """Sorted set: member=latency_ms (str), score=epoch_ts. Capped at 1000."""
+    return "metrics:latency:cycle"
+
+
+def metrics_latency_settlement() -> str:
+    """Sorted set: member=latency_ms (str), score=epoch_ts. Capped at 1000."""
+    return "metrics:latency:settlement"
+
+
 # Registry: pattern -> Redis type (for documentation and validation)
 KEY_REGISTRY: dict[str, str] = {
     "pipeline:active_market_ids": "string",
@@ -114,4 +139,9 @@ KEY_REGISTRY: dict[str, str] = {
     "market:{id}:resolution": "string",
     "executor:last_trade:{market_id}": "string",
     "paper:position:{market_id}": "hash",
+    "latency:events": "stream",
+    "risk:events": "sorted_set",
+    "executor:metrics": "hash",
+    "metrics:latency:cycle": "sorted_set",
+    "metrics:latency:settlement": "sorted_set",
 }

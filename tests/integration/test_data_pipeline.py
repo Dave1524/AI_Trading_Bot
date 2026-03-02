@@ -3,7 +3,6 @@
 import copy
 import json
 import time
-from unittest.mock import patch, MagicMock
 
 import pytest
 from config.loader import load_config
@@ -148,25 +147,37 @@ def test_pipeline_clob_overlay_when_available(
     mock_polymarket_with_token_id,
     mock_price_feed,
 ):
-    """PR F: When CLOB returns data, Redis odds reflect CLOB values."""
-    with patch("data_pipeline.pipeline_agent.fetch_clob_odds") as mock_clob:
-        mock_clob.return_value = MagicMock(
-            best_bid=0.62,
-            best_ask=0.64,
-            mid=0.63,
-            timestamp=time.time(),
-        )
-        agent = PipelineAgent(
-            config=pipeline_config_no_ws,
-            redis_client=redis_client,
-            polymarket_client=mock_polymarket_with_token_id,
-            price_feed_client=mock_price_feed,
-        )
-        agent._initialize()
-        try:
-            agent.run_cycle()
-        finally:
-            agent._cleanup()
+    """When CLOB WS returns data, Redis odds reflect CLOB values (WebSocket only, no REST)."""
+    from data_pipeline.clob_client import ClobOdds
+    from data_pipeline.clob_ws_client import ClobWsClient
+
+    class MockClobWs(ClobWsClient):
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def get_odds(self, token_id):
+            if token_id == "0xtoken_yes_123":
+                return ClobOdds(best_bid=0.62, best_ask=0.64, mid=0.63, timestamp=time.time())
+            return None
+
+    cfg = copy.deepcopy(pipeline_config_no_ws)
+    cfg.data_pipeline.clob_ws_enabled = True
+    mock_ws = MockClobWs()
+    agent = PipelineAgent(
+        config=cfg,
+        redis_client=redis_client,
+        polymarket_client=mock_polymarket_with_token_id,
+        price_feed_client=mock_price_feed,
+        clob_ws_client=mock_ws,
+    )
+    agent._initialize()
+    try:
+        agent.run_cycle()
+    finally:
+        agent._cleanup()
 
     ops = RedisOperations(redis_client)
     odds = ops.hash_get(market_odds("cond_clob_1"))
@@ -181,21 +192,37 @@ def test_pipeline_gamma_fallback_when_clob_spread_too_wide(
     mock_polymarket_with_token_id,
     mock_price_feed,
 ):
-    """When CLOB returns edge-of-book (0.01/0.99), use Gamma instead."""
+    """When CLOB WS returns edge-of-book (0.01/0.99), use Gamma instead."""
     from data_pipeline.clob_client import ClobOdds
-    with patch("data_pipeline.pipeline_agent.fetch_clob_odds") as mock_clob:
-        mock_clob.return_value = ClobOdds(best_bid=0.01, best_ask=0.99, mid=0.5, timestamp=0)
-        agent = PipelineAgent(
-            config=pipeline_config_no_ws,
-            redis_client=redis_client,
-            polymarket_client=mock_polymarket_with_token_id,
-            price_feed_client=mock_price_feed,
-        )
-        agent._initialize()
-        try:
-            agent.run_cycle()
-        finally:
-            agent._cleanup()
+    from data_pipeline.clob_ws_client import ClobWsClient
+
+    class MockClobWs(ClobWsClient):
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def get_odds(self, token_id):
+            if token_id == "0xtoken_yes_123":
+                return ClobOdds(best_bid=0.01, best_ask=0.99, mid=0.5, timestamp=0)
+            return None
+
+    cfg = copy.deepcopy(pipeline_config_no_ws)
+    cfg.data_pipeline.clob_ws_enabled = True
+    mock_ws = MockClobWs()
+    agent = PipelineAgent(
+        config=cfg,
+        redis_client=redis_client,
+        polymarket_client=mock_polymarket_with_token_id,
+        price_feed_client=mock_price_feed,
+        clob_ws_client=mock_ws,
+    )
+    agent._initialize()
+    try:
+        agent.run_cycle()
+    finally:
+        agent._cleanup()
 
     ops = RedisOperations(redis_client)
     odds = ops.hash_get(market_odds("cond_clob_1"))
@@ -210,20 +237,18 @@ def test_pipeline_gamma_fallback_when_clob_fails(
     mock_polymarket_with_token_id,
     mock_price_feed,
 ):
-    """PR F: When CLOB fails, Redis odds use Gamma values."""
-    with patch("data_pipeline.pipeline_agent.fetch_clob_odds") as mock_clob:
-        mock_clob.return_value = None  # CLOB failure
-        agent = PipelineAgent(
-            config=pipeline_config_no_ws,
-            redis_client=redis_client,
-            polymarket_client=mock_polymarket_with_token_id,
-            price_feed_client=mock_price_feed,
-        )
-        agent._initialize()
-        try:
-            agent.run_cycle()
-        finally:
-            agent._cleanup()
+    """When CLOB WS has no data (or WS disabled), Redis odds use Gamma values."""
+    agent = PipelineAgent(
+        config=pipeline_config_no_ws,
+        redis_client=redis_client,
+        polymarket_client=mock_polymarket_with_token_id,
+        price_feed_client=mock_price_feed,
+    )
+    agent._initialize()
+    try:
+        agent.run_cycle()
+    finally:
+        agent._cleanup()
 
     ops = RedisOperations(redis_client)
     odds = ops.hash_get(market_odds("cond_clob_1"))
@@ -256,13 +281,13 @@ def test_pipeline_not_stale_when_no_price(
     assert ops.string_get(system_data_stale()) == "0"
 
 
-def test_pipeline_clob_ws_primary_when_available(
+def test_pipeline_clob_ws_only_used_for_odds(
     redis_client,
     pipeline_config_no_ws,
     mock_polymarket_with_token_id,
     mock_price_feed,
 ):
-    """When CLOB WS client returns odds, use them (REST not called)."""
+    """When CLOB WS client returns odds, use them (WebSocket only, no REST fallback)."""
     from data_pipeline.clob_client import ClobOdds
     from data_pipeline.clob_ws_client import ClobWsClient
 
@@ -281,27 +306,23 @@ def test_pipeline_clob_ws_primary_when_available(
     cfg = copy.deepcopy(pipeline_config_no_ws)
     cfg.data_pipeline.clob_ws_enabled = True
     mock_ws = MockClobWs()
-
-    with patch("data_pipeline.pipeline_agent.fetch_clob_odds") as mock_rest:
-        mock_rest.return_value = None
-        agent = PipelineAgent(
-            config=cfg,
-            redis_client=redis_client,
-            polymarket_client=mock_polymarket_with_token_id,
-            price_feed_client=mock_price_feed,
-            clob_ws_client=mock_ws,
-        )
-        agent._initialize()
-        try:
-            agent.run_cycle()
-        finally:
-            agent._cleanup()
+    agent = PipelineAgent(
+        config=cfg,
+        redis_client=redis_client,
+        polymarket_client=mock_polymarket_with_token_id,
+        price_feed_client=mock_price_feed,
+        clob_ws_client=mock_ws,
+    )
+    agent._initialize()
+    try:
+        agent.run_cycle()
+    finally:
+        agent._cleanup()
 
     ops = RedisOperations(redis_client)
     odds = ops.hash_get(market_odds("cond_clob_1"))
     assert float(odds["best_bid"]) == 0.70
     assert float(odds["best_ask"]) == 0.72
-    mock_rest.assert_not_called()
 
 
 def test_pipeline_enable_order_book_false_uses_gamma_only(
@@ -331,22 +352,19 @@ def test_pipeline_enable_order_book_false_uses_gamma_only(
         def fetch_active_markets(self, limit=100, market_ids=None, slug_contains=None):
             return [market_no_clob]
 
-    with patch("data_pipeline.pipeline_agent.fetch_clob_odds") as mock_clob:
-        mock_clob.return_value = MagicMock(best_bid=0.99, best_ask=0.99, mid=0.99, timestamp=0)
-        agent = PipelineAgent(
-            config=pipeline_config_no_ws,
-            redis_client=redis_client,
-            polymarket_client=MockPoly(),
-            price_feed_client=mock_price_feed,
-        )
-        agent._initialize()
-        try:
-            agent.run_cycle()
-        finally:
-            agent._cleanup()
+    agent = PipelineAgent(
+        config=pipeline_config_no_ws,
+        redis_client=redis_client,
+        polymarket_client=MockPoly(),
+        price_feed_client=mock_price_feed,
+    )
+    agent._initialize()
+    try:
+        agent.run_cycle()
+    finally:
+        agent._cleanup()
 
     ops = RedisOperations(redis_client)
     odds = ops.hash_get(market_odds("cond_no_clob"))
     assert float(odds["best_bid"]) == 0.45
     assert float(odds["best_ask"]) == 0.48
-    mock_clob.assert_not_called()

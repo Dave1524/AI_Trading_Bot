@@ -3,6 +3,8 @@ import './App.css'
 import { CommandCenter } from './views/CommandCenter'
 import { PolymarketView } from './views/PolymarketView'
 import { ChartsView } from './views/ChartsView'
+import { LatencyView } from './views/LatencyView'
+import { AgentObservabilityView } from './views/AgentObservabilityView'
 import { useBotControl, useBotStatus } from './hooks/useBotControl'
 import type { ViewType, BotState } from './types'
 
@@ -104,6 +106,8 @@ function App() {
             { id: 'command' as ViewType, label: 'Command Center' },
             { id: 'polymarket' as ViewType, label: 'Polymarket' },
             { id: 'charts' as ViewType, label: 'Charts' },
+            { id: 'latency' as ViewType, label: 'Latency' },
+            { id: 'agents' as ViewType, label: 'Agents' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -153,6 +157,8 @@ function App() {
         )}
         {activeView === 'polymarket' && <PolymarketView botState={botState} paperMode={paperMode} />}
         {activeView === 'charts' && <ChartsView />}
+        {activeView === 'latency' && <LatencyView />}
+        {activeView === 'agents' && <AgentObservabilityView />}
       </div>
 
       {/* Error Toast */}

@@ -24,6 +24,7 @@ def _docker_available() -> bool:
         return False
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not _docker_available(), reason="Docker compose not available")
 def test_docker_compose_up_redis_and_agents():
     """AC-01: docker compose up -d brings up Redis and agent services."""
