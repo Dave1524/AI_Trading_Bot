@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { TradingViewChart } from '../components/TradingViewChart'
 import { EquityCurve } from '../components/EquityCurve'
 import { TradeDetailModal } from '../components/TradeDetailModal'
@@ -7,6 +7,7 @@ import { SetupPerformanceTab } from '../components/SetupPerformanceTab'
 import { useHealth } from '../hooks/useHealth'
 import { useMetrics } from '../hooks/useMetrics'
 import { useTrades } from '../hooks/useTrades'
+import { useTradeLogDiagnostics } from '../hooks/useTradeLogDiagnostics'
 import { useMarketData } from '../hooks/useMarketData'
 import { useSystemLogs } from '../hooks/useSystemLogs'
 import { useTradeEvents } from '../hooks/useTradeEvents'
@@ -39,6 +40,7 @@ export function CommandCenter({ botState, dockerStatus, onBotToggle }: CommandCe
   const health = useHealth()
   const metrics = useMetrics()
   const trades = useTrades()
+  const tradeLogDiagnostics = useTradeLogDiagnostics(30_000)
   const marketData = useMarketData('BTC', selectedTimeframe)
   const systemLogs = useSystemLogs(100, 'info')
   const tradeEvents = useTradeEvents(20)
@@ -77,6 +79,8 @@ export function CommandCenter({ botState, dockerStatus, onBotToggle }: CommandCe
   const winRate = metrics.data?.metrics?.win_rate?.win_rate_pct ?? 0
   const pnl = metrics.data?.metrics?.profitability?.net_pnl_usd ?? 0
   const tradesCount = trades.data?.count ?? 0
+  const tradeSource = trades.data?._meta?.source ?? null
+  const diag = tradeLogDiagnostics.data
 
   const statusColor = {
     stopped: '#6b7280',
@@ -85,8 +89,25 @@ export function CommandCenter({ botState, dockerStatus, onBotToggle }: CommandCe
     stopping: '#f59e0b',
   }
 
+  const [lastFetchTime, setLastFetchTime] = useState<string>('—')
+  useEffect(() => {
+    if (trades.data != null || tradeLogDiagnostics.data != null) {
+      setLastFetchTime(new Date().toLocaleTimeString())
+    }
+  }, [trades.data, tradeLogDiagnostics.data])
+
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr 300px', gap: 1, height: '100%', background: '#1b2332' }}>
+      {/* Debug info strip — DEV only */}
+      {import.meta.env.DEV && (
+        <div className="debug-strip" style={{ gridColumn: '1 / -1' }}>
+          <span>API /api → :8000</span>
+          <span>Trades: {trades.data?.count ?? '—'} (source: {trades.data?._meta?.source ?? '—'})</span>
+          <span>Diagnostics: Redis={tradeLogDiagnostics.data?.redis_key_count ?? '—'} SQLite={tradeLogDiagnostics.data?.sqlite_total ?? '—'}</span>
+          <span>Last fetch: {lastFetchTime}</span>
+          {trades.error != null && <span className="debug-strip-error">{String(trades.error)}</span>}
+        </div>
+      )}
       {/* LEFT: Bot Control + Agents */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 1, background: '#1b2332' }}>
         {/* Master Control */}
@@ -141,6 +162,34 @@ export function CommandCenter({ botState, dockerStatus, onBotToggle }: CommandCe
                   <div style={{ fontSize: 16, fontWeight: 700, color: stat.color }}>{stat.value}</div>
                 </div>
               ))}
+            </div>
+
+            {/* Trade log source: so we can see if data is from Redis or SQLite */}
+            <div style={{ width: '100%', padding: '6px 10px', background: '#161b22', borderRadius: 4 }}>
+              <div style={{ fontSize: 9, color: '#4a5568', marginBottom: 2, textTransform: 'uppercase', letterSpacing: 0.5 }}>Trade log</div>
+              <div style={{ fontSize: 11, color: tradesCount > 0 ? '#c9d1d9' : '#6b7280' }}>
+                {trades.loading ? 'Loading…' : tradeSource
+                  ? `${tradesCount} trades from ${tradeSource}`
+                  : tradesCount > 0
+                    ? `${tradesCount} trades`
+                    : 'No trades yet'}
+              </div>
+            </div>
+
+            {/* Trade pipeline diagnostics: Redis keys, SQLite rows, last API response */}
+            <div style={{ width: '100%', padding: '6px 10px', background: '#0d1117', borderRadius: 4, border: '1px solid #1b2332' }}>
+              <div style={{ fontSize: 9, color: '#4a5568', marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.5 }}>Pipeline</div>
+              {tradeLogDiagnostics.loading && !diag ? (
+                <div style={{ fontSize: 10, color: '#6b7280' }}>Checking…</div>
+              ) : diag ? (
+                <div style={{ fontSize: 10, color: '#8b949e', fontFamily: 'monospace' }}>
+                  <div>Redis: {diag.redis_key_count ?? (diag.redis_error ? `err` : '—')} keys</div>
+                  <div>SQLite: {diag.sqlite_total ?? (diag.sqlite_error ? `err` : '—')} rows</div>
+                  <div>API last: {diag.last_response?.count ?? '—'} from {diag.last_response?.source ?? '—'}</div>
+                </div>
+              ) : (
+                <div style={{ fontSize: 10, color: '#6b7280' }}>—</div>
+              )}
             </div>
 
             {/* Equity Curve */}

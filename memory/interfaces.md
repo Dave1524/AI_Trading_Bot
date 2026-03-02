@@ -254,6 +254,7 @@ GET /metrics                     → {timestamp, metrics}                 [route
 GET /positions                   → {risk_portfolio, status}             [routes/positions.py]
 GET /learner                     → {weights, health}                    [routes/learner.py]
 GET /signal/current              → live bot state snapshot              [routes/signal.py]
+_get_storage_db() → DatabaseManager  (path-guard: re-creates if config.storage.sqlite_path changes; no lru_cache)  [routes/trade_log.py]  [PR-Q/2026-03-02]
 GET /trade-log                   → list[TradeLogEntry]                  [routes/trade_log.py]
 GET /trade-log/markets           → list[MarketSummaryRow]               [routes/trade_log.py]
 GET /trade-log/setups            → list[SetupSummaryRow]                [routes/trade_log.py]

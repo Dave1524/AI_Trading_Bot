@@ -151,3 +151,19 @@ a {
 a:hover {
   text-decoration: underline;
 }
+
+/* Debug strip — DEV only (CommandCenter) */
+.debug-strip {
+  background: #0f172a;
+  color: #64748b;
+  font-size: 11px;
+  font-family: monospace;
+  padding: 3px 12px;
+  border-bottom: 1px solid #1e293b;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.debug-strip-error {
+  color: #f87171;
+}

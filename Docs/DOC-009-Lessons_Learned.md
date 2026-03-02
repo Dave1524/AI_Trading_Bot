@@ -24,6 +24,12 @@ No new lessons — implementation matched brief. Settlement test required settin
 
 ---
 
+## PR-Q — Docker SQLite volume fix + DB handle guard (2026-03-02)
+
+No new lessons — implementation matched brief. Unit tests for path-guard mutate module-level `_db_instance` and `_db_configured_path` and patch `load_config` to assert re-creation on path change.
+
+---
+
 ## S-000 — Architecture foundation
 
 ✓ Contracts first → single import source; fakeredis + conftest avoids real Redis  

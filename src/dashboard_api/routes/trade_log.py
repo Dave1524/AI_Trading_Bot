@@ -1,6 +1,5 @@
 """Trade log endpoints — SQLite aggregation + Redis recent events."""
 
-from functools import lru_cache
 import logging
 import time
 from datetime import datetime
@@ -49,12 +48,19 @@ def _get_redis_ops() -> RedisOperations:
     return RedisOperations(client)
 
 
-@lru_cache(maxsize=1)
+_db_instance: DatabaseManager | None = None
+_db_configured_path: str | None = None
+
+
 def _get_storage_db() -> DatabaseManager:
+    global _db_instance, _db_configured_path
     config = load_config()
-    db = DatabaseManager(config.storage.sqlite_path)
-    db.initialize()
-    return db
+    path = config.storage.sqlite_path
+    if _db_instance is None or _db_configured_path != path:
+        _db_instance = DatabaseManager(path)
+        _db_instance.initialize()
+        _db_configured_path = path
+    return _db_instance
 
 
 @router.get("/trade-log/markets", response_model=list[MarketSummaryRow])

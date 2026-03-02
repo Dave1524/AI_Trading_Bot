@@ -124,6 +124,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # Mount project directory so compose can access Dockerfile and build context
       - .:/workspace:ro
+      # Share SQLite DB with executor/learner/strategist (same volume as writers)
+      - sqlite_data:/workspace/data
     restart: on-failure
 
 volumes:
