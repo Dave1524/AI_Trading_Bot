@@ -29,7 +29,7 @@ GlobalConfig  — top-level config dataclass containing:
   .llm: LLMConfig              (llm_daily_spend_cap_usd, llm_timeout_sec, llm_fallback)
   .redis: RedisConfig          (host, port, db, password, socket_timeout)
   .data_pipeline: DataPipelineConfig  (gamma_api_base_url, clob_api_base_url, market_ids)
-  .executor: ExecutorConfig    (paper_mode, retry_max, paper_capital_usd)
+  .executor: ExecutorConfig    (paper_mode, retry_max, paper_capital_usd, paper_dev_min_ticket_usd=0)  [PR-R/2026-03-02]
   .storage: StorageConfig      (sqlite_path, enabled)
   .ta: TAAgentConfig           (rsi_period, ema_fast_period, contrarian_enabled, max_latency_ms)
   .narrative: NarrativeAgentConfig  (loop_interval_sec, max_analysis_latency_ms, signal_ttl_sec, enabled)
@@ -141,6 +141,7 @@ ExecutorAgent(config: GlobalConfig, redis_client: RedisClient, clob_adapter: Clo
   ._metrics: dict — {fill_count, reject_count, slippage_sum_bps, retry_count}  [PR-K/2026-03-02]
   ._flush_metrics(now_ts: float) → None  [PR-K/2026-03-02]
   ._run_smoke_test() → None  [PR-O/2026-03-02] — Write one synthetic smoke-test TradeLog via normal write path when SMOKE_TEST=1.
+  Min-ticket floor (PR-R): when paper_mode=True, paper_dev_min_ticket_usd>0, risk approved, max_size_pct=0 → use size=paper_dev_min_ticket_usd (USD); never in live mode.
 
 ---
 

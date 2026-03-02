@@ -31,6 +31,9 @@ learning:
   circuit_breaker_win_rate_drop_pct: 0.10   # 10% drop triggers revert
   circuit_breaker_stable_trades_to_resume: 20
   hold_out_fraction: 0.2              # 20% for overfitting check
+  per_setup_weights_enabled: true
+  cost_model_slippage_validation_enabled: true
+  cost_model_slippage_tolerance_pct: 20.0
 
 system:
   cycle_interval_sec: 300              # 5-minute decision cycle
@@ -112,6 +115,9 @@ ta_agent:
   htf_ema_fast_period: 9
   htf_ema_slow_period: 21
   htf_bias_max_delta: 0.03          # max probability shift from HTF bias
+  ta_calibration_enabled: true
+  ta_calibration_window: 200
+  ta_calibration_buckets: 10
 
 narrative_agent:
   loop_interval_sec: 30                    # async loop every 30s (FR-02)
@@ -121,6 +127,7 @@ narrative_agent:
   sentiment_temperature: 0.3               # low creativity for classification
   signal_ttl_sec: 90                       # 3x loop interval; stale signals expire
   enabled: true                            # can disable entire agent
+  narrative_min_trades_for_activation: 10
 
 # SPEC-004: Trader/Executor
 executor:
@@ -129,6 +136,7 @@ executor:
   retry_backoff_base_sec: 1.0              # exponential backoff base
   paper_capital_usd: 1000.0               # simulated capital for paper position sizing ($)
   stale_position_max_age_sec: 600         # PR E: startup cleanup threshold (2× time_horizon)
+  paper_dev_min_ticket_usd: 0.0           # DEV ONLY: min ticket floor for paper warmup; 0 = disabled
 
 hypotheses:
   odds_lag_min_move_bps: 10.0

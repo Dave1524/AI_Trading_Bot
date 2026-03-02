@@ -38,6 +38,9 @@ class LearningConfig:
     circuit_breaker_win_rate_drop_pct: float = 0.10
     circuit_breaker_stable_trades_to_resume: int = 20
     hold_out_fraction: float = 0.2
+    per_setup_weights_enabled: bool = True
+    cost_model_slippage_validation_enabled: bool = True
+    cost_model_slippage_tolerance_pct: float = 20.0
 
 
 @dataclass
@@ -155,6 +158,9 @@ class TAAgentConfig:
     htf_ema_fast_period: int = 9
     htf_ema_slow_period: int = 21
     htf_bias_max_delta: float = 0.03
+    ta_calibration_enabled: bool = True
+    ta_calibration_window: int = 200
+    ta_calibration_buckets: int = 10
 
 
 @dataclass
@@ -192,6 +198,7 @@ class NarrativeAgentConfig:
     sentiment_temperature: float = 0.3      # Low creativity for classification
     signal_ttl_sec: int = 90                # 3x loop interval; stale signals expire
     enabled: bool = True                    # Can disable entire agent
+    narrative_min_trades_for_activation: int = 10
 
 
 @dataclass
@@ -203,6 +210,8 @@ class ExecutorConfig:
     paper_capital_usd: float = 1000.0        # Simulated capital for paper sizing ($)
     # PR E: max age (sec) for paper positions at startup cleanup; default 2× time_horizon
     stale_position_max_age_sec: int = 600
+    # PR-R: When > 0 and paper_mode=True, min ticket (USD) when risk approves but Kelly=0. Never in live.
+    paper_dev_min_ticket_usd: float = 0.0
 
 
 @dataclass

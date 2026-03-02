@@ -30,6 +30,12 @@ No new lessons — implementation matched brief. Unit tests for path-guard mutat
 
 ---
 
+## PR-R — Paper+dev min-ticket floor (2026-03-02)
+
+✓ Use `caplog.set_level(logging.INFO)` in tests that assert on `logger.info` (e.g. `event=min_ticket_floor_applied`); default capture can be WARNING-only.
+
+---
+
 ## S-000 — Architecture foundation
 
 ✓ Contracts first → single import source; fakeredis + conftest avoids real Redis  

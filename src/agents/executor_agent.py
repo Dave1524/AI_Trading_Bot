@@ -411,7 +411,19 @@ class ExecutorAgent(BaseAgent):
                 return
 
         size = risk_state.max_size_pct * self._paper_capital_usd
-        if size <= 0:
+        floor_usd = getattr(self.config.executor, "paper_dev_min_ticket_usd", 0.0)
+        if (
+            size <= 0
+            and self.config.executor.paper_mode
+            and risk_state.status == "approved"
+            and floor_usd > 0
+        ):
+            size = floor_usd
+            logger.info(
+                "event=min_ticket_floor_applied market_id=%s floor_usd=%.2f run_trace_id=%s",
+                market_id, floor_usd, os.environ.get("RUN_TRACE_ID", "?"),
+            )
+        elif size <= 0:
             run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
             self._skipped_size_zero += 1
             logger.warning(
