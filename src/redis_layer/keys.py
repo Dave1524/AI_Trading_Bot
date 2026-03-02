@@ -32,6 +32,16 @@ def trade_log(trade_id: str) -> str:
     return f"trade:log:{trade_id}"
 
 
+def trade_pending(market_id: str) -> str:
+    """Hash: lightweight pending position snapshot for dashboard visibility.
+
+    Written at paper position open; deleted at settlement.
+    Fields: trade_id, market_id, direction, size, entry_odds,
+            entry_time, setup_id, order_intent, status='open'
+    """
+    return f"trade:pending:{market_id}"
+
+
 def learner_weights_current() -> str:
     return "learner:weights:current"
 
@@ -92,6 +102,16 @@ def paper_position(market_id: str) -> str:
     return f"paper:position:{market_id}"
 
 
+def ta_calibration(market_id: str) -> str:
+    """Hash: bucket_N_wins, bucket_N_total for N in 0..(buckets-1)."""
+    return f"ta:calibration:{market_id}"
+
+
+def learner_weights_per_setup(setup_id: str) -> str:
+    """Hash: per-setup learner weight vector."""
+    return f"learner:weights:per_setup:{setup_id}"
+
+
 def latency_events_stream() -> str:
     """Redis Stream for agent latency events (rolling 1000-entry window)."""
     return "latency:events"
@@ -128,6 +148,7 @@ KEY_REGISTRY: dict[str, str] = {
     "signal:narrative:{market_id}": "hash",
     "risk:portfolio": "hash",
     "trade:log:{trade_id}": "hash",
+    "trade:pending:{market_id}": "hash",
     "learner:weights:current": "hash",
     "learner:weights:history": "list",
     "learner:baseline": "hash",
@@ -139,6 +160,8 @@ KEY_REGISTRY: dict[str, str] = {
     "market:{id}:resolution": "string",
     "executor:last_trade:{market_id}": "string",
     "paper:position:{market_id}": "hash",
+    "ta:calibration:{market_id}": "hash",
+    "learner:weights:per_setup:{setup_id}": "hash",
     "latency:events": "stream",
     "risk:events": "sorted_set",
     "executor:metrics": "hash",

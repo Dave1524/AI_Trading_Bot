@@ -18,6 +18,12 @@ No new lessons — implementation matched brief. Smoke-test uses the same TradeL
 
 ---
 
+## PR-P — Pending trade log at paper entry (2026-03-02)
+
+No new lessons — implementation matched brief. Settlement test required setting `pipeline:active_market_ids` in Redis so `_settle_open_positions` iterates over the pre-populated market; otherwise `active_ids` is empty and the pending key is never deleted.
+
+---
+
 ## S-000 — Architecture foundation
 
 ✓ Contracts first → single import source; fakeredis + conftest avoids real Redis  

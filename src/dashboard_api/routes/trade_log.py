@@ -23,6 +23,7 @@ from dashboard_api.models.trade_log_models import (
     TradeRow,
 )
 from redis_layer.client import RedisClient
+from redis_layer.keys import trade_pending
 from redis_layer.operations import RedisOperations
 from risk.trade_log_reader import get_trade_log_entries_since, get_trade_logs_since
 from storage.database import DatabaseManager
@@ -222,6 +223,29 @@ def get_trade_log_diagnostics() -> dict[str, Any]:
     return out
 
 
+@router.get("/pending-positions")
+def get_pending_positions() -> dict[str, Any]:
+    """Return all currently open paper positions from trade:pending:* Redis keys.
+
+    Use to see what is in-flight before settlement writes to trade:log.
+    """
+    try:
+        ops = _get_redis_ops()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Redis unavailable: {e}")
+
+    keys = ops.keys_scan("trade:pending:*", count=10_000, page_size=500)
+    positions: list[dict[str, Any]] = []
+    for key in keys:
+        h = ops.hash_get(key)
+        if not h:
+            continue
+        item = dict(h)
+        item.setdefault("status", "open")
+        positions.append(item)
+    return {"count": len(positions), "positions": positions}
+
+
 @router.get("/debug/trades")
 def get_debug_trades(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
     """Return last N trade log entries from Redis only — no SQLite.
@@ -229,6 +253,8 @@ def get_debug_trades(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, 
     Use for smoke-test verification and debugging when SQLite is unavailable.
     Returns:  {"count": N, "source": "redis", "trades": [...]}
     Each trade dict is the raw Redis hash (string values) plus "trade_id".
+    Pending (open) entries from trade:pending:* are included with status=open;
+    settled entries from trade:log:* have status=closed.
     """
     capped_limit = min(limit, 100)
     try:
@@ -236,27 +262,40 @@ def get_debug_trades(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, 
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Redis unavailable: {e}")
 
-    keys = ops.keys_scan("trade:log:*", count=10_000, page_size=500)
+    def _ts(entry: tuple[str, dict[str, str]]) -> float:
+        _, h = entry
+        try:
+            return float(h.get("timestamp_placed", h.get("entry_time", "0")) or "0")
+        except (TypeError, ValueError):
+            return 0.0
+
     entries: list[tuple[str, dict[str, str]]] = []
-    for key in keys:
+
+    log_keys = ops.keys_scan("trade:log:*", count=10_000, page_size=500)
+    for key in log_keys:
         h = ops.hash_get(key)
         if not h:
             continue
         trade_id = key.split("trade:log:", 1)[1] if "trade:log:" in key else key
+        h = dict(h)
+        h["status"] = "closed"
         entries.append((trade_id, h))
 
-    def _ts(entry: tuple[str, dict[str, str]]) -> float:
-        _, h = entry
-        try:
-            return float(h.get("timestamp_placed", "0") or "0")
-        except (TypeError, ValueError):
-            return 0.0
+    pending_keys = ops.keys_scan("trade:pending:*", count=10_000, page_size=500)
+    for key in pending_keys:
+        h = ops.hash_get(key)
+        if not h:
+            continue
+        trade_id = h.get("trade_id", key)
+        h = dict(h)
+        h["status"] = "open"
+        entries.append((trade_id, h))
 
     entries.sort(key=_ts, reverse=True)
     entries = entries[:capped_limit]
     trades: list[dict[str, Any]] = []
     for trade_id, h in entries:
-        item: dict[str, Any] = dict(h)
+        item = dict(h)
         item["trade_id"] = trade_id
         trades.append(item)
     return {"count": len(trades), "source": "redis", "trades": trades}

@@ -33,6 +33,7 @@ from redis_layer.keys import (
     signal_ta,
     ta_calibration,
     system_data_stale,
+    trade_pending,
 )
 from redis_layer.operations import RedisOperations
 
@@ -462,6 +463,22 @@ class ExecutorAgent(BaseAgent):
                 calibration_bucket=calibration_bucket,
             )
             self._position_tracker.store(position)
+            pending_hash = {
+                "trade_id": position.trade_id,
+                "market_id": position.market_id,
+                "direction": position.direction,
+                "size": str(position.size),
+                "entry_odds": str(position.entry_odds),
+                "entry_time": str(position.entry_time),
+                "setup_id": position.setup_id,
+                "order_intent": position.order_intent,
+                "status": "open",
+            }
+            try:
+                self.redis_ops.hash_set(trade_pending(market_id), pending_hash)
+                self.redis_ops.set_ttl(trade_pending(market_id), position.time_horizon_sec * 3)
+            except Exception as e:
+                logger.warning("[Executor] Failed to write trade:pending for %s: %s", market_id, e)
             self._orders_opened_this_cycle += 1
             self._metrics["fill_count"] = int(self._metrics["fill_count"]) + 1
             logger.info(
@@ -638,6 +655,11 @@ class ExecutorAgent(BaseAgent):
                     market_id, e,
                 )
                 continue  # do NOT clear — retry next cycle
+
+            try:
+                self.redis_ops.delete(trade_pending(market_id))
+            except Exception as e:
+                logger.warning("[Executor] Failed to delete trade:pending for %s: %s", market_id, e)
 
             # AC-M-02: increment per-market calibration bucket after settlement
             cal_bucket = getattr(position, "calibration_bucket", None)

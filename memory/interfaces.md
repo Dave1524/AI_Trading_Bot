@@ -81,6 +81,7 @@ signal_ta(market_id) → str                # signal:ta:{market_id}
 signal_narrative(market_id) → str         # signal:narrative:{market_id}
 risk_portfolio() → str                    # risk:portfolio
 trade_log(trade_id) → str                 # trade:log:{trade_id}
+trade_pending(market_id) → str            # trade:pending:{market_id} (hash; written at paper open, deleted at settle)  [PR-P/2026-03-02]
 learner_weights_current() → str            # learner:weights:current
 learner_weights_history() → str            # learner:weights:history
 system_health(agent_name) → str           # system:health:{agent}
@@ -135,7 +136,7 @@ RiskManagerAgent(config: GlobalConfig, redis_client: RedisClient, capital_usd: f
 ExecutorAgent(config: GlobalConfig, redis_client: RedisClient, clob_adapter: ClobAdapter | None, storage_db: DatabaseManager | None)
   AGENT_NAME = "executor"
   Reads: signal_ta, signal_narrative, risk_portfolio, learner_weights_current, market_odds
-  Writes: trade:log:{trade_id}, paper:position:{market_id}, executor_metrics()
+  Writes: trade:log:{trade_id}, paper:position:{market_id}, trade:pending:{market_id} (at open; deleted at settle), executor_metrics()
   SLA: critical path < 500ms
   ._metrics: dict — {fill_count, reject_count, slippage_sum_bps, retry_count}  [PR-K/2026-03-02]
   ._flush_metrics(now_ts: float) → None  [PR-K/2026-03-02]
@@ -257,7 +258,8 @@ GET /trade-log                   → list[TradeLogEntry]                  [route
 GET /trade-log/markets           → list[MarketSummaryRow]               [routes/trade_log.py]
 GET /trade-log/setups            → list[SetupSummaryRow]                [routes/trade_log.py]
 GET /trade-log/exit-reasons      → list[ExitReasonRow]                  [routes/trade_log.py]
-GET /api/debug/trades            → {count,source,trades} (Redis-only trade-log snapshot for smoke test / debugging)  [routes/trade_log.py]  [PR-O/2026-03-02]
+GET /api/pending-positions      → {count,positions} (open paper positions from trade:pending:*; no SQLite)  [routes/trade_log.py]  [PR-P/2026-03-02]
+GET /api/debug/trades            → {count,source,trades} (Redis trade:log:* + trade:pending:*; trades have status=open|closed)  [routes/trade_log.py]  [PR-O/2026-03-02]
 GET /api/metrics/latency/stats   → {cycle:{p50_ms,p95_ms,p99_ms,max_ms,sample_count}, settlement:{...}, sla_ms, sla_breach_count_last_100}  [routes/latency.py]  [PR-L/2026-03-02]
 GET /api/risk/events?limit=100&since_ts=<float> → {events:[{ts,market_id,reason,portfolio_exposure_pct}], count}  [routes/risk.py]  [PR-K/2026-03-02]
 GET /api/signal/narrative/{market_id} → {bias,confidence,summary,source} | 404  [routes/signal.py]  [PR-K/2026-03-02]
