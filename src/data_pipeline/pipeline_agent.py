@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import time
 
 from config.schema import GlobalConfig
@@ -262,13 +263,20 @@ class PipelineAgent(BaseAgent):
                     self._lifecycle.activate_market(m.market_id, resolution)
                     break
 
-        # 5. Set staleness flag
+        # 5. Set staleness flag and TTL so crashed pipeline does not block agents forever
         self.redis_ops.string_set(
             system_data_stale(),
             "1" if is_stale else "0",
         )
+        ttl_sec = int(self.config.risk.stale_data_threshold_sec * 3)
+        self.redis_ops.set_ttl(system_data_stale(), ttl_sec)
         if is_stale:
             logger.warning("[Pipeline] Data stale — trading halted")
+        run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+        logger.info(
+            "event=pipeline_cycle_complete markets_found=%d stale=%s run_trace_id=%s",
+            len(markets_data), is_stale, run_trace_id,
+        )
 
         # 6. Lifecycle tick — per-asset + legacy
         for asset, lc in self._lifecycles.items():

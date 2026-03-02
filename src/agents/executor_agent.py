@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from typing import Optional
 
@@ -22,6 +23,7 @@ from redis_layer.keys import (
     executor_last_trade,
     executor_metrics,
     learner_weights_current,
+    learner_weights_per_setup,
     market_odds,
     metrics_latency_settlement,
     pipeline_active_market_ids,
@@ -29,6 +31,7 @@ from redis_layer.keys import (
     risk_portfolio,
     signal_narrative,
     signal_ta,
+    ta_calibration,
     system_data_stale,
 )
 from redis_layer.operations import RedisOperations
@@ -74,6 +77,10 @@ class ExecutorAgent(BaseAgent):
         self._storage_db = storage_db  # Optional SQLite DatabaseManager for dual-write
         self._market_ids: list[str] = []
         self._rejection_counts: dict[str, int] = {}
+        self._skipped_size_zero: int = 0
+        self._skipped_abstain: int = 0
+        self._orders_opened_this_cycle: int = 0
+        self._settled_this_cycle: int = 0
         self._metrics: dict[str, int | float] = {
             "fill_count": 0,
             "reject_count": 0,
@@ -116,6 +123,12 @@ class ExecutorAgent(BaseAgent):
         else:
             self._position_tracker = None
         self._paper_capital_usd: float = self.config.executor.paper_capital_usd
+        if self._storage_db is not None:
+            logger.info("[Executor] SQLite persistence enabled — trades will appear in command center")
+        else:
+            logger.warning(
+                "[Executor] SQLite persistence disabled — trades written to Redis only, not to command center"
+            )
 
     def _cleanup(self) -> None:
         pass
@@ -190,9 +203,18 @@ class ExecutorAgent(BaseAgent):
         min_buffer_bps = self.config.playbook.min_edge_buffer_bps
         max_slip = self.config.liquidity.max_slippage_pct
 
+        self._skipped_size_zero = 0
+        self._skipped_abstain = 0
+        self._orders_opened_this_cycle = 0
+        self._settled_this_cycle = 0
         cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
         if not cycle_market_ids:
-            logger.debug("[Executor] No markets to process")
+            run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+            logger.warning(
+                "event=no_markets_to_process agent=executor run_trace_id=%s",
+                run_trace_id,
+            )
+            self._flush_metrics(now_ts)
             return
         cycle_id = f"cycle_{int(time.time() * 1000)}"
         for market_id in cycle_market_ids:
@@ -256,11 +278,33 @@ class ExecutorAgent(BaseAgent):
 
         ta_signal = self._read_ta_signal(market_id)
         narrative_signal = self._read_narrative_signal(market_id)
+        calibration_bucket: Optional[int] = None
+        try:
+            ta_raw = self.redis_ops.hash_get(signal_ta(market_id))
+            if ta_raw and "calibration_bucket" in ta_raw:
+                calibration_bucket = int(ta_raw["calibration_bucket"])
+        except Exception:
+            calibration_bucket = None
 
         with self.latency_writer.track_stage(cycle_id, "executor_agent", "signal_fusion"):
-            fused = fuse_signal(ta_signal, narrative_signal, weights, min_conf)
+            fuse_weights = weights
+            if ta_signal is not None and getattr(self.config.learning, "per_setup_weights_enabled", True):
+                setup_id = getattr(ta_signal, "setup_id", None)
+                if setup_id:
+                    try:
+                        per_setup_data = self.redis_ops.hash_get(learner_weights_per_setup(setup_id))
+                        if per_setup_data:
+                            fuse_weights = LearnerWeights.from_redis_hash(per_setup_data)
+                    except Exception:
+                        pass
+            fused = fuse_signal(ta_signal, narrative_signal, fuse_weights, min_conf)
         if fused.direction is None:
-            logger.debug("[Executor] %s abstain (confidence %.3f)", market_id, fused.confidence)
+            run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+            self._skipped_abstain += 1
+            logger.warning(
+                "event=signal_abstain market_id=%s confidence=%.3f run_trace_id=%s",
+                market_id, fused.confidence, run_trace_id,
+            )
             self._write_settlement_latency(settlement_start_ms)
             return
 
@@ -293,7 +337,12 @@ class ExecutorAgent(BaseAgent):
 
         size = risk_state.max_size_pct * self._paper_capital_usd
         if size <= 0:
-            logger.debug("[Executor] %s max_size_pct 0 — skip", market_id)
+            run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+            self._skipped_size_zero += 1
+            logger.warning(
+                "event=size_zero_skip market_id=%s max_size_pct=%.6f run_trace_id=%s",
+                market_id, risk_state.max_size_pct, run_trace_id,
+            )
             self._write_settlement_latency(settlement_start_ms)
             return
 
@@ -336,8 +385,10 @@ class ExecutorAgent(BaseAgent):
                 hypothesis_ids=_hyp_ids,
                 narrative_bias=_narr_bias_f,
                 learner_weights_snapshot=_lw_snap,
+                calibration_bucket=calibration_bucket,
             )
             self._position_tracker.store(position)
+            self._orders_opened_this_cycle += 1
             self._metrics["fill_count"] = int(self._metrics["fill_count"]) + 1
             logger.info(
                 "[Executor] Paper position opened %s dir=%s entry_odds=%.4f trade_id=%s",
@@ -392,7 +443,22 @@ class ExecutorAgent(BaseAgent):
         return last_result
 
     def _flush_metrics(self, now_ts: float) -> None:
-        """Write in-memory metrics counters to executor:metrics Redis hash."""
+        """Write in-memory metrics counters to executor:metrics Redis hash and emit cycle summary."""
+        run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+        cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
+        logger.info(
+            "event=executor_cycle_complete run_trace_id=%s markets=%d "
+            "orders_opened=%d settled=%d skipped_size_zero=%d skipped_abstain=%d "
+            "total_fills=%d total_rejects=%d",
+            run_trace_id,
+            len(cycle_market_ids),
+            self._orders_opened_this_cycle,
+            self._settled_this_cycle,
+            self._skipped_size_zero,
+            self._skipped_abstain,
+            int(self._metrics["fill_count"]),
+            int(self._metrics["reject_count"]),
+        )
         try:
             self.redis_ops.hash_set(executor_metrics(), {
                 "fill_count": str(int(self._metrics["fill_count"])),
@@ -494,10 +560,36 @@ class ExecutorAgent(BaseAgent):
                 write_trade_log_to_redis(self.redis_ops, position.trade_id, log)
             except Exception as e:
                 logger.error(
-                    "[Executor] Failed to write trade log for %s: %s — retaining position",
+                    "[Executor] Failed to write trade log (Redis) for %s: %s — retaining position",
                     market_id, e,
                 )
                 continue  # do NOT clear — retry next cycle
+
+            # AC-M-02: increment per-market calibration bucket after settlement
+            cal_bucket = getattr(position, "calibration_bucket", None)
+            if (
+                cal_bucket is not None
+                and getattr(self.config.ta_agent, "ta_calibration_enabled", True)
+            ):
+                try:
+                    cal_key = ta_calibration(market_id)
+                    total_field = f"bucket_{cal_bucket}_total"
+                    wins_field = f"bucket_{cal_bucket}_wins"
+                    old_total = int(self.redis_ops.hash_get_field(cal_key, total_field) or "0")
+                    old_wins = int(self.redis_ops.hash_get_field(cal_key, wins_field) or "0")
+                    new_total = old_total + 1
+                    new_wins = old_wins + (1 if outcome == TradeOutcome.WIN else 0)
+                    window = max(1, int(getattr(self.config.ta_agent, "ta_calibration_window", 200)))
+                    if new_total > window:
+                        ratio = window / new_total
+                        new_wins = round(new_wins * ratio)
+                        new_total = window
+                    self.redis_ops.hash_set(
+                        cal_key,
+                        {total_field: str(new_total), wins_field: str(new_wins)},
+                    )
+                except Exception as e:
+                    logger.warning("[Executor] Calibration bucket update failed for %s: %s", market_id, e)
 
             # AC-L-04: write hypothesis_ids and outcome to hypothesis_outcomes table
             if self._storage_db is not None:
@@ -516,18 +608,22 @@ class ExecutorAgent(BaseAgent):
                     logger.warning("[Executor] hypothesis_outcomes write failed: %s", e)
 
             self._position_tracker.clear(market_id)
+            self._settled_this_cycle += 1
             logger.info(
                 "[Executor] Paper settled %s outcome=%s pnl=%.4f exit=%s",
                 market_id, outcome.value, net_pnl, exit_code.value,
             )
 
             if self._storage_db is not None:
-                write_trade_log_to_sqlite(
-                    self._storage_db,
-                    position.trade_id,
-                    log,
-                    simulated=True,
-                    hypothesis_ids=getattr(position, "hypothesis_ids", None),
-                    narrative_bias=getattr(position, "narrative_bias", None),
-                    learner_weights_snapshot=getattr(position, "learner_weights_snapshot", None),
-                )
+                try:
+                    write_trade_log_to_sqlite(
+                        self._storage_db,
+                        position.trade_id,
+                        log,
+                        simulated=True,
+                        hypothesis_ids=getattr(position, "hypothesis_ids", None),
+                        narrative_bias=getattr(position, "narrative_bias", None),
+                        learner_weights_snapshot=getattr(position, "learner_weights_snapshot", None),
+                    )
+                except Exception as e:
+                    logger.error("[Executor] Failed to write trade log (SQLite) for %s: %s", market_id, e)

@@ -95,6 +95,11 @@ executor_metrics() → str                   # executor:metrics (hash: fill_coun
 
 ---
 
+## scripts/run_agent.py
+_ensure_run_trace_id() → str  [PR-N/2026-03-02] — Return RUN_TRACE_ID from env or generate run_{8-hex}, set os.environ, log at startup.
+
+---
+
 ## agents/base.py
 BaseAgent(name: str, config: GlobalConfig, redis_client: RedisClient)
   .start() → None

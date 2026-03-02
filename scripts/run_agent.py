@@ -9,13 +9,25 @@ Usage:
 
 import os
 import sys
+import uuid
 
 # Ensure src is on path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from config.loader import load_config
 from redis_layer.client import RedisClient
+from storage.database import DatabaseManager
 from utils.logging import setup_logging
+
+
+def _ensure_run_trace_id() -> str:
+    """Return existing RUN_TRACE_ID from env, or generate and set a new one."""
+    existing = os.environ.get("RUN_TRACE_ID")
+    if existing:
+        return existing
+    rtid = f"run_{uuid.uuid4().hex[:8]}"
+    os.environ["RUN_TRACE_ID"] = rtid
+    return rtid
 
 
 def main() -> None:
@@ -37,6 +49,9 @@ def main() -> None:
     root.setLevel(getattr(logging, level_str.upper(), logging.INFO))
     if not root.handlers:
         root.addHandler(logging.StreamHandler(sys.stdout))
+
+    run_trace_id = _ensure_run_trace_id()
+    logging.getLogger(__name__).info("event=agent_start agent=%s run_trace_id=%s", agent_name, run_trace_id)
 
     redis_config = config.redis
     client = RedisClient(redis_config)
@@ -62,7 +77,11 @@ def _create_agent(name: str, config, redis_client):
         return RiskManagerAgent(config, redis_client)
     if name == "executor":
         from agents.executor_agent import ExecutorAgent
-        return ExecutorAgent(config, redis_client)
+        storage_db = None
+        if getattr(config.storage, "enabled", True):
+            storage_db = DatabaseManager(config.storage.sqlite_path)
+            storage_db.initialize()
+        return ExecutorAgent(config, redis_client, storage_db=storage_db)
     if name == "narrative":
         from agents.narrative_agent import NarrativeDetectionAgent
         return NarrativeDetectionAgent(config, redis_client)

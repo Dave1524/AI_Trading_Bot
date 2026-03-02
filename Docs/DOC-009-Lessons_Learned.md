@@ -6,6 +6,12 @@
 
 ---
 
+## PR-N — Silent-fail elimination (2026-03-02)
+
+No new lessons — implementation matched brief. WARNING-level event codes and per-cycle INFO summaries give deterministic observability without changing trading logic.
+
+---
+
 ## S-000 — Architecture foundation
 
 ✓ Contracts first → single import source; fakeredis + conftest avoids real Redis  

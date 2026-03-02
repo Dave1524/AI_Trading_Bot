@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
 from typing import Any
 
@@ -25,6 +26,7 @@ from redis_layer.keys import (
     pipeline_active_market_ids,
     price_feed,
     signal_ta,
+    ta_calibration,
     system_data_stale,
 )
 from redis_layer.operations import RedisOperations
@@ -53,6 +55,8 @@ class TechnicalAnalystAgent(BaseAgent):
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._ta_config = config.ta_agent
         self._market_ids: list[str] = []
+        self._markets_processed_this_cycle: int = 0
+        self._signals_written_this_cycle: int = 0
         self._latency_db = DatabaseManager(config.storage.sqlite_path)
         self._latency_db.initialize()
         self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
@@ -103,9 +107,15 @@ class TechnicalAnalystAgent(BaseAgent):
 
         cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
         if not cycle_market_ids:
-            logger.debug("[TA] No markets to process (config and pipeline list empty)")
+            run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+            logger.warning(
+                "event=no_markets agent=ta run_trace_id=%s",
+                run_trace_id,
+            )
             return
 
+        self._markets_processed_this_cycle = 0
+        self._signals_written_this_cycle = 0
         cycle_id = f"cycle_{int(time.time() * 1000)}"
         # Daily trade count for playbook G4
         start_of_day_ts = (int(time.time()) // 86400) * 86400
@@ -133,6 +143,13 @@ class TechnicalAnalystAgent(BaseAgent):
                 htf_max_points,
                 htf_bias_cache,
             )
+        run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+        logger.info(
+            "event=ta_cycle_complete markets_processed=%d signals_written=%d run_trace_id=%s",
+            self._markets_processed_this_cycle,
+            self._signals_written_this_cycle,
+            run_trace_id,
+        )
 
     def _run_ta_cycle_loop(
         self,
@@ -145,6 +162,7 @@ class TechnicalAnalystAgent(BaseAgent):
         htf_bias_cache: dict[str, float],
     ) -> None:
         for market_id in cycle_market_ids:
+            self._markets_processed_this_cycle += 1
             try:
                 # Determine asset for this market from Redis (written by pipeline)
                 asset = self._get_market_asset(market_id)
@@ -348,6 +366,9 @@ class TechnicalAnalystAgent(BaseAgent):
         daily_trades_today: int,
     ) -> None:
         """Read odds/liquidity for one market, run hypotheses + playbook or baseline TA, write signal to Redis."""
+        # AC-M-01: apply per-market calibration before contrarian/playbook logic
+        calibration_bucket, sample_count, ta_probability = self._apply_calibration(market_id, ta_probability)
+
         odds_key = market_odds(market_id)
         liq_key = market_liquidity(market_id)
         try:
@@ -473,7 +494,36 @@ class TechnicalAnalystAgent(BaseAgent):
 
         key = signal_ta(market_id)
         try:
-            self.redis_ops.hash_set(key, signal.to_redis_hash())
+            signal_hash = signal.to_redis_hash()
+            signal_hash["calibration_bucket"] = str(calibration_bucket)
+            signal_hash["sample_count"] = str(sample_count)
+            self.redis_ops.hash_set(key, signal_hash)
+            self._signals_written_this_cycle += 1
         except Exception as e:
             logger.error("[TA] Redis write failed for %s: %s", market_id, e)
             raise
+
+    def _apply_calibration(self, market_id: str, raw_prob: float) -> tuple[int, int, float]:
+        """Blend raw TA probability with per-bucket observed win rate.
+
+        Returns (bucket_idx, sample_count, final_prob). When disabled or data is
+        insufficient (<10 samples), final_prob remains unchanged.
+        """
+        buckets = max(1, int(getattr(self._ta_config, "ta_calibration_buckets", 10)))
+        idx = min(int(raw_prob * buckets), buckets - 1)
+        if not getattr(self._ta_config, "ta_calibration_enabled", True):
+            return (idx, 0, raw_prob)
+
+        try:
+            cal_data = self.redis_ops.hash_get(ta_calibration(market_id))
+            total = int(cal_data.get(f"bucket_{idx}_total", "0") or "0")
+            wins = int(cal_data.get(f"bucket_{idx}_wins", "0") or "0")
+        except Exception:
+            return (idx, 0, raw_prob)
+
+        if total < 10:
+            return (idx, total, raw_prob)
+
+        calibrated_prob = wins / total if total > 0 else raw_prob
+        final_prob = 0.7 * raw_prob + 0.3 * calibrated_prob
+        return (idx, total, max(0.0, min(1.0, final_prob)))

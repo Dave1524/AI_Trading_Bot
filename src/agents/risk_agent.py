@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 
 from config.schema import GlobalConfig
@@ -50,6 +51,9 @@ class RiskManagerAgent(BaseAgent):
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._capital_usd = capital_usd if capital_usd is not None else DEFAULT_CAPITAL_USD
         self._market_ids: list[str] = []
+        self._markets_evaluated_this_cycle: int = 0
+        self._vetoed_this_cycle: int = 0
+        self._approved_this_cycle: int = 0
         self._latency_db = DatabaseManager(config.storage.sqlite_path)
         self._latency_db.initialize()
         self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
@@ -74,6 +78,16 @@ class RiskManagerAgent(BaseAgent):
     def _cleanup(self) -> None:
         pass
 
+    def _log_cycle_complete(self) -> None:
+        run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+        logger.info(
+            "event=risk_cycle_complete markets_evaluated=%d vetoed=%d approved=%d run_trace_id=%s",
+            self._markets_evaluated_this_cycle,
+            self._vetoed_this_cycle,
+            self._approved_this_cycle,
+            run_trace_id,
+        )
+
     def _get_active_market_ids_from_redis(self) -> list[str]:
         """When config market_ids is empty, use pipeline's published list."""
         try:
@@ -90,16 +104,24 @@ class RiskManagerAgent(BaseAgent):
         cycle_id = f"cycle_{int(time.time() * 1000)}"
         now_ts = time.time()
 
+        self._markets_evaluated_this_cycle = 0
+        self._vetoed_this_cycle = 0
+        self._approved_this_cycle = 0
+
         # 1. Check data staleness
         try:
             stale_val = self.redis_ops.string_get(system_data_stale())
         except Exception as e:
             logger.error("[Risk] Redis read failed: %s", e)
             self._write_veto("stale", now_ts)
+            self._vetoed_this_cycle = 1
+            self._log_cycle_complete()
             return
         if stale_val == "1":
             logger.warning("[Risk] Data stale — veto")
             self._write_veto("stale", now_ts)
+            self._vetoed_this_cycle = 1
+            self._log_cycle_complete()
             return
 
         # 2. Read trade logs (24h and 15 min)
@@ -111,13 +133,21 @@ class RiskManagerAgent(BaseAgent):
         except Exception as e:
             logger.error("[Risk] Failed to read trade logs: %s", e)
             self._write_veto("stale", now_ts)
+            self._vetoed_this_cycle = 1
+            self._log_cycle_complete()
             return
 
         # 3. Evaluate for each market with TA signal
         cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
         if not cycle_market_ids:
-            logger.debug("[Risk] No markets to evaluate")
+            run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+            logger.warning(
+                "event=no_markets agent=risk run_trace_id=%s",
+                run_trace_id,
+            )
             self._write_veto("no_markets", now_ts)
+            self._vetoed_this_cycle = 1
+            self._log_cycle_complete()
             return
         evaluated = False
         with self.latency_writer.track_stage(cycle_id, "risk_agent", "eligibility_check"):
@@ -150,11 +180,17 @@ class RiskManagerAgent(BaseAgent):
                             "drawdown_safe_mode",
                             "Drawdown circuit breaker triggered; entering safe mode",
                         )
+                    self._markets_evaluated_this_cycle += 1
+                    if state.status == "veto":
+                        self._vetoed_this_cycle += 1
+                    else:
+                        self._approved_this_cycle += 1
                     self._write_risk_portfolio(state)
                 break  # Evaluate first market only; overwrite each if multiple
 
         if not evaluated:
             # No TA signals — write approved with 0 size (Executor abstains)
+            self._approved_this_cycle += 1
             self._write_risk_portfolio(
                 RiskPortfolioState(
                     status="approved",
@@ -163,6 +199,7 @@ class RiskManagerAgent(BaseAgent):
                     timestamp=now_ts,
                 )
             )
+        self._log_cycle_complete()
 
     def _read_signal_and_liquidity(
         self, market_id: str
