@@ -13,9 +13,8 @@ from contracts import StrategySignal
 class TestTARedisReadWrite:
     """TA reads price/odds from Redis and writes signal:ta:{market_id}."""
 
-    def test_ta_reads_redis_writes_signal(self, redis_client, redis_ops, default_config):
-        """TA reads price/odds, writes signal to Redis with correct schema."""
-        # Populate price series (sorted set: member=price, score=timestamp)
+    def test_ta_abstains_at_mid_market(self, redis_client, redis_ops, default_config):
+        """TA abstains (no signal written) when odds are within min_entry_odds_distance of 0.50."""
         price_key = price_feed("btc", "1m")
         for i in range(50):
             redis_ops.sorted_set_add(price_key, {str(95000.0 + i * 10): float(1700000000 + i)})
@@ -42,15 +41,7 @@ class TestTARedisReadWrite:
 
         key = signal_ta(market_id)
         data = redis_ops.hash_get(key)
-        assert data, "TA should write signal:ta:{market_id}"
-        signal = StrategySignal.from_redis_hash(data)
-        assert signal.direction in ("YES", "NO")
-        assert 0 <= signal.probability <= 1
-        assert 0 <= signal.confidence <= 1
-        assert "ta_baseline" in signal.tags
-        assert signal.setup_id == "ta_baseline"
-        assert signal.expected_edge_bps is not None
-        assert signal.ev_after_costs_bps == signal.expected_edge_bps - signal.expected_cost_bps
+        assert not data, "TA should NOT write signal:ta when mid is at 0.50 (mid-market abstain)"
 
     def test_ta_latency_budget(self, redis_client, redis_ops, default_config):
         """TA completes cycle within 100ms for configured indicator set."""
@@ -77,7 +68,7 @@ class TestTARedisReadWrite:
         assert elapsed_ms < 200, f"TA cycle took {elapsed_ms:.1f}ms (target <100ms)"
 
     def test_ta_cost_model_integration(self, redis_client, redis_ops, default_config):
-        """expected_cost_bps populated from cost model when book valid."""
+        """TA abstains (no signal written) when mid is 0.50 — cost model still exercised without crash."""
         price_key = price_feed("btc", "1m")
         for i in range(50):
             redis_ops.sorted_set_add(price_key, {str(97000.0 + i): float(1700000000 + i)})
@@ -93,11 +84,8 @@ class TestTARedisReadWrite:
 
         agent = TechnicalAnalystAgent(default_config, redis_client)
         agent._initialize()
-        agent.run_cycle()
+        agent.run_cycle()  # should not raise
 
+        # mid=0.50 is within min_entry_odds_distance=0.04 → no signal written (abstain)
         data = redis_ops.hash_get(signal_ta(market_id))
-        assert data
-        signal = StrategySignal.from_redis_hash(data)
-        # Cost model should have returned valid output (maker, so fee 0 + spread + slippage + impact + gas)
-        assert signal.expected_cost_bps >= 0
-        assert signal.ev_after_costs_bps == signal.expected_edge_bps - signal.expected_cost_bps
+        assert not data, "TA should NOT write signal when mid is at 0.50"

@@ -1,6 +1,8 @@
 # PolyScalper AI — Full stack (SPEC-008)
 # Usage: docker compose up -d
 # Env: REDIS_URL, MODE=paper, OPENROUTER_API_KEY (optional for Narrative)
+# Explicit name so dashboard_api (running with cwd=/workspace) sees the same project as the host.
+name: ai_trading_bot
 
 services:
   redis:
@@ -64,6 +66,7 @@ services:
       - data_pipeline
     volumes:
       - sqlite_data:/workspace/data
+      - ./.cursor:/app/.cursor  # debug log (debug-bf3ced.log) when instrumentation active
     restart: on-failure
 
   narrative_agent:

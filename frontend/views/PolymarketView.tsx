@@ -134,14 +134,23 @@ export function PolymarketView({ botState, paperMode = true }: PolymarketViewPro
                   </td>
                 </tr>
               ) : (
-                visibleMarkets.map((m, idx) => (
+                visibleMarkets.map((m, idx) => {
+                  const marketUrl = m.slug ? `https://polymarket.com/market/${m.slug}` : undefined
+                  return (
                   <tr
                     key={m.id || idx}
                     style={{ borderBottom: '1px solid #1b233230', cursor: 'pointer', transition: 'background 0.15s' }}
                     onMouseEnter={(e) => (e.currentTarget.style.background = '#161b22')}
                     onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                    onClick={() => {
+                      if (marketUrl) {
+                        window.open(marketUrl, '_blank', 'noopener,noreferrer')
+                      }
+                    }}
                   >
-                    <td style={{ padding: '10px 12px', fontSize: 12, color: '#e6edf3', maxWidth: 280 }}>{m.market}</td>
+                    <td style={{ padding: '10px 12px', fontSize: 12, color: '#e6edf3', maxWidth: 280 }}>
+                      {m.market}
+                    </td>
                     <td style={{ padding: '10px 12px', textAlign: 'center' }}>
                       <span style={{ display: 'inline-block', padding: '3px 12px', borderRadius: 4, background: '#10b98118', color: '#10b981', fontWeight: 700, fontSize: 13, minWidth: 50, fontVariantNumeric: 'tabular-nums' }}>
                         {(m.yes * 100).toFixed(0)}¢
@@ -168,7 +177,7 @@ export function PolymarketView({ botState, paperMode = true }: PolymarketViewPro
                       />
                     </td>
                   </tr>
-                ))
+                )})
               )}
             </tbody>
           </table>
@@ -202,7 +211,7 @@ export function PolymarketView({ botState, paperMode = true }: PolymarketViewPro
                     { label: 'Confidence', value: ta!.confidence != null ? `${(ta!.confidence * 100).toFixed(0)}%` : '—', color: '#10b981' },
                     { label: 'EV After Costs', value: ta!.ev_after_costs_bps != null ? `${ta!.ev_after_costs_bps.toFixed(1)} bps` : '—', color: (ta!.ev_after_costs_bps ?? 0) >= 0 ? '#10b981' : '#ef4444' },
                     { label: 'Probability', value: ta!.probability != null ? `${(ta!.probability * 100).toFixed(0)}%` : '—', color: '#c9d1d9' },
-                    { label: 'Max Position', value: risk?.max_size_pct != null ? `${risk.max_size_pct.toFixed(2)}%` : '—', color: '#c9d1d9' },
+                    { label: 'Max Position', value: risk?.max_size_pct != null ? `${(risk.max_size_pct * 100).toFixed(2)}%` : '—', color: '#c9d1d9' },
                   ].map((item) => (
                     <div key={item.label} style={{ background: '#161b22', borderRadius: 4, padding: '8px 10px' }}>
                       <div style={{ fontSize: 9, color: '#4a5568', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>{item.label}</div>

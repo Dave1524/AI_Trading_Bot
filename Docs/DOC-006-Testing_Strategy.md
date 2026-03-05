@@ -40,17 +40,21 @@
 
 ### Tiered Execution
 
-Tests are split into fast (default) and slow tiers via the `@pytest.mark.slow` marker. E2E tests that run large simulations, threading, or `time.sleep` loops are marked slow and excluded from the default run.
+Tests are split by tier and track. Use the narrowest command that covers what you changed.
 
 | Command | What runs | When |
 |---------|-----------|------|
-| `make test` | Unit + integration, parallel (`-n auto`), no slow | Default dev loop |
-| `make test-unit` | Unit only, parallel | Active coding |
+| `make test` | Unit + integration, parallel (`-n auto`), no slow | Polymarket dev loop; HL cross-track check |
+| `make test-unit` | Unit only, parallel | Active Polymarket coding |
 | `make test-integration` | Integration only, parallel | After infra changes |
-| `make test-slow` | Slow e2e only (500-trade sim, docker, heartbeat) | Before PR/merge |
+| `make test-slow` | Slow e2e only (500-trade sim, docker, heartbeat) | Before Polymarket PR/merge |
 | `make test-all` | Full suite, parallel | CI |
+| `make test-hl` | `tests/unit/test_hl_*.py` only, fast, no `hl_net` | Active HL development |
+| `make test-hl-net` | Tests marked `@pytest.mark.hl_net` (testnet/mainnet calls) | Before HL go-live; never in CI |
 
 **Slow tests** (marked `@pytest.mark.slow`): `test_paper_trading`, `test_reliability`, `test_btc_5min_24h_simulation`, `test_heartbeat_pipeline`, `test_docker`.
+
+**HL network tests** (marked `@pytest.mark.hl_net`): any test requiring real HTTP or WS access to Hyperliquid testnet or mainnet.
 
 ---
 
@@ -301,3 +305,94 @@ When reaching a phase gate:
 4. **Run** UAT; record outcomes.
 5. **Sign off** only if all pass; otherwise remediate and re-run.
 6. **Update** this document with the finalized UAT scenarios for future reference.
+
+---
+
+## 8. Hyperliquid Sprint Testing
+
+### Overview
+
+The HL track is a parallel workstream sharing `src/domain/`, `src/redis_layer/`, and the `system:data_stale` key with Polymarket, but with its own test conventions, mock patterns, and go-live gate.
+
+**Key differences from Polymarket:**
+
+| | Polymarket | Hyperliquid |
+|---|---|---|
+| Active dev command | `make test` | `make test-hl` |
+| Slow/network marker | `@pytest.mark.slow` | `@pytest.mark.hl_net` |
+| Go-live gate | 500-trade sim, Monte Carlo | Feed stability + order round-trip |
+| Test file pattern | `tests/unit/test_*.py` | `tests/unit/test_hl_*.py` |
+
+### Test Naming Convention
+
+All HL unit tests live in `tests/unit/` with the `test_hl_` prefix:
+
+| File | Content |
+|---|---|
+| `tests/unit/test_hl_clock.py` | `SystemClock` |
+| `tests/unit/test_hl_domain_events.py` | Domain event dataclasses |
+| `tests/unit/test_hl_feed_parser.py` | `FeedParser` (raw payload → domain event) |
+| `tests/unit/test_hl_ws_client.py` | `WsClient` reconnect logic (future) |
+| `tests/unit/test_hl_stream_writer.py` | `StreamWriter` Redis writes (future) |
+
+### Pytest Marker: `hl_net`
+
+Tests requiring real testnet or mainnet access must be marked:
+
+```python
+@pytest.mark.hl_net
+def test_live_mid_prices():
+    ...
+```
+
+`make test-hl` excludes `hl_net` tests. `make test-hl-net` runs them explicitly and is never called in CI.
+
+### HTTP Mocking Pattern (HLInfoClient)
+
+Use `responses` or `unittest.mock.patch` to mock `requests.get`. Never hit real endpoints in unit tests.
+
+```python
+import responses as resp
+
+@resp.activate
+def test_get_meta_parses_assets():
+    resp.add(resp.GET, "https://api.hyperliquid-testnet.xyz/info",
+             json={"universe": [{"name": "BTC", "szDecimals": 3, "maxLeverage": 50}]},
+             status=200)
+    client = HLInfoClient(config)
+    meta = client.get_meta()
+    assert meta.assets["BTC"].sz_decimals == 3
+```
+
+### WS Mocking Pattern (future — WsClient / FeedParser)
+
+When `WsClient` is implemented, use `pytest-asyncio` with a mock WS connection:
+
+```python
+import pytest
+from unittest.mock import AsyncMock, patch
+
+@pytest.mark.asyncio
+async def test_feed_parser_emits_trade_event():
+    raw = '{"channel":"trades","data":[{"coin":"BTC","px":"65000.0","sz":"0.1"}]}'
+    with patch("venues.hyperliquid.ws_client.websockets.connect") as mock_ws:
+        mock_ws.return_value.__aenter__.return_value.recv = AsyncMock(return_value=raw)
+        # assert domain Trade event emitted
+```
+
+Use `fakeredis` (already in `tests/conftest.py`) for all Redis assertions in HL tests.
+
+### HL Go-Live Gate
+
+Before enabling live HL order placement — replaces the Polymarket 500-trade sim gate for this track:
+
+| Criterion | Threshold |
+|---|---|
+| Stable WS connection | 24h testnet uptime; reconnect tested |
+| Feed latency P95 | `SystemClock.now_ms() − exchange_ts` < 50ms |
+| Zero data gaps | No gap > 5s over any 1h window |
+| Order round-trip | Place + ack + cancel on testnet; all fields validated |
+| Clock skew gate | `SystemClock.skew_ok(threshold_ms=100)` passes consistently |
+| `system:data_stale` gate | Never stuck at `"1"` in normal operation |
+| `make test-hl` green | All HL unit tests pass |
+| Track boundary | `grep -r "from contracts" src/venues/` returns nothing |

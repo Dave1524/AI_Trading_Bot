@@ -42,6 +42,16 @@ export type Trade = {
 export type TradeLogData = {
   trades: Trade[]
   count: number
+  /** Set by API when monitoring is enabled; shows where data came from */
+  _meta?: { source: 'sqlite' | 'redis'; count: number }
+}
+
+export type TradeLogDiagnostics = {
+  redis_key_count: number | null
+  sqlite_total: number | null
+  last_response: { source: string | null; count: number; ts: number }
+  redis_error?: string
+  sqlite_error?: string
 }
 
 // ── New API Types (Phase 2) ─────────────────────────────────────
@@ -316,3 +326,14 @@ export type ExitReasonRow = {
 }
 
 export type ExitReasonsResponse = { exit_reasons: ExitReasonRow[] }
+
+// ── HL Latency Types (HL-PR-14) ──────────────────────────────────────────────
+
+export type HLLatencyStage = {
+  stage_name: string; p50_ms: number; p95_ms: number; p99_ms: number
+  max_ms: number; count: number; budget_ms: number; breached: boolean
+}
+
+export type HLLatencySummaryResponse = {
+  stages: HLLatencyStage[]; breached_stages: string[]
+}

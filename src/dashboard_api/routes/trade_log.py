@@ -167,27 +167,30 @@ def get_trade_log(
             # Newest first for display; apply offset/limit
             entries_desc = list(reversed(entries))[offset : offset + capped_limit]
             for tid, log in entries_desc:
-                items.append(
-                    TradeRow(
-                        trade_id=tid,
-                        market_id=log.market_id,
-                        direction=log.direction,
-                        size=log.size,
-                        outcome=log.outcome.value,
-                        pnl_pct=log.pnl_pct,
-                        timestamp_placed=log.timestamp_placed,
-                        timestamp_fill=log.timestamp_fill,
-                        expected_cost_bps=log.expected_cost_bps,
-                        realized_cost_bps=log.realized_cost_bps,
-                        order_intent=log.order_intent.value,
-                        filled=log.filled,
-                        setup_id=log.setup_id or None,
-                        exit_reason_code=log.exit_reason_code.value,
-                        gas_usd=log.gas_usd,
-                        llm_usd=log.llm_usd,
-                        market_slug=log.market_slug,
+                try:
+                    items.append(
+                        TradeRow(
+                            trade_id=tid,
+                            market_id=log.market_id,
+                            direction=log.direction,
+                            size=log.size,
+                            outcome=log.outcome.value,
+                            pnl_pct=log.pnl_pct,
+                            timestamp_placed=log.timestamp_placed,
+                            timestamp_fill=log.timestamp_fill,
+                            expected_cost_bps=log.expected_cost_bps,
+                            realized_cost_bps=log.realized_cost_bps,
+                            order_intent=log.order_intent.value,
+                            filled=log.filled,
+                            setup_id=log.setup_id or None,
+                            exit_reason_code=log.exit_reason_code.value,
+                            gas_usd=log.gas_usd,
+                            llm_usd=log.llm_usd,
+                            market_slug=log.market_slug,
+                        )
                     )
-                )
+                except (ValueError, TypeError, KeyError) as e:
+                    logger.warning("[trade-log] Skip malformed Redis entry %s: %s", tid, e)
             total = len(entries)
         except Exception as e:
             logger.exception("[trade-log] Redis fallback failed: %s", e)

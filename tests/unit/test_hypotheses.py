@@ -251,5 +251,5 @@ class TestConfigHypotheses:
     def test_default_config_has_hypotheses(self, default_config):
         assert hasattr(default_config, "hypotheses")
         assert isinstance(default_config.hypotheses, HypothesisConfig)
-        assert default_config.hypotheses.odds_lag_min_move_bps == 10.0
+        assert default_config.hypotheses.odds_lag_min_move_bps == 30.0
         assert default_config.hypotheses.min_price_bars == 10

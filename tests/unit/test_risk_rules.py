@@ -29,6 +29,7 @@ class TestDailyLossCap:
 
     def test_daily_loss_at_cap_veto(self):
         config = load_config()
+        config.executor.paper_mode = False  # loss blocks only apply in live mode
         logs_24h = [_trade("m1", TradeOutcome.LOSS, -0.03, 100.0)]
         state = evaluate_risk(
             trade_logs_24h=logs_24h,
@@ -50,6 +51,7 @@ class TestDrawdownCircuitBreaker:
 
     def test_drawdown_above_breaker_veto(self):
         config = load_config()
+        config.executor.paper_mode = False  # loss blocks only apply in live mode
         logs_24h = [_trade("m1", TradeOutcome.LOSS, -0.06, 100.0)]
         state = evaluate_risk(
             trade_logs_24h=logs_24h,

@@ -73,3 +73,21 @@
 
 **Sync path (< 500ms):** Data → TA → Risk → Executor.  
 **Async:** Narrative, Meta-Learner, OpenRouter (never on critical path).
+
+---
+
+## 5. Signal → trade flow (following activity)
+
+Each **cycle** (default 5 minutes), agents run in order; Executor only acts when all are satisfied:
+
+| Step | Redis / check | Blocker if missing / failed |
+|------|----------------|-----------------------------|
+| 1. Pipeline | Writes `pipeline:active_market_ids`, `pipeline:lifecycle`, `system:data_stale` | No markets → TA/Executor have nothing to process. Stale=1 → all agents skip. |
+| 2. Lifecycle | Executor reads `pipeline:lifecycle`; **state must be `trading`** | `waiting` or `transitioning` (T-30s) → Executor skips cycle (no new orders). |
+| 3. Risk | Executor reads `risk:portfolio` (status, max_size_pct) | status=veto → no orders. max_size_pct=0 → size=0 unless `paper_dev_min_ticket_usd` set. |
+| 4. TA | Writes `signal:ta:{market_id}` (probability, confidence, ev_after_costs_bps, setup_id) | No signal or abstain → Executor skips that market. |
+| 5. Executor | Fuses TA + Narrative, applies min_confidence_threshold and consumption rule (ev_after_costs_bps > min_edge_buffer_bps) | Abstain or EV below buffer → no order. Then places (paper/live) and writes `trade:log:{trade_id}`. |
+
+**Diagnostic:** From project root, run  
+`python scripts/diagnose_signal_chain.py`  
+(or `.venv/bin/python scripts/diagnose_signal_chain.py`) to snapshot the chain from Redis and see blockers (no markets, lifecycle not trading, risk veto, size 0, or no TA signal).

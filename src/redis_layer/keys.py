@@ -127,6 +127,11 @@ def executor_metrics() -> str:
     return "executor:metrics"
 
 
+def executor_decisions() -> str:
+    """Redis Stream of executor trade decisions (taken/skipped + reasons)."""
+    return "executor:decisions"
+
+
 def metrics_latency_cycle() -> str:
     """Sorted set: member=latency_ms (str), score=epoch_ts. Capped at 1000."""
     return "metrics:latency:cycle"
@@ -135,6 +140,21 @@ def metrics_latency_cycle() -> str:
 def metrics_latency_settlement() -> str:
     """Sorted set: member=latency_ms (str), score=epoch_ts. Capped at 1000."""
     return "metrics:latency:settlement"
+
+
+def hl_dedupe(stream: str, symbol: str) -> str:
+    """Redis SET for Hyperliquid trade deduplication. TTL=3600s."""
+    return f"hl:dedupe:{stream}:{symbol}"
+
+
+def hl_stream(symbol: str, event_type: str) -> str:
+    """Redis Stream for Hyperliquid domain events."""
+    return f"hl:stream:{symbol}:{event_type}"
+
+
+def hl_latency(stage: str) -> str:
+    """Sorted set for HL per-stage latency samples (score=latency_ms, cap=1000)."""
+    return f"hl:latency:{stage}"
 
 
 # Registry: pattern -> Redis type (for documentation and validation)
@@ -167,4 +187,8 @@ KEY_REGISTRY: dict[str, str] = {
     "executor:metrics": "hash",
     "metrics:latency:cycle": "sorted_set",
     "metrics:latency:settlement": "sorted_set",
+    "executor:decisions": "stream",
+    "hl:dedupe:{stream}:{symbol}": "set",
+    "hl:stream:{symbol}:{event_type}": "stream",
+    "hl:latency:{stage}": "sorted_set",
 }

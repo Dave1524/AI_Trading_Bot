@@ -51,14 +51,17 @@ def evaluate_hypotheses(
     )
     assert r_odds.setup_id in SETUP_REGISTRY
     results.append(r_odds)
-    # Wyckoff spring
-    r_spring = wyckoff.evaluate_wyckoff_spring(price_series, config, min_bars)
-    assert r_spring.setup_id in SETUP_REGISTRY
-    results.append(r_spring)
-    # Wyckoff upthrust
-    r_upthrust = wyckoff.evaluate_wyckoff_upthrust(price_series, config, min_bars)
-    assert r_upthrust.setup_id in SETUP_REGISTRY
-    results.append(r_upthrust)
+    # Wyckoff spring + upthrust — disabled by default (not valid on binary prediction markets)
+    if config.wyckoff_enabled:
+        r_spring = wyckoff.evaluate_wyckoff_spring(price_series, config, min_bars)
+        assert r_spring.setup_id in SETUP_REGISTRY
+        results.append(r_spring)
+        r_upthrust = wyckoff.evaluate_wyckoff_upthrust(price_series, config, min_bars)
+        assert r_upthrust.setup_id in SETUP_REGISTRY
+        results.append(r_upthrust)
+    else:
+        results.append(HypothesisResult(HYPOTHESIS_WYCKOFF_SPRING, False, {"sweep_depth_bps": 0.0, "reclaim_ratio": 0.0, "bar_count": 0.0}, "wyckoff_spring"))
+        results.append(HypothesisResult(HYPOTHESIS_WYCKOFF_UPTHRUST, False, {"sweep_depth_bps": 0.0, "reclaim_ratio": 0.0, "bar_count": 0.0}, "upthrust"))
     # BOS+retest
     r_bos = bos_retest.evaluate_bos_retest(price_series, config, min_bars)
     assert r_bos.setup_id in SETUP_REGISTRY

@@ -6,6 +6,39 @@
 
 ---
 
+## HL-PR-14 — HL Latency Metric Module (2026-03-05)
+
+✓ **`test_registry_count` must be updated with every new key**: adding `hl_latency` to KEY_REGISTRY without updating the hardcoded count in `test_redis_keys.py::test_registry_count` causes an immediate failure. This is the intended canary; update the count as part of the same PR (not a separate step).
+✓ **Seed values must respect budget when testing `breached=False`**: seeding uniform 0–90ms into an `ingest` stage (50ms budget) gives P95=90ms → `breached=True`. Use values comfortably below the budget (e.g. 0, 5, 10, ..., 45ms) when the test needs `breached=False`.
+✓ **`compute_percentiles` drops `min` from `_percentiles`**: existing `LatencyStageStats` TypeScript type has `min` but nothing renders it; `CriticalPathStats` has `min` but LatencyView only shows p50/p95/p99. Dropping `min` from the shared helper is safe — no runtime breakage, just absent JSON field.
+✓ **HL endpoint registered via existing latency router**: `GET /hl/metrics/latency/summary` added to `latency_routes.router` (already mounted at `/api`) → full path is `/api/hl/metrics/latency/summary`. No changes to `main.py` needed.
+
+---
+
+## HL-PR-04 — Raw Writer + Manifest + Dedupe (2026-03-05)
+
+✓ **gzip "ab" mode + readability**: `gzip.open(path, "ab")` kept open between writes creates an incomplete gzip member (no CRC footer) — Python 3.14 raises `EOFError` when reading. Fix: open, write, close within each `write()` call. Each call produces one complete gzip member; reading decompresses all members concatenated. This is slightly slower but ensures the file is always readable without an explicit close.
+✓ **SHA-256 of uncompressed content**: the hasher must be updated with the raw (pre-gzip) bytes. Reading the gzip file with `gzip.open(path, "rb").read()` yields the decompressed bytes — these match the hasher input, so the manifest sha256 validates correctly.
+✓ **Rotation mock strategy**: `patch("storage.raw_writer.datetime")` patches the `datetime` class imported in the module. Use `mock_dt.utcnow.side_effect = lambda: real_datetime(...)` to return real `datetime` objects whose `.strftime()` works normally. Setting `return_value.strftime` on a real datetime instance fails (immutable built-in attribute).
+✓ **`test_registry_count` is a maintenance test**: it hardcodes `len(KEY_REGISTRY)`. Must be updated every time a new key function is added. This is the canary for accidental registry omissions.
+
+---
+
+## HL-PR-02 — Hyperliquid Meta Bootstrap (2026-03-04)
+
+- ✓ `@dataclass` with `@property` works cleanly in Python 3.10+ — properties don't conflict with dataclass field machinery; used this for `HLConfig.api_url` / `ws_url`.
+- ✓ `HLMeta` implemented as a plain class (not dataclass) because `_registry` with underscore prefix is awkward in dataclass constructors — regular `__init__` is cleaner for internal-only fields.
+- ✓ `load_meta(api_base)` uses `requests.post` directly (not `HLInfoClient`) so tests can mock `venues.hyperliquid.meta.requests.post` cleanly without needing an `HLConfig` instance.
+- ✓ `tick_size=0.01` and `min_notional=10.0` are hardcoded defaults; Hyperliquid `/info meta` response does not include price tick size — future PR will need a separate data source for this.
+
+---
+
+## HL-PR-11 — Timestamps + Clock Module (2026-03-04)
+
+No new lessons — implementation matched brief.
+
+---
+
 ## PR-N — Silent-fail elimination (2026-03-02)
 
 No new lessons — implementation matched brief. WARNING-level event codes and per-cycle INFO summaries give deterministic observability without changing trading logic.
@@ -27,6 +60,13 @@ No new lessons — implementation matched brief. Settlement test required settin
 ## PR-Q — Docker SQLite volume fix + DB handle guard (2026-03-02)
 
 No new lessons — implementation matched brief. Unit tests for path-guard mutate module-level `_db_instance` and `_db_configured_path` and patch `load_config` to assert re-creation on path change.
+
+---
+
+## PR-S — Mid-market filter + ta_baseline removal (2026-03-04)
+
+✓ When removing a fallback path (ta_baseline), existing integration tests that asserted on its output must be updated — not just unit tests. Grep for the old `setup_id` / `tags` values across all test files before assuming unit tests are the only breakage.
+✓ Existing playbook unit tests used `market_odds=0.50` to simplify setup but now fail the new guard. When adding an odds-distance filter, grep test files for hardcoded mid-market odds (0.48–0.52) that expect a signal.
 
 ---
 
@@ -210,4 +250,42 @@ No new lessons — implementation matched brief. Unit tests for path-guard mutat
 ✓ `sorted_set_trim(key, max_count)` already supports a single integer form — no additional overload needed for capping sorted sets to N entries.
 ✗ Don't mix `return_value` and `side_effect` on the same mock — `side_effect` takes precedence and silently ignores `return_value`.
 
+## PR-T — HTF direction gate (2026-03-04)
+
+✓ RSI direction in trend regime is momentum-aligned, not mean-reverting: `rsi_effect = rsi_score * trend_dir`. In a downtrend (trend_dir=-1), low RSI (oversold) gives `rsi_effect = negative * negative = positive delta` — a slight bullish (bounce) contribution. To produce a strongly bearish base signal for gate testing you need high RSI (overbought) in a downtrend, not low RSI.
+✓ The PR-T gate fires on `p` computed from `BASE + delta` (unclamped). If the HTF delta is large enough to push p across 0.50, the gate condition `p <= 0.50` is never satisfied and the gate doesn't fire. Test assertions for the gate must ensure delta_base is large enough negative that delta_base + htf_delta_positive is still ≤ 0.
+
+## PR-U — Hypothesis cleanup (2026-03-04)
+
+✓ When a config field controls whether a code path runs, the inactive branch must still produce the same list length and same setup_id order as the active branch. Callers indexed by position (index 1 = spring, index 2 = upthrust) would break silently if the else-branch returned a shorter list.
+✓ Pre-existing tests that hard-code threshold values (e.g. `odds_lag_min_move_bps == 10.0`) must be updated alongside the schema defaults — they're the fastest indicator that old defaults crept in somewhere.
+✓ The BOS `_break_and_retest` helper takes `min_bars` from `config.bos_min_bars` (not `config.min_price_bars`). The outer `evaluate_hypotheses` passes `config.min_price_bars` as the `min_bars` guard for `len(price_series)`, but `_break_and_retest` internally uses its own `min_bars` param set from `config.bos_min_bars`. This distinction matters when constructing test price series: you need len ≥ min_price_bars (10) for the outer guard, but the BOS window size is `min(bos_min_bars*3, len)`.
+
+## HL-PR-03 — WS Multiplexer (2026-03-04)
+
+✓ `pytest-asyncio` was absent from `requirements-dev.txt` — added `pytest-asyncio>=0.21.0` and `asyncio_mode = "auto"` in `pyproject.toml`. Without `asyncio_mode = "auto"`, async tests need explicit `@pytest.mark.asyncio` on every function; with it the marker is optional but harmless.
+✓ `asyncio.CancelledError` is a `BaseException` (not `Exception`) in Python 3.8+, so `except Exception:` does NOT catch it. Explicit `except asyncio.CancelledError: raise` before the general handler is belt-and-suspenders but safe.
+✓ Patching `websockets.connect` with `side_effect=ConnectionError` replaces the callable itself — `websockets.connect(url)` raises before `__aenter__` is reached. Patch target must be the module-level reference: `"venues.hyperliquid.ws_client.websockets.connect"`.
+✓ `asyncio.sleep` must be imported via `import asyncio` (not `from asyncio import sleep`) so `patch("…ws_client.asyncio.sleep", …)` correctly replaces the attribute on the module's `asyncio` reference.
+✓ `AsyncMock` child attributes (e.g. `mock_ws.send`) are automatically `AsyncMock` in Python 3.8+ — `await mock_ws.send(...)` works without additional configuration.
+✓ Pong stale check uses `PING_INTERVAL_SEC + PONG_TIMEOUT_SEC` (20s) not just `PONG_TIMEOUT_SEC`, preventing false-stale on fresh connections. `last_pong_ts` is initialised to `time.monotonic()` at `_message_loop` entry for the same reason.
+
+## HL-PR-01 — Canonical event schemas (2026-03-04)
+
+No new lessons — implementation matched brief. `Side(str, Enum)` and `Timeframe(str, Enum)` make enums JSON-serializable by value without extra `.value` calls in non-strict contexts, while still requiring explicit `.value` in `to_dict()` for guaranteed JSON safety.
+
+## HL-PR-13 — Paper Sim (2026-03-05)
+
+✓ Oracle distance check uses the **best price on the relevant book side** as `entry_px` (best ask for LONG, best bid for SHORT), not the order's limit price. If that side of the book is empty, skip the check and proceed to sweep — the sweep will naturally return `filled=False` with no reject_reason.
+✓ For a SHORT, `avg_fill_px < mid_px` produces a negative `(avg_fill_px - mid_px)` term; multiplying by `side_sign=-1` yields positive `slippage_bps`. This keeps the invariant that adverse slippage is always positive regardless of direction — important for downstream slippage circuit breakers that only need to compare against a single positive threshold.
+✓ `filled = (filled_size >= order.size)` not `filled_size == order.size` — floating-point accumulation across many levels can leave `filled_size` as e.g. `0.9999999999999999`. Using `>=` is safer for the "fully filled" flag; callers needing exact quantities use `filled_size` directly.
+✓ `src/execution/` is deliberately a new package distinct from `src/executor/` (Polymarket). Keeping the HL execution layer in its own top-level package prevents accidental cross-track imports and makes the track boundary clear.
+
 *(Add new entries above this line after each spec session.)*
+
+## HL-PR-05 — Replay Runner (2026-03-05)
+
+✓ `heapq` requires all elements in a tuple to be comparable if earlier fields tie. Adding a monotonic `seq_num` as the third element prevents `TypeError: '<' not supported between instances of 'dict' and 'dict'` when `exchange_ts` and `stream_priority` are equal — never rely on dict comparison as a tiebreaker.
+✓ `gzip.open()` does not accept an `mtime` parameter. Use `gzip.GzipFile(filename="", mode="wb", mtime=0, fileobj=buf)` to suppress the timestamp in the gzip header; this is required for byte-identical fixture files committed to git.
+✓ The `from_dict()` implementations on all domain event dataclasses read only their expected keys — extra keys (e.g. `_snapshot`) are silently ignored. No stripping needed in the replay runner before calling `cls.from_dict(ev)`.
+✓ `bbo` is included in `STREAM_PRIORITY` for forward-compatibility but absent from `STREAM_EVENT_CLASS`. Missing-file WARNINGs for bbo directories are expected and acceptable in current operation (HL-PR-04 never writes bbo files since `normalize_message` returns `None` for bbo).

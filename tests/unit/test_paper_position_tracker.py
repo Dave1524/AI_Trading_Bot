@@ -98,8 +98,36 @@ class TestInvalidation:
         assert code == ExitReasonCode.INVALIDATION
 
     def test_no_invalidation_when_inside_bounds(self):
-        outcome, pnl, code = _settle(current_mid=0.55, price_below=0.50, price_above=0.60, elapsed=10)
-        assert code != ExitReasonCode.INVALIDATION
+        # At t=10s, within hold window → hold (None)
+        result = _settle(current_mid=0.55, price_below=0.50, price_above=0.60, elapsed=10)
+        assert result is None
+
+
+# ── Hold window (settlement bug fix) ──────────────────────────────────────────
+
+class TestHoldWindow:
+    """Positions within hold window must not close — return None."""
+
+    def test_hold_at_30s_negative_pnl(self):
+        """t=30s, negative pnl → hold (no close)."""
+        result = _settle(current_mid=0.48, elapsed=30)
+        assert result is None
+
+    def test_hold_at_30s_positive_pnl_below_tp(self):
+        """t=30s, positive pnl below any TP threshold → hold (no close)."""
+        result = _settle(current_mid=0.58, elapsed=30)
+        assert result is None
+
+    def test_hold_at_60s_bos_retest_style(self):
+        """t=60s, bos_retest (no price levels), slight adverse move → hold."""
+        result = _settle(
+            current_mid=0.50,  # 0.505 -> 0.50, small adverse move
+            entry_odds=0.505,
+            elapsed=60,
+            price_below=None,
+            price_above=None,
+        )
+        assert result is None
 
 
 # ── Time exits ──────────────────────────────────────────────────────────────
@@ -112,9 +140,9 @@ class TestTimeExits:
         assert outcome == TradeOutcome.LOSS
 
     def test_time_stop_does_not_fire_when_profitable(self):
-        """150 s elapsed but trade is profitable → NOT a TIME_STOP."""
-        outcome, pnl, code = _settle(current_mid=0.65, elapsed=150)
-        assert code != ExitReasonCode.TIME_STOP
+        """150 s elapsed but trade is profitable → hold (None), not TIME_STOP."""
+        result = _settle(current_mid=0.65, elapsed=150)
+        assert result is None
 
     def test_horizon_win(self):
         outcome, pnl, code = _settle(current_mid=0.65, elapsed=310)

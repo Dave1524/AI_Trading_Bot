@@ -1,0 +1,44 @@
+"""HLInfoClient — synchronous REST read-only layer for Hyperliquid /info endpoint."""
+
+from __future__ import annotations
+
+import requests
+
+from venues.hyperliquid.config import HLConfig
+
+
+class HLInfoClient:
+    """Thin synchronous HTTP wrapper for Hyperliquid's /info REST endpoint.
+
+    Used for metadata and snapshot queries (meta, mid prices, order book).
+    Streaming data is handled by a separate WS client (future PR).
+    """
+
+    def __init__(self, config: HLConfig) -> None:
+        self._config = config
+
+    def _post(self, payload: dict) -> dict:
+        try:
+            response = requests.post(
+                self._config.api_url,
+                json=payload,
+                timeout=10,
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as exc:
+            raise RuntimeError(
+                f"HLInfoClient request to {self._config.api_url} failed: {exc}"
+            ) from exc
+
+    def get_meta(self) -> dict:
+        """Return raw parsed response from ``{"type": "meta"}``."""
+        return self._post({"type": "meta"})
+
+    def get_mid_prices(self) -> dict:
+        """Return raw parsed response from ``{"type": "allMids"}``."""
+        return self._post({"type": "allMids"})
+
+    def get_l2_book(self, symbol: str) -> dict:
+        """Return raw L2 book snapshot for ``symbol``."""
+        return self._post({"type": "l2Book", "coin": symbol})

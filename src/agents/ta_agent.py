@@ -341,15 +341,45 @@ class TechnicalAnalystAgent(BaseAgent):
                 delta += W_TREND * trend_score_signed
                 used_signals += 1
 
-        # --- PR G: HTF trend bias (additive conditioner, bounded) ---
+        # --- PR-T: HTF direction gate (sideways filter + direction lock) ---
+        htf_clamped = 0.0
+        htf_gate_applied = False
         if htf_bias != 0.0:
-            htf_max_delta = getattr(self._ta_config, "htf_bias_max_delta", 0.03)
+            htf_max_delta = getattr(self._ta_config, "htf_bias_max_delta", 0.15)
+            htf_sideways_thresh = getattr(self._ta_config, "htf_sideways_threshold", 0.30)
+            htf_gate_thresh = getattr(self._ta_config, "htf_direction_gate_threshold", 0.60)
             htf_clamped = max(-1.0, min(1.0, htf_bias))
-            delta += htf_max_delta * htf_clamped
-            used_signals += 1
+
+            if abs(htf_clamped) < htf_sideways_thresh:
+                # Sideways market: HTF adds zero delta; probability stays near 0.50
+                logger.info(
+                    "event=htf_sideways_filter htf_bias=%.3f threshold=%.2f — no HTF shift applied",
+                    htf_bias, htf_sideways_thresh,
+                )
+            else:
+                delta += htf_max_delta * htf_clamped
+                used_signals += 1
+                htf_gate_applied = True
 
         # --- Compose + clamp ---
         p = BASE + delta
+
+        # PR-T: Direction gate — neutralise signals that contradict strong HTF trend
+        if htf_gate_applied:
+            htf_gate_thresh = getattr(self._ta_config, "htf_direction_gate_threshold", 0.60)
+            if htf_clamped > htf_gate_thresh and p <= 0.50:
+                logger.info(
+                    "event=htf_direction_gate_override htf_bias=%.3f p_before=%.4f → set p=0.50 (strong uptrend blocked NO signal)",
+                    htf_bias, p,
+                )
+                p = 0.50
+            elif htf_clamped < -htf_gate_thresh and p >= 0.50:
+                logger.info(
+                    "event=htf_direction_gate_override htf_bias=%.3f p_before=%.4f → set p=0.50 (strong downtrend blocked YES signal)",
+                    htf_bias, p,
+                )
+                p = 0.50
+
         if used_signals <= 1:
             p = max(RSI_ONLY_MIN, min(RSI_ONLY_MAX, p))
         else:
@@ -480,17 +510,35 @@ class TechnicalAnalystAgent(BaseAgent):
         if playbook_signal is not None:
             signal = playbook_signal
         else:
-            signal = build_ta_signal(
-                market_id=market_id,
-                indicators=indicators,
-                market_odds=mid,
-                probability=adj_prob,
-                confidence=confidence,
-                cost_output=cost_output,
-                fill_prob=fill_prob,
-                config=self._ta_config,
-                tags_extra=tags_extra,
-            )
+            # Fallback path: when no playbook setup is active, optionally emit a
+            # baseline TA signal built directly from indicators (RSI/EMA) so the
+            # executor still has a candidate signal to evaluate.
+            use_baseline = getattr(self._ta_config, "enable_ta_baseline_fallback", True)
+            if use_baseline:
+                signal = build_ta_signal(
+                    market_id=market_id,
+                    indicators=indicators,
+                    market_odds=mid,
+                    probability=adj_prob,
+                    confidence=confidence,
+                    cost_output=cost_output,
+                    fill_prob=fill_prob,
+                    config=self._ta_config,
+                    tags_extra=tags_extra,
+                )
+                logger.info(
+                    "event=ta_baseline_fallback market_id=%s direction=%s prob=%.3f conf=%.3f",
+                    market_id,
+                    signal.direction,
+                    signal.probability,
+                    signal.confidence,
+                )
+            else:
+                logger.info(
+                    "event=signal_abstain reason=no_hypothesis_active market_id=%s",
+                    market_id,
+                )
+                return  # no signal written to Redis
 
         key = signal_ta(market_id)
         try:

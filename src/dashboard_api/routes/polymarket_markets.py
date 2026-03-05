@@ -51,21 +51,31 @@ def _fetch_metadata_batch(condition_ids: list[str]) -> dict[str, dict]:
                     continue
 
                 # Parse expiry from endDate (full datetime) or endDateIso (date only)
+                # Gamma API may omit "Z"; treat as UTC so expiry matches pipeline resolution_time
                 end_date = m.get("endDate") or m.get("end_date_iso", "")
                 expiry_str = "—"
                 try:
                     from datetime import datetime, timezone
-                    expiry_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
-                    delta = expiry_dt - datetime.now(timezone.utc)
-                    mins = int(delta.total_seconds() / 60)
-                    if mins <= 0:
-                        expiry_str = "expired"
-                    elif mins < 60:
-                        expiry_str = f"{mins}m"
-                    elif mins < 1440:
-                        expiry_str = f"{mins // 60}h"
-                    else:
-                        expiry_str = f"{mins // 1440}d"
+                    s = str(end_date).strip()
+                    if s and "T" in s:
+                        if not (s.endswith("Z") or "+" in s or (s.count("-") >= 2 and s.rfind("-") > 10)):
+                            s = s + "+00:00"
+                        else:
+                            s = s.replace("Z", "+00:00")
+                    expiry_dt = datetime.fromisoformat(s) if s else None
+                    if expiry_dt and expiry_dt.tzinfo is None:
+                        expiry_dt = expiry_dt.replace(tzinfo=timezone.utc)
+                    if expiry_dt:
+                        delta = expiry_dt - datetime.now(timezone.utc)
+                        mins = int(delta.total_seconds() / 60)
+                        if mins <= 0:
+                            expiry_str = "expired"
+                        elif mins < 60:
+                            expiry_str = f"{mins}m"
+                        elif mins < 1440:
+                            expiry_str = f"{mins // 60}h"
+                        else:
+                            expiry_str = f"{mins // 1440}d"
                 except Exception:
                     pass
 

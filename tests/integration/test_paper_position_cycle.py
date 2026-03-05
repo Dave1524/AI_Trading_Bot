@@ -66,6 +66,17 @@ def _seed_ta(redis_ops: RedisOperations, market_id: str,
     redis_ops.hash_set(signal_ta(market_id), signal.to_redis_hash())
 
 
+def _backdate_position_for_settlement(redis_ops: RedisOperations, market_id: str, seconds_ago: int = 400) -> None:
+    """Backdate position entry_time so settlement fires on next cycle (hold-window fix)."""
+    from executor.paper_position_tracker import PaperPosition
+    key = paper_position(market_id)
+    data = redis_ops.hash_get(key)
+    if not data:
+        return
+    data["entry_time"] = str(time.time() - seconds_ago)
+    redis_ops.hash_set(key, data)
+
+
 def _seed_risk(redis_ops: RedisOperations) -> None:
     # Use max_size_pct=1.0 so size = 1.0 * PAPER_CAPITAL_USD ($1.0).
     # This keeps gas_usd ($0.01) as ~1% of position rather than 3x.
@@ -126,8 +137,8 @@ class TestPaperPositionCycle:
         executor_agent.run_cycle()   # entry
 
         _seed_market(redis_ops, market_id, mid=0.62)
-        # Clear cycle guard so second run_cycle is not blocked
         redis_ops.delete(executor_last_trade(market_id))
+        _backdate_position_for_settlement(redis_ops, market_id)
 
         executor_agent.run_cycle()   # settlement
 
@@ -146,6 +157,7 @@ class TestPaperPositionCycle:
 
         _seed_market(redis_ops, market_id, mid=0.62)
         redis_ops.delete(executor_last_trade(market_id))
+        _backdate_position_for_settlement(redis_ops, market_id)
         executor_agent.run_cycle()
 
         keys = redis_ops.keys_scan("trade:log:*", count=100)
@@ -162,6 +174,7 @@ class TestPaperPositionCycle:
 
         _seed_market(redis_ops, market_id, mid=0.48)
         redis_ops.delete(executor_last_trade(market_id))
+        _backdate_position_for_settlement(redis_ops, market_id)
         executor_agent.run_cycle()
 
         keys = redis_ops.keys_scan("trade:log:*", count=100)
@@ -196,6 +209,7 @@ class TestPaperPositionCycle:
         # Settle at same odds → breakeven raw pnl; only costs should reduce it
         _seed_odds(redis_ops, market_id, 0.55)
         redis_ops.delete(executor_last_trade(market_id))
+        _backdate_position_for_settlement(redis_ops, market_id)
         executor_agent.run_cycle()  # settlement
 
         keys = redis_ops.keys_scan("trade:log:*", count=100)
@@ -220,6 +234,7 @@ class TestPaperPositionCycle:
         # Settle at SAME odds → 0% gross P&L, costs make it negative
         _seed_odds(redis_ops, market_id, 0.55)
         redis_ops.delete(executor_last_trade(market_id))
+        _backdate_position_for_settlement(redis_ops, market_id)
         executor_agent.run_cycle()   # settlement
 
         keys = redis_ops.keys_scan("trade:log:*", count=100)

@@ -22,6 +22,73 @@ Multi-agent system with Redis-only inter-agent communication (no in-process call
 
 **Decision cycle:** 5-minute cadence, one decision per cycle.
 
+## Hyperliquid Sprint
+
+A second development track runs in parallel: building a Hyperliquid perpetuals adapter. This track is **independent** of the Polymarket agents — they share only `src/domain/` event types, `src/redis_layer/`, and the `system:data_stale` staleness key.
+
+**Objective:** Real-time L2 and trade data ingestion from Hyperliquid DEX via WebSocket → canonical domain events → Redis streams → trading signals and order execution.
+
+**Intended component pipeline (full system when complete):**
+```
+Hyperliquid WS feed
+  │  (raw JSON messages)
+  ▼
+WsClient  [src/venues/hyperliquid/ws_client.py — future]
+  │  reconnects with exponential backoff; passes raw messages to parser
+  ▼
+FeedParser  [src/venues/hyperliquid/feed_parser.py — future]
+  │  raw payload → domain event (Trade, L2Book, Candle, etc.)
+  │  applies SystemClock.align() to normalise exchange timestamps
+  ▼
+StreamWriter  [src/venues/hyperliquid/stream_writer.py — future]
+  │  writes domain events to Redis Streams (hl:stream:{symbol}:{type})
+  ▼
+Redis Streams  (shared bus — same redis_layer as Polymarket)
+  │
+  ├─▶ HL TA Agent  [src/agents/hl_ta_agent.py — future]
+  │     reads L2Book + Trade streams; emits hl:signal:ta:{symbol}
+  │
+  ├─▶ HL Risk Agent  [src/agents/hl_risk_agent.py — future]
+  │     position sizing, loss caps for perps
+  │
+  └─▶ HL Executor  [src/agents/hl_executor_agent.py — future]
+        signal fusion → order placement via HLOrderClient
+          [src/venues/hyperliquid/order_client.py — future]
+```
+
+Supporting components (exist or planned):
+- `HLInfoClient` — REST snapshots (meta, mid prices, L2 book) used at startup and for slow queries
+- `HLMeta` / `AssetConfig` — asset registry bootstrapped from `/info` on startup
+- `SystemClock` — EMA exchange-offset; skew gate writes `system:data_stale="1"`
+- `HLConfig` / `load_hl_config` — testnet/mainnet endpoint routing
+
+See `Docs/HL-Architecture.md` for full component detail.
+
+**Shared infrastructure (HL uses these; do not modify for HL-only reasons):**
+- `src/domain/` — canonical event types (`Trade`, `L2Book`, `Candle`, etc.) + `SystemClock`
+- `src/redis_layer/` — Redis client + operations
+- `system:data_stale` — clock skew sets `"1"`, staleness guard clears it
+
+**HL-specific source paths:**
+- `src/venues/hyperliquid/config.py` — `HLConfig`, `load_hl_config(path) → HLConfig`; `testnet` flag routes endpoints
+- `src/venues/hyperliquid/meta.py` — `AssetConfig`, `HLMeta`, `load_meta(api_base) → HLMeta`; call once at startup, not in hot loop
+- `src/venues/hyperliquid/info_client.py` — `HLInfoClient(config)`: sync REST snapshot queries (meta, mid prices, L2 book)
+- `src/domain/clock.py` — `SystemClock`; EMA exchange-offset tracking, skew detection, staleness gate
+- `config/hyperliquid.yaml` — mainnet/testnet endpoints + tracked symbols
+
+**HL conventions:**
+- Import domain types: `from domain import Trade, L2Book, Side, Timeframe`
+- Import clock: `from domain.clock import SystemClock`
+- Import venue config: `from venues.hyperliquid.config import HLConfig, load_hl_config`
+- All HL exchange timestamps are `int` milliseconds (`exchange_ts: int`)
+- **Testnet first** — `HLConfig.testnet=True` until production-ready; never hit mainnet in tests
+- HTTP clients: `requests` (sync), 10 s timeout; WS clients: `asyncio` + `websockets` (future PRs)
+- WS reconnects: exponential backoff; no spin-loops
+- No Polymarket contracts (`src/contracts/`) in HL code; no HL types in Polymarket agents
+- Brief naming convention: `hl-pr-NN-short-name.md`
+
+---
+
 ## Key Conventions
 
 - **Redis message-driven:** All agent communication via Redis pub/sub events (`cycle:data_ready`, `cycle:ta_ready`, `cycle:risk_ready`)
@@ -71,12 +138,20 @@ git branch -d <branch-name>
 - Check `Docs/DOC-010-Snag_List.md` at session start; add new items discovered during implementation
 - Run `make test` (not raw pytest) to ensure correct PYTHONPATH; this runs unit + integration in parallel, excluding slow e2e tests
   - `make test-unit` — fastest, for active development
-  - `make test-slow` — slow e2e (500-trade simulations, docker, heartbeat threads); run before PR/merge
+  - `make test-hl` — HL sprint only (`tests/unit/test_hl_*.py`); fast subset during HL work
+  - `make test-slow` — slow e2e (500-trade simulations, docker, heartbeat threads); Polymarket only; run before PR/merge
   - `make test-all` — full suite; CI only
 - Never bypass risk management checks or circuit breakers
 - All agents must publish heartbeats to `system:health:{agent}`
 - LLM calls must have timeouts (3s max) with rule-based fallback
 - Data staleness > 30s = halt
+
+### Track boundary rules (hard — never cross these)
+
+- **HL code must not import from `src/contracts/`** — HL uses `src/domain/` event types only; Polymarket contracts are not part of the HL data model
+- **Polymarket code must not import from `src/venues/`** — Polymarket agents are unaware of exchange-specific venue adapters
+- **Shared packages** (`src/domain/`, `src/redis_layer/`, `src/config/`) may be imported by both tracks, but changes to them must not break the other track's tests
+- When in doubt about which track a file belongs to: if it contains `from contracts import` it is Polymarket; if it contains `from venues.hyperliquid` or `from domain import` it is HL
 
 ## Documentation Index (DOC-XXX)
 
@@ -88,14 +163,17 @@ git branch -d <branch-name>
 - `Docs/DOC-003-PolyScalper_Strategy_PRD.md` - Strategy PRD
 - `Docs/DOC-004-Development_Plan.md` - Living development plan (contracts, phase gates, implementation log)
 - `Docs/DOC-005-Roadmap.md` - Phase order and gates
-- `Docs/DOC-006-Testing_Strategy.md` - Testing approach
+- `Docs/DOC-006-Testing_Strategy.md` - Testing approach (Polymarket + HL sprint; §8 covers HL-specific patterns)
 - `Docs/DOC-007-Integration_Technical_Document.md` - Integration details
 - `Docs/DOC-008-Developer_Setup_Guide.md` - Dev environment setup
 - `Docs/DOC-009-Lessons_Learned.md` - Per-spec learnings (read at session start; update at session end after tests pass)
 - `Docs/DOC-010-Snag_List.md` - Outstanding items, tech debt, deviations (check at session start)
 - `Docs/UAT/DOC-011-Phase1-UAT.md`, `DOC-012-Phase1-UAT-Log.md` - Phase 1 UAT runbook and log
+- `Docs/HL-Architecture.md` - Hyperliquid sprint component architecture and pipeline
 
-## Source Paths (SPEC-000)
+## Source Paths
+
+### Polymarket (SPEC-000)
 
 - `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log, risk_portfolio, hypothesis, narrative_signal, success_metrics)
 - `src/config/` — Config schema + loader (YAML + env overrides)
@@ -124,9 +202,23 @@ git branch -d <branch-name>
 - `tests/conftest.py` — Shared fixtures (fakeredis, sample contracts, config)
 - `config/defaults.yaml` — Canonical config defaults from SPEC-000 Appendix
 
+### Hyperliquid Sprint
+
+- `src/domain/__init__.py` — Re-exports all domain types; import as `from domain import Trade, Side`
+- `src/domain/events.py` — 7 canonical event dataclasses (`Trade`, `L2Book`, `Candle`, `Funding`, `OI`, `Fill`, `OrderAck`)
+- `src/domain/types.py` — Typed primitives (`Symbol`, `Money`, `Bps`, `Side`, `Timeframe`)
+- `src/domain/clock.py` — `SystemClock`: EMA offset, `now_ms()`, `align()`, `skew_ok()`
+- `src/venues/hyperliquid/config.py` — `HLConfig`, `load_hl_config(path)`
+- `src/venues/hyperliquid/meta.py` — `AssetConfig`, `HLMeta`, `load_meta(api_base)`
+- `src/venues/hyperliquid/info_client.py` — `HLInfoClient`: REST queries (meta, mid prices, L2 book)
+- `config/hyperliquid.yaml` — Mainnet/testnet endpoints + symbols
+- `tests/unit/test_hl_*.py` — HL unit tests (naming convention)
+
 ## Imports
 
 When importing across packages with `PYTHONPATH=src`, use absolute imports:
+
+**Polymarket:**
 ```python
 from contracts import StrategySignal, MarketState
 from config import load_config, GlobalConfig
@@ -134,6 +226,15 @@ from redis_layer import RedisClient, RedisOperations
 from agents import BaseAgent
 from utils.time import now_timestamp, elapsed_ms
 from openrouter import OpenRouterWrapper
+```
+
+**Hyperliquid:**
+```python
+from domain import Trade, L2Book, Candle, Funding, OI, Fill, OrderAck, Side, Timeframe
+from domain.clock import SystemClock
+from venues.hyperliquid.config import HLConfig, load_hl_config
+from venues.hyperliquid.meta import HLMeta, load_meta
+from venues.hyperliquid.info_client import HLInfoClient
 ```
 
 ## Session Workflow

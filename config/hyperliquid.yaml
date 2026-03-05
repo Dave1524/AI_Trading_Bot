@@ -1,0 +1,8 @@
+# Hyperliquid exchange endpoint configuration
+mainnet_ws: "wss://api.hyperliquid.xyz/ws"
+testnet_ws: "wss://api.hyperliquid-testnet.xyz/ws"
+mainnet_api: "https://api.hyperliquid.xyz/info"
+testnet_api: "https://api.hyperliquid-testnet.xyz/info"
+symbols:
+  - BTC
+  - ETH

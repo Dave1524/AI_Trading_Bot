@@ -179,6 +179,14 @@ def try_playbook_signal(
     if chosen is None:
         return None
 
+    # Mid-market filter: reject signals too close to 0.50 (no edge)
+    if abs(market_odds - 0.5) < pb.min_entry_odds_distance:
+        logger.info(
+            "event=playbook_mid_market_reject market_id=%s market_odds=%.4f min_distance=%.4f",
+            market_id, market_odds, pb.min_entry_odds_distance,
+        )
+        return None
+
     setup_id = chosen.setup_id
     direction = _direction_for_setup(setup_id, chosen)
     probability = _probability_from_ta_or_odds(ta_probability, market_odds)

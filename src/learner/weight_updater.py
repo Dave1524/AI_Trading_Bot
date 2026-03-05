@@ -97,3 +97,53 @@ def compute_weight_update(
         learner=new_learner,
     )
     return (new_weights, n)
+
+
+def compute_per_setup_weight_updates(
+    current: LearnerWeights,
+    logs: list[TradeLog],
+    config: Any,
+) -> dict[str, LearnerWeights]:
+    """Compute per-setup learner weight vectors from resolved trade logs."""
+    if not getattr(config.learning, "per_setup_weights_enabled", True):
+        return {}
+
+    interval = max(1, int(getattr(config.learning, "learning_update_interval", 50)))
+    max_delta = float(getattr(config.learning, "learning_max_weight_delta", 0.05))
+    hold_out = float(getattr(config.learning, "hold_out_fraction", 0.2))
+    min_samples = max(5, interval // 5)
+
+    resolved = [t for t in logs if t.filled and t.outcome != TradeOutcome.ABSTAIN]
+    by_setup: dict[str, list[TradeLog]] = {}
+    for trade in resolved:
+        setup_id = getattr(trade, "setup_id", None) or "unknown"
+        by_setup.setdefault(setup_id, []).append(trade)
+
+    updates: dict[str, LearnerWeights] = {}
+    for setup_id, setup_logs in by_setup.items():
+        n = len(setup_logs)
+        if n < min_samples:
+            continue
+
+        split = int(n * (1.0 - hold_out))
+        if split < max(3, min_samples // 2):
+            continue
+        train_logs = setup_logs[:split]
+        holdout_logs = setup_logs[split:]
+        train_wr = _win_rate(train_logs)
+        holdout_wr = _win_rate(holdout_logs)
+
+        if train_wr > DEFAULT_BASELINE_WR and holdout_wr < DEFAULT_BASELINE_WR:
+            continue
+        if train_wr <= DEFAULT_BASELINE_WR and holdout_wr > DEFAULT_BASELINE_WR:
+            continue
+
+        delta = max_delta if train_wr > DEFAULT_BASELINE_WR else -max_delta
+        new_learner = max(0.0, min(1.0, current.learner + delta))
+        updates[setup_id] = LearnerWeights(
+            ta=current.ta,
+            narrative=current.narrative,
+            learner=new_learner,
+        )
+
+    return updates

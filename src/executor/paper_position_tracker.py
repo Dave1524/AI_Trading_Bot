@@ -32,6 +32,7 @@ class PaperPosition:
     hypothesis_ids: Optional[str] = None       # JSON array string, e.g. '["odds_lag"]'
     narrative_bias: Optional[float] = None
     learner_weights_snapshot: Optional[str] = None  # JSON object string
+    calibration_bucket: Optional[int] = None
 
     def to_redis_hash(self) -> dict[str, str]:
         h = {
@@ -56,6 +57,8 @@ class PaperPosition:
             h["narrative_bias"] = str(self.narrative_bias)
         if self.learner_weights_snapshot is not None:
             h["learner_weights_snapshot"] = self.learner_weights_snapshot
+        if self.calibration_bucket is not None:
+            h["calibration_bucket"] = str(self.calibration_bucket)
         return h
 
     @classmethod
@@ -83,6 +86,8 @@ class PaperPosition:
             kwargs["narrative_bias"] = float(data["narrative_bias"])
         if "learner_weights_snapshot" in data:
             kwargs["learner_weights_snapshot"] = data["learner_weights_snapshot"]
+        if "calibration_bucket" in data:
+            kwargs["calibration_bucket"] = int(data["calibration_bucket"])
         return cls(**kwargs)
 
 
@@ -99,16 +104,18 @@ def settle_paper_trade(
     expected_cost_bps: float = 0.0,
     gas_usd: float = 0.0,
     position_size: float = 1.0,
-) -> tuple[TradeOutcome, float, ExitReasonCode]:
+) -> Optional[tuple[TradeOutcome, float, ExitReasonCode]]:
     """Pure settlement function — no Redis, fully deterministic and testable.
 
-    Returns net P&L (after costs) and outcome determined from net P&L.
+    Returns (outcome, net_pnl, exit_code) when the position should be closed,
+    or None when the position should be held (within hold window).
 
     Exit priority:
         1. Invalidation breach (price_below / price_above) — structural stop
         2. Time horizon reached — close at current odds
-        3. Time-in-trade stop — early out for losing trades
-        4. Default — close at current odds
+        3. Time-in-trade stop — early out for losing trades (time >= time_in_trade_exit_sec AND pnl <= 0)
+        4. Within hold window — return None (do not close)
+        5. Default — close at current odds (only when past hold window)
     """
     # Gross P&L from odds movement
     if direction == "YES":
@@ -143,7 +150,12 @@ def settle_paper_trade(
     if time_in_trade >= time_in_trade_exit_sec and pnl_pct <= 0:
         return TradeOutcome.LOSS, pnl_pct, ExitReasonCode.TIME_STOP
 
-    # 4. Default
+    # 4. Hold window: within time_in_trade_exit_sec and time_horizon_sec, no invalidation
+    #    — do not close; caller keeps position open
+    if time_in_trade < time_horizon_sec and (time_in_trade < time_in_trade_exit_sec or pnl_pct > 0):
+        return None
+
+    # 5. Default — past hold window (e.g. at horizon with profit, or edge cases)
     outcome, code = _outcome_by_pnl()
     return outcome, pnl_pct, code
 

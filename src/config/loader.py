@@ -60,6 +60,7 @@ _ENV_OVERRIDES: dict[str, tuple[str, str, type]] = {
     "FEE_BPS_TAKER": ("cost_model", "fee_bps_taker", float),
     "GAS_USD_PER_TRADE": ("cost_model", "gas_usd_per_trade", float),
     "PAYOFF_FRACTION": ("cost_model", "payoff_fraction", float),
+    "PAPER_DEV_MIN_TICKET_USD": ("executor", "paper_dev_min_ticket_usd", float),
 }
 
 _SECTION_CLASSES = {

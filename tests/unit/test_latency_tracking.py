@@ -1,4 +1,6 @@
-"""Tests for AC-L-01 through AC-L-06: cycle/settlement latency tracking."""
+"""Tests for AC-L-01 through AC-L-06: cycle/settlement latency tracking.
+Also covers HL-PR-14 integration tests for GET /api/hl/metrics/latency/summary.
+"""
 
 import time
 import pytest
@@ -7,7 +9,12 @@ from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
 from redis_layer.operations import RedisOperations
-from redis_layer.keys import metrics_latency_cycle, metrics_latency_settlement
+from redis_layer.keys import (
+    executor_decisions,
+    hl_latency,
+    metrics_latency_cycle,
+    metrics_latency_settlement,
+)
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
@@ -105,6 +112,13 @@ def test_process_market_writes_settlement_latency(
 
     entries = redis_ops.sorted_set_range(metrics_latency_settlement(), "-inf", "+inf")
     assert len(entries) >= 1
+    decision_entries = redis_ops.stream_range(executor_decisions())
+    assert any(
+        fields.get("market_id") == "mkt_test"
+        and fields.get("decision") == "skip_market"
+        and fields.get("reason") == "signal_abstain"
+        for _id, fields in decision_entries
+    )
 
 
 # ── AC-L-04: hypothesis_outcomes table write ─────────────────────────────────
@@ -215,3 +229,61 @@ def test_get_latency_stats_empty(redis_ops):
     assert data["cycle"]["p50_ms"] == 0
     assert data["settlement"]["sample_count"] == 0
     assert data["sla_breach_count_last_100"] == 0
+
+
+# ── HL-PR-14: GET /api/hl/metrics/latency/summary ────────────────────────────
+
+def test_hl_latency_summary_ingest(redis_ops):
+    """Seed hl:latency:ingest with 10 values; assert stage appears with correct metadata."""
+    from dashboard_api.main import app
+
+    key = hl_latency("ingest")
+    # Use values 0–45ms (all below 50ms budget) to ensure breached=False
+    for i in range(10):
+        ms = float(i * 5)  # 0, 5, 10, ..., 45
+        redis_ops.sorted_set_add(key, {f"t{i}:{ms}": ms})
+
+    client = TestClient(app)
+    with patch("dashboard_api.routes.latency._get_redis_ops", return_value=redis_ops):
+        resp = client.get("/api/hl/metrics/latency/summary")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["stages"]) == 1
+    stage = data["stages"][0]
+    assert stage["stage_name"] == "ingest"
+    assert stage["count"] == 10
+    assert stage["budget_ms"] == 50.0
+    assert stage["breached"] is False
+
+
+def test_hl_latency_summary_e2e_breach(redis_ops):
+    """Seed hl:latency:e2e with values all at 250ms; assert breached_stages == ['e2e']."""
+    from dashboard_api.main import app
+
+    key = hl_latency("e2e")
+    for i in range(20):
+        redis_ops.sorted_set_add(key, {f"t{i}:250.000": 250.0})
+
+    client = TestClient(app)
+    with patch("dashboard_api.routes.latency._get_redis_ops", return_value=redis_ops):
+        resp = client.get("/api/hl/metrics/latency/summary")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["breached_stages"] == ["e2e"]
+    assert data["stages"][0]["breached"] is True
+
+
+def test_hl_latency_summary_empty(redis_ops):
+    """Empty Redis → GET /api/hl/metrics/latency/summary returns stages==[], status 200."""
+    from dashboard_api.main import app
+
+    client = TestClient(app)
+    with patch("dashboard_api.routes.latency._get_redis_ops", return_value=redis_ops):
+        resp = client.get("/api/hl/metrics/latency/summary")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["stages"] == []
+    assert data["breached_stages"] == []

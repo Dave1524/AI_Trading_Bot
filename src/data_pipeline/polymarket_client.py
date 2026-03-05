@@ -240,7 +240,7 @@ class PolymarketClient:
             yes_p, _ = _parse_outcome_prices(outcome_prices)
             imbalance = yes_p
 
-        # Parse resolution time from endDate or endDateIso
+        # Parse resolution time from endDate or endDateIso (always as UTC for comparison with time.time())
         resolution_time = None
         end_date_raw = m.get("endDate") or m.get("endDateIso") or ""
         end_date_str = str(end_date_raw) if end_date_raw else ""
@@ -249,7 +249,12 @@ class PolymarketClient:
                 from datetime import datetime, timezone
                 if isinstance(end_date_raw, str):
                     if "T" in end_date_raw:
-                        dt = datetime.fromisoformat(end_date_raw.replace("Z", "+00:00"))
+                        s = end_date_raw.strip()
+                        # Gamma API may omit "Z"; treat as UTC so resolution_time matches time.time() (epoch)
+                        if s.endswith("Z") or "+" in s or (s.count("-") >= 2 and s.rfind("-") > 10):
+                            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                        else:
+                            dt = datetime.fromisoformat(s + "+00:00")
                         resolution_time = dt.timestamp()
                     else:
                         resolution_time = float(end_date_raw)

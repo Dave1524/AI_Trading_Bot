@@ -31,9 +31,11 @@ GlobalConfig  — top-level config dataclass containing:
   .data_pipeline: DataPipelineConfig  (gamma_api_base_url, clob_api_base_url, market_ids)
   .executor: ExecutorConfig    (paper_mode, retry_max, paper_capital_usd, paper_dev_min_ticket_usd=0)  [PR-R/2026-03-02]
   .storage: StorageConfig      (sqlite_path, enabled)
-  .ta: TAAgentConfig           (rsi_period, ema_fast_period, contrarian_enabled, max_latency_ms)
+  .ta: TAAgentConfig           (rsi_period, ema_fast_period, contrarian_enabled, max_latency_ms, htf_bias_max_delta=0.15, htf_sideways_threshold=0.30, htf_direction_gate_threshold=0.60)  [PR-T/2026-03-04]
   .narrative: NarrativeAgentConfig  (loop_interval_sec, max_analysis_latency_ms, signal_ttl_sec, enabled)
   .strategist: StrategistConfig  (enabled, review_interval_min)
+  .playbook: PlaybookConfig    (..., min_entry_odds_distance=0.04)  [PR-S/2026-03-04]
+  .hypotheses: HypothesisConfig  (wyckoff_enabled=False, odds_lag_min_move_bps=30.0, odds_lag_imbalance_min=0.42, odds_lag_imbalance_max=0.58, bos_min_break_bps=60.0, bos_min_retest_ratio=0.65)  [PR-U/2026-03-04]
 
 load_config(path: str | None) → GlobalConfig  [config/loader.py]
 
@@ -263,6 +265,7 @@ GET /trade-log/exit-reasons      → list[ExitReasonRow]                  [route
 GET /api/pending-positions      → {count,positions} (open paper positions from trade:pending:*; no SQLite)  [routes/trade_log.py]  [PR-P/2026-03-02]
 GET /api/debug/trades            → {count,source,trades} (Redis trade:log:* + trade:pending:*; trades have status=open|closed)  [routes/trade_log.py]  [PR-O/2026-03-02]
 GET /api/metrics/latency/stats   → {cycle:{p50_ms,p95_ms,p99_ms,max_ms,sample_count}, settlement:{...}, sla_ms, sla_breach_count_last_100}  [routes/latency.py]  [PR-L/2026-03-02]
+GET /api/hl/metrics/latency/summary → {stages:[{stage_name,p50_ms,p95_ms,p99_ms,max_ms,count,budget_ms,breached}], breached_stages:[str]}  [routes/latency.py]  [HL-PR-14/2026-03-05]
 GET /api/risk/events?limit=100&since_ts=<float> → {events:[{ts,market_id,reason,portfolio_exposure_pct}], count}  [routes/risk.py]  [PR-K/2026-03-02]
 GET /api/signal/narrative/{market_id} → {bias,confidence,summary,source} | 404  [routes/signal.py]  [PR-K/2026-03-02]
 GET /api/learner/weights/history?limit=50 → {history:[{ts,weights:{ta,narrative,learner},trigger}], count}  [routes/learner.py]  [PR-K/2026-03-02]
@@ -286,3 +289,203 @@ insert_parameter_snapshot(db, source, parameter_path, old_value, new_value, reas
 get_parameter_history(db, parameter_path=None, limit=50) → list[dict]
 insert_regime_history(db, regime, volatility_bucket, confidence, atr_pct=None) → None
 get_recent_regimes(db, limit=20) → list[dict]
+
+---
+
+## domain/types.py  [HL-PR-01/2026-03-04]
+Symbol = str        # typed alias for exchange asset name e.g. "BTC"
+Money = float       # USD price or amount
+Bps = float         # basis points
+Side(str, Enum): LONG="LONG", SHORT="SHORT"
+Timeframe(str, Enum): M1="M1", M5="M5", M15="M15"
+
+---
+
+## domain/events.py  [HL-PR-01/2026-03-04]
+All 7 dataclasses have: exchange_ts: int (ms epoch), to_dict() → dict, from_dict(cls, d) → Self
+
+Trade(exchange_ts, market: Symbol, side: Side, price: Money, qty: float, trade_id: str)
+L2Book(exchange_ts, market: Symbol, bids: list[list[float]], asks: list[list[float]])
+  NOTE: bids/asks as list[list[float]] — JSON-safe, no tuples
+Candle(exchange_ts, market: Symbol, timeframe: Timeframe, open, high, low, close: Money, volume: float, trades: int)
+Funding(exchange_ts, market: Symbol, funding_rate: float, premium: float)
+OI(exchange_ts, market: Symbol, open_interest: float)
+Fill(exchange_ts, market: Symbol, side: Side, price: Money, qty: float, fee: Money, order_id: str, trade_id: str)
+OrderAck(exchange_ts, market: Symbol, order_id: str, side: Side, price: Money, qty: float, status: str, error: str | None)
+
+---
+
+## domain/__init__.py  [HL-PR-01/2026-03-04]
+Re-exports: Symbol, Money, Bps, Side, Timeframe, Trade, L2Book, Candle, Funding, OI, Fill, OrderAck
+Import pattern: from domain import Trade, Side  (PYTHONPATH=src)
+
+---
+
+## venues/hyperliquid/config.py  [HL-PR-02/2026-03-04]
+@dataclass HLConfig(mainnet_api: str, testnet_api: str, mainnet_ws: str, testnet_ws: str, testnet: bool, symbols: list[str])
+  .api_url → str  (testnet_api if testnet else mainnet_api)
+  .ws_url  → str  (testnet_ws  if testnet else mainnet_ws)
+load_hl_config(path: str) → HLConfig  (testnet defaults False if absent from YAML)
+
+---
+
+## venues/hyperliquid/meta.py  [HL-PR-02/2026-03-04]
+@dataclass AssetConfig(symbol: str, asset_id: int, tick_size: float, lot_size: float, decimals: int, min_notional: float)
+  NOTE: tick_size=0.01 (default, not in API), min_notional=10.0 (default), lot_size=10**-szDecimals
+class HLMeta
+  .get(symbol: str) → AssetConfig   (raises KeyError for unknown symbol)
+  .all_symbols() → list[str]        (sorted)
+load_meta(api_base: str) → HLMeta   (POST /info {"type":"meta"}; RuntimeError on failure; call at startup only)
+
+---
+
+## venues/hyperliquid/info_client.py  [HL-PR-02/2026-03-04]
+HLInfoClient(config: HLConfig)
+  .get_meta() → dict               (POST api_url {"type":"meta"})
+  .get_mid_prices() → dict         (POST api_url {"type":"allMids"})
+  .get_l2_book(symbol: str) → dict (POST api_url {"type":"l2Book","coin":symbol})
+
+---
+
+## domain/clock.py  [HL-PR-11/2026-03-04]
+SystemClock(redis_ops: RedisOperations | None = None)
+  ALPHA: float = 0.1                              # EMA smoothing factor
+  .now_ms() → int                                  # wall-clock ms; lock-free
+  .update_from_exchange(exchange_ts_ms: int) → None  # EMA offset update; thread-safe
+  .exchange_offset_ms() → int                      # current EMA offset
+  .align(exchange_ts_ms: int) → int                # exchange_ts_ms + offset
+  .skew_ok(threshold_ms: int = 500) → bool         # False + WARNING + data_stale="1" if |offset| > threshold
+
+---
+
+## venues/hyperliquid/ws_client.py  [HL-PR-03/2026-03-04]
+MAX_SUBSCRIPTIONS = 10
+PING_INTERVAL_SEC = 15.0  |  PONG_TIMEOUT_SEC = 5.0  (stale if no pong after 20s total)
+RECONNECT_DELAY_MIN = 1.0  |  RECONNECT_DELAY_MAX = 30.0
+
+HLWebSocketClient(config: HLConfig, on_message_cb: Callable)
+  .connect() → None                 # start reconnect loop as background asyncio task
+  .disconnect() → None              # stop loop, close WS, cancel task
+  .subscribe(topic: str, coin: str) → None   # raises RuntimeError("cap") if len >= 10
+  .send_ping() → None               # sends {"method":"ping"}; no-op if _ws is None
+  .get_stats() → dict               # {"disconnect_count": int, "subscription_count": int}
+  ._reconnect_loop() → None         # exponential backoff: 1s→2s→…→30s; reset on success; increment disconnect_count on failure
+  ._message_loop(ws) → None         # recv with 1s timeout; pong tracking; ConnectionError on pong timeout
+  ._dispatch_message(raw: dict) → None  # extract isSnapshot flag → normalize_message → on_message_cb(event, snapshot=bool)
+
+_extract_snapshot_flag(raw: dict) → bool  # raw["data"]["isSnapshot"] if data is dict, else False
+
+---
+
+## redis_layer/keys.py additions  [HL-PR-04/2026-03-05]
+hl_dedupe(stream, symbol) → str           # hl:dedupe:{stream}:{symbol} (Redis SET, TTL=3600s)
+hl_stream(symbol, event_type) → str       # hl:stream:{symbol}:{event_type} (Redis Stream)
+hl_latency(stage: str) → str              # hl:latency:{stage} (sorted_set, score=latency_ms, cap=1000)  [HL-PR-14/2026-03-05]
+
+---
+
+## redis_layer/operations.py additions  [HL-PR-04/2026-03-05]
+  .set_add(key, member: str) → bool       # sadd; True if newly added, False if already present
+  .set_is_member(key, member: str) → bool # sismember
+
+---
+
+## storage/raw_writer.py  [HL-PR-04/2026-03-05]
+RawWriter(base_dir: str, redis_ops: RedisOperations)
+  .write(stream, symbol, event_dict: dict) → None
+    # rotate_if_needed → dedupe check (skip snapshots) → gzip.open("ab") write → sha256 update
+  .rotate_if_needed() → None
+    # close+manifest any stream whose UTC date changed; state removed (re-opened on next write)
+  .flush_manifest() → None
+    # write {schema_version:1, records, sha256, captured_at} to {base_dir}/{stream}/{symbol}/{date}.manifest.json
+  .get_stats() → dict                     # {"write_count": int, "dup_count": int}
+  NOTE: sha256 covers uncompressed JSONL bytes; gzip file is multiple members (one per write call)
+  NOTE: snapshot events (_snapshot key present) bypass dedupe; trade_id events without _snapshot are deduped
+
+---
+
+## backtest/replay.py  [HL-PR-05/2026-03-05]
+STREAM_PRIORITY: dict[str, int]  # trades=0, l2Book=1, bbo=2, candle=3, activeAssetCtx=4
+STREAM_EVENT_CLASS: dict[str, type]  # trades→Trade, l2Book→L2Book, candle→Candle, activeAssetCtx→OI; bbo absent
+
+ReplayRunner(data_dir: str)
+  # data_dir = per-stream root (e.g. data/raw/hyperliquid/)
+  # files at: {data_dir}/{stream}/{symbol}/{YYYY-MM-DD}.jsonl.gz
+  .replay(symbols: list[str], date_range: tuple[date, date], on_event_cb: Callable[[DomainEvent], None]) → None
+    # heap-merge all streams; emit canonical events in strict exchange_ts order
+    # tie-break by stream priority; missing files → WARNING + skip; bbo silently skipped
+  ._load_stream(stream: str, symbol: str, dt: date) → list[dict]
+    # reads JSONL.gz; returns [] + WARNING if missing; raises on corrupt data
+  NOTE: no Redis dependency — entirely file-based; _snapshot key in dicts silently ignored by from_dict()
+
+---
+
+## execution/errors.py  [HL-PR-13/2026-03-05]
+HLError(Exception)                          — base for all HL execution errors
+RetryableError(HLError)                     — transient; OMS may retry
+RejectError(HLError, reason: str)           — deterministic reject; do not retry
+  .reason: str                              — machine-readable code e.g. "min_notional"
+RiskStopError(HLError)                      — risk circuit breaker; halt trading
+
+---
+
+## execution/validate.py  [HL-PR-13/2026-03-05]
+PreTradeValidator(meta: AssetConfig)
+  .check_min_notional(size: float, price: float) → bool
+    # True if size * price >= meta.min_notional
+  .check_oracle_distance(entry_px: float, oracle_px: float, max_bps: float = 200.0) → bool
+    # True if |entry_px - oracle_px| / oracle_px * 10_000 <= max_bps
+  .check_tick_lot(size: float, price: float) → bool
+    # True if size % lot_size ≈ 0 AND price % tick_size ≈ 0 (rel_tol=1e-9)
+
+---
+
+## execution/paper_sim.py  [HL-PR-13/2026-03-05]
+@dataclass Order(market: str, side: Side, size: float)
+@dataclass PaperSimConfig(min_notional_usd=10.0, oracle_distance_bps=200.0, latency_ms=0.0)
+@dataclass PaperFillResult(filled: bool, filled_size: float, avg_px: float | None, slippage_bps: float | None, reject_reason: str | None)
+  reject_reason: "min_notional" | "oracle_distance" | None
+PaperSim(config: PaperSimConfig = PaperSimConfig())
+  .fill(order: Order, l2_snapshot: dict, oracle_px: float, mid_px: float) → PaperFillResult
+    # IOC sweep; checks min_notional → oracle_distance → sleep(latency_ms) → sweep L2
+    # slippage_bps = (avg_fill_px - mid_px) / mid_px * 10_000 * side_sign  (adverse = positive)
+    # l2_snapshot format: {"asks": [[px, sz], ...], "bids": [[px, sz], ...]}
+
+---
+
+## monitoring/latency.py  [HL-PR-14/2026-03-05]
+VALID_STAGES: frozenset[str]  # {"ingest", "feature", "signal", "risk", "oms", "fill", "e2e"}
+DEFAULT_BUDGETS: dict[str, float]  # ingest=50, feature=10, signal=20, risk=20, oms=50, fill=100, e2e=200
+compute_percentiles(values: list[float]) → dict  # {p50, p95, p99, max, count}; empty→all 0.0, count=0
+LatencyTracker(redis_ops: RedisOperations)
+  .record(stage: str, latency_ms: float) → None   # sorted_set_add(hl:latency:{stage}, {member: score}); trim 1000
+  .get_percentiles(stage: str) → dict              # returns compute_percentiles of sorted set scores
+  .check_budgets(budgets: dict | None) → list[str] # returns breached stage names where P95 > budget; logs WARNING
+
+---
+
+## market_data/collector.py  [HL-PR-04/2026-03-05]
+MarketDataCollector(ws_client: HLWebSocketClient, raw_writer: RawWriter, redis_ops: RedisOperations)
+  .start() → None (async)   # set _running=True; start _staleness_loop task; await ws_client.connect()
+  .stop() → None (async)    # set _running=False; await ws_client.disconnect(); cancel staleness task
+  ._on_message(event, snapshot: bool = False) → None
+    # None events dropped; update _last_event_ts; event.to_dict() → raw_writer.write() + stream_add()
+    # stream = type(event).__name__.lower()  e.g. "trade", "l2book", "candle", "oi"
+    # fields all str() for Redis Stream
+  ._check_staleness() → None  # time.time() - _last_event_ts > 30s → string_set(system_data_stale(), "1")
+  ._staleness_loop() → None (async)  # while _running: _check_staleness(); sleep(5s)
+
+---
+
+## venues/hyperliquid/normalize.py  [HL-PR-03/2026-03-04]
+normalize_message(raw: dict) → Trade | L2Book | Candle | OI | None
+  Channel routing:
+    "trades"         → Trade (first item; None if list empty)
+    "l2Book"         → L2Book (levels[0]=bids, levels[1]=asks; px/sz as float)
+    "candle"         → Candle (timeframe from data["i"]: "1m"→M1, "5m"→M5, "15m"→M15)
+    "activeAssetCtx" → OI (open_interest from ctx["openInterest"]; exchange_ts=now_ms)
+    "bbo" | "pong"   → None
+    anything else    → None
+  Side mapping: "B"→Side.LONG ("Buy"), "A"→Side.SHORT ("Ask/Sell")
+  All field parsing wrapped in try/except (KeyError, ValueError, TypeError, IndexError) → None
+

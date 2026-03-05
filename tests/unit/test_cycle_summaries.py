@@ -21,6 +21,7 @@ from contracts import (
 )
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    executor_decisions,
     pipeline_active_market_ids,
     risk_portfolio,
     signal_ta,
@@ -82,6 +83,7 @@ def test_risk_warns_when_no_markets(caplog, redis_client, default_config):
 
 def test_executor_warns_size_zero(caplog, fake_redis_server):
     config = load_config()
+    config.executor.paper_dev_min_ticket_usd = 0.0  # disable floor so size=0 → size_zero_skip warning
     client = RedisClient(MagicMock())
     client._client = fakeredis.FakeRedis(server=fake_redis_server, decode_responses=True)
     client._connected = True
@@ -120,6 +122,14 @@ def test_executor_warns_size_zero(caplog, fake_redis_server):
         agent.run_cycle()
     assert any("event=size_zero_skip" in rec.message and rec.levelname == "WARNING" for rec in caplog.records)
     assert any("market_id=mkt1" in rec.message or "mkt1" in rec.message for rec in caplog.records)
+    # Decision stream should record a skip_market event with reason=size_zero
+    entries = ops.stream_range(executor_decisions())
+    assert any(
+        fields.get("market_id") == "mkt1"
+        and fields.get("decision") == "skip_market"
+        and fields.get("reason") == "size_zero"
+        for _id, fields in entries
+    )
 
 
 def test_executor_warns_signal_abstain(caplog, fake_redis_server):
@@ -162,6 +172,14 @@ def test_executor_warns_signal_abstain(caplog, fake_redis_server):
         agent.run_cycle()
     assert any("event=signal_abstain" in rec.message and rec.levelname == "WARNING" for rec in caplog.records)
     assert any("mkt1" in rec.message for rec in caplog.records)
+    # Decision stream should record a skip_market event with reason=signal_abstain
+    entries = ops.stream_range(executor_decisions())
+    assert any(
+        fields.get("market_id") == "mkt1"
+        and fields.get("decision") == "skip_market"
+        and fields.get("reason") == "signal_abstain"
+        for _id, fields in entries
+    )
 
 
 def test_executor_cycle_summary_logged(caplog, fake_redis_server):

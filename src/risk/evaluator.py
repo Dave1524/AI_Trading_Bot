@@ -43,34 +43,33 @@ def evaluate_risk(
 
     risk_cfg = config.risk
     liq_cfg = config.liquidity
+    paper_mode = getattr(config.executor, "paper_mode", False)
 
-    # 1. Drawdown
-    if drawdown_exceeded(trade_logs_24h, risk_cfg.drawdown_circuit_breaker):
-        return RiskPortfolioState(
-            status="veto",
-            max_size_pct=0.0,
-            reason="drawdown_circuit_breaker",
-            timestamp=now_ts,
-        )
-
-    # 2. Daily loss
-    if daily_loss_exceeded(trade_logs_24h, risk_cfg.daily_loss_cap_pct):
-        return RiskPortfolioState(
-            status="veto",
-            max_size_pct=0.0,
-            reason="daily_cap",
-            timestamp=now_ts,
-        )
-
-    # 3. Consecutive loss (trades sorted newest-first for trailing count)
-    newest_first = sorted(trade_logs_15min, key=lambda t: t.timestamp_placed, reverse=True)
-    if consecutive_loss_cooldown_active(newest_first, risk_cfg.consecutive_loss_cooldown_count):
-        return RiskPortfolioState(
-            status="veto",
-            max_size_pct=0.0,
-            reason="cooldown",
-            timestamp=now_ts,
-        )
+    # 1–3. Loss-based blocks (drawdown, daily cap, consecutive loss): skip in paper mode
+    # — no real cash at risk; keep learning/trading without circuit breakers.
+    if not paper_mode:
+        if drawdown_exceeded(trade_logs_24h, risk_cfg.drawdown_circuit_breaker):
+            return RiskPortfolioState(
+                status="veto",
+                max_size_pct=0.0,
+                reason="drawdown_circuit_breaker",
+                timestamp=now_ts,
+            )
+        if daily_loss_exceeded(trade_logs_24h, risk_cfg.daily_loss_cap_pct):
+            return RiskPortfolioState(
+                status="veto",
+                max_size_pct=0.0,
+                reason="daily_cap",
+                timestamp=now_ts,
+            )
+        newest_first = sorted(trade_logs_15min, key=lambda t: t.timestamp_placed, reverse=True)
+        if consecutive_loss_cooldown_active(newest_first, risk_cfg.consecutive_loss_cooldown_count):
+            return RiskPortfolioState(
+                status="veto",
+                max_size_pct=0.0,
+                reason="cooldown",
+                timestamp=now_ts,
+            )
 
     # 4. Exposure
     if exposure_exceeded(

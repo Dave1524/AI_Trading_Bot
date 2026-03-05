@@ -19,6 +19,7 @@ from redis_layer.client import RedisClient
 from redis_layer.keys import (
     learner_weights_current,
     learner_weights_history,
+    learner_weights_per_setup,
     learner_baseline,
     learner_health,
     system_regime_current,
@@ -26,6 +27,7 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 from risk.trade_log_reader import get_trade_logs_since
 from learner import (
+    compute_per_setup_weight_updates,
     compute_weight_update,
     run_monte_carlo,
     should_revert,
@@ -139,6 +141,30 @@ class MetaLearnerAgent(BaseAgent):
             if result is not None:
                 self.redis_ops.hash_set(learner_weights_current(), result.to_redis_hash())
                 self._append_history(result, trigger="weight_update")
+                if getattr(self.config.learning, "per_setup_weights_enabled", True):
+                    per_setup_updates = compute_per_setup_weight_updates(current, logs, self.config)
+                    for setup_id, setup_weights in per_setup_updates.items():
+                        try:
+                            self.redis_ops.hash_set(
+                                learner_weights_per_setup(setup_id),
+                                setup_weights.to_redis_hash(),
+                            )
+                        except Exception as e:
+                            logger.warning(
+                                "[learner] Per-setup weight write failed for %s: %s",
+                                setup_id,
+                                e,
+                            )
+                if getattr(
+                    self.config.learning,
+                    "cost_model_slippage_validation_enabled",
+                    True,
+                ):
+                    try:
+                        from edge_model.slippage_validation import validate_slippage_assumptions
+                        validate_slippage_assumptions(logs, self.config)
+                    except Exception as e:
+                        logger.warning("[learner] Slippage validation failed: %s", e)
 
                 # Compute richer health payload
                 sqlite_stats = self._get_sqlite_stats()

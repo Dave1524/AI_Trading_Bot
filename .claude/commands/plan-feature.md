@@ -49,13 +49,29 @@ question. Otherwise skip this step.
 - Otherwise, kebab-case the first 5 words of the description: `add-latency-tracking.md`
 
 **Before writing, archive the existing brief** (if any):
-- If `.claude/briefs/current.md` exists, copy it to `.claude/briefs/archive/<existing-slug>-<date>.md`
-  using the Read tool to read it, then Write tool to write the archive copy.
+- If `.claude/briefs/current.md` exists AND its slug does not match the new brief's slug,
+  MOVE it (do not copy) to the correct archive directory using the Bash `mv` command.
 - Use the first line of the existing file (the `# Brief: ...` heading) to derive the archive name.
+- **Parallel-agent safety**: if `.claude/briefs/<slug>.md` already exists as a named file,
+  the prior brief is safe — skip the archive step to avoid clobbering another agent's work.
+
+**Archive directory by track** — detect from the brief slug or heading:
+- HL brief (slug starts with `hl-`): `mv <brief> .claude/briefs/Hyperliquid/briefs/Archive/<date>-<slug>.md`
+- Polymarket brief (all others): `mv <brief> .claude/briefs/Polymarket/archive/<date>-<slug>.md`
+
+Always use `mv`, never Read+Write. The source file must not remain after archiving.
 
 **Then write the brief to TWO locations:**
-1. `.claude/briefs/<slug>.md` — permanent named copy
-2. `.claude/briefs/current.md` — overwrite so /implement still works
+1. `.claude/briefs/<slug>.md` — permanent named copy (the canonical source of truth)
+2. `.claude/briefs/current.md` — also overwrite for single-agent `/implement` convenience
+
+**Parallel workflow**: When multiple Claude instances work simultaneously, each uses its
+own named brief file. Tell `/implement` and `/finish` which brief to use:
+```
+/implement .claude/briefs/<slug>.md
+/finish .claude/briefs/<slug>.md
+```
+This keeps each instance independent of `current.md`.
 
 Write the brief using this exact format:
 

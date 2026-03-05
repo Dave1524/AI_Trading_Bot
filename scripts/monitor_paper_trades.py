@@ -126,7 +126,13 @@ class MonitorState:
 
 # ── main poll loop ─────────────────────────────────────────────────────────
 
-def poll(r: redis_lib.Redis, logger: EventLogger, state: MonitorState, interval: int) -> None:
+def poll(
+    r: redis_lib.Redis,
+    logger: EventLogger,
+    state: MonitorState,
+    interval: int,
+    show_no_sig: bool,
+) -> None:
     print(bold(f"\n{'─'*72}"))
     print(bold(f"  PolyScalper Paper Trade Monitor  |  {ts_now()}  |  interval={interval}s"))
     print(bold(f"{'─'*72}\n"))
@@ -235,6 +241,9 @@ def poll(r: redis_lib.Redis, logger: EventLogger, state: MonitorState, interval:
                     f"[NO_SIG] conf={fmt_pct(confidence)} "
                     f"dir={direction} setup={setup_id}"
                 )
+            # Optional noise filter: hide pure NO_SIG lines if caller requested it.
+            if not show_no_sig and status.startswith("[NO_SIG]"):
+                continue
             print(f"  {ts_now()}  {status:<55}  {market_id}  mid={fmt_odds(current_mid)}")
 
     # ── session summary ────────────────────────────────────────────────────
@@ -255,6 +264,11 @@ def main() -> None:
     parser.add_argument("--log-file", type=str, default=None, help="JSONL log file path")
     parser.add_argument("--host", type=str, default="localhost")
     parser.add_argument("--port", type=int, default=6379)
+    parser.add_argument(
+        "--hide-no-sig",
+        action="store_true",
+        help="Do not print [NO_SIG] lines (only show entries, settlements, and risk blocks)",
+    )
     args = parser.parse_args()
 
     r = redis_lib.Redis(host=args.host, port=args.port, decode_responses=True)
@@ -270,7 +284,7 @@ def main() -> None:
 
     try:
         while True:
-            poll(r, logger, state, args.interval)
+            poll(r, logger, state, args.interval, show_no_sig=not args.hide_no_sig)
             time.sleep(args.interval)
     except KeyboardInterrupt:
         print("\nMonitor stopped.")

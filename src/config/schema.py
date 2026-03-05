@@ -123,14 +123,15 @@ class CostModelConfig:
 @dataclass
 class HypothesisConfig:
     """STRAT-001: thresholds for hypothesis detection (deterministic, no hardcoding)."""
-    odds_lag_min_move_bps: float = 10.0
-    odds_lag_imbalance_min: float = 0.35
-    odds_lag_imbalance_max: float = 0.65
+    wyckoff_enabled: bool = False       # Wyckoff spring/upthrust disabled — not valid on binary markets
+    odds_lag_min_move_bps: float = 30.0  # was 10.0 — tightened for higher conviction
+    odds_lag_imbalance_min: float = 0.42  # was 0.35
+    odds_lag_imbalance_max: float = 0.58  # was 0.65
     wyckoff_min_sweep_bps: float = 15.0
     wyckoff_min_reclaim_ratio: float = 0.5
     wyckoff_min_bars: int = 5
-    bos_min_break_bps: float = 20.0
-    bos_min_retest_ratio: float = 0.5
+    bos_min_break_bps: float = 60.0     # was 20.0 — tightened for higher conviction
+    bos_min_retest_ratio: float = 0.65  # was 0.50
     bos_min_bars: int = 5
     min_price_bars: int = 10
 
@@ -157,10 +158,15 @@ class TAAgentConfig:
     htf_max_points: int = 100
     htf_ema_fast_period: int = 9
     htf_ema_slow_period: int = 21
-    htf_bias_max_delta: float = 0.03
+    htf_bias_max_delta: float = 0.15
+    htf_sideways_threshold: float = 0.30
+    htf_direction_gate_threshold: float = 0.60
     ta_calibration_enabled: bool = True
     ta_calibration_window: int = 200
     ta_calibration_buckets: int = 10
+    # When True, TA agent emits a baseline StrategySignal when no playbook setup
+    # is active so the executor still has a candidate signal (paper-mode friendly).
+    enable_ta_baseline_fallback: bool = True
 
 
 @dataclass
@@ -186,6 +192,7 @@ class PlaybookConfig:
     bos_time_expiry_sec: int = 300
     bos_time_in_trade_exit_sec: int = 120
     default_time_horizon_sec: int = 300
+    min_entry_odds_distance: float = 0.04
 
 
 @dataclass
@@ -212,6 +219,9 @@ class ExecutorConfig:
     stale_position_max_age_sec: int = 600
     # PR-R: When > 0 and paper_mode=True, min ticket (USD) when risk approves but Kelly=0. Never in live.
     paper_dev_min_ticket_usd: float = 0.0
+    # Paper-mode cycle interval (sec). Shorter than system 5min so executor catches lifecycle=trading window.
+    # 60 = run every minute; avoids missing trades when pipeline/executor align with T-30s transitioning.
+    cycle_interval_sec: int = 60
 
 
 @dataclass

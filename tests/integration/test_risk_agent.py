@@ -73,7 +73,8 @@ class TestRiskRedisReadWrite:
     def test_risk_veto_on_daily_loss(
         self, redis_client, redis_ops, default_config
     ):
-        """Risk vetoes when daily loss exceeds cap."""
+        """Risk vetoes when daily loss exceeds cap (live mode only)."""
+        default_config.executor.paper_mode = False  # loss blocks only apply in live mode
         redis_ops.string_set(system_data_stale(), "0")
         market_id = "veto_market"
         default_config.data_pipeline.market_ids = [market_id]

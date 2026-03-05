@@ -8,8 +8,28 @@ import os
 import time
 from typing import Optional
 
+# #region agent log
+def _dbg(m: str, d: dict, h: str = "") -> None:
+    try:
+        log_path = os.environ.get("DEBUG_LOG_PATH")
+        if not log_path:
+            base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            log_path = os.path.join(base, ".cursor", "debug-bf3ced.log")
+        p = {"sessionId": "bf3ced", "location": "executor_agent.py", "message": m, "data": d, "timestamp": int(time.time() * 1000)}
+        if h:
+            p["hypothesisId"] = h
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "a") as f:
+            f.write(json.dumps(p) + "\n")
+    except Exception:
+        pass
+# #endregion
+
 from config.schema import GlobalConfig
 from contracts import (
+    BIAS_NEUTRAL,
+    BIAS_NO,
+    BIAS_YES,
     ExitReasonCode,
     LearnerWeights,
     NarrativeSignal,
@@ -20,6 +40,7 @@ from contracts import (
 )
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    executor_decisions,
     executor_last_trade,
     executor_metrics,
     learner_weights_current,
@@ -65,6 +86,12 @@ class ExecutorAgent(BaseAgent):
     """Executor agent: read TA/Risk/Learner; fuse; enforce consumption + slippage; place (paper/mock) and write trade log."""
 
     AGENT_NAME = "executor"
+
+    def _get_cycle_interval_sec(self) -> float:
+        """In paper mode, run more frequently to catch lifecycle=trading window (avoids T-30s miss)."""
+        if self.config.executor.paper_mode:
+            return float(getattr(self.config.executor, "cycle_interval_sec", 60))
+        return float(self.config.system.cycle_interval_sec)
 
     def __init__(
         self,
@@ -220,15 +247,31 @@ class ExecutorAgent(BaseAgent):
         return []
 
     def _check_lifecycle(self) -> bool:
-        """Check market lifecycle — only trade when state is 'trading'."""
+        """Check market lifecycle guard.
+
+        - Live mode: only trade when state is 'trading'.
+        - Paper mode: allow trading during 'transitioning' for continuous paper flow,
+          but still skip when 'waiting' or any other non-trading state.
+        """
         try:
             raw = self.redis_ops.string_get(pipeline_lifecycle())
             if raw:
                 data = json.loads(raw)
                 state = data.get("state", "trading")
-                if state != "trading":
-                    logger.info("[Executor] Lifecycle state '%s' — skipping", state)
-                    return False
+                if state == "trading":
+                    return True
+                # In paper mode we treat 'transitioning' as trading-allowed to avoid long gaps.
+                if self.config.executor.paper_mode and state == "transitioning":
+                    logger.info("[Executor] Lifecycle state '%s' in paper_mode — allowing trades", state)
+                    return True
+                logger.info("[Executor] Lifecycle state '%s' — skipping", state)
+                # Record a cycle-level skip decision so dashboard/CLI can explain no trades.
+                self._record_decision_event(
+                    decision="skip_cycle",
+                    reason="lifecycle",
+                    extra={"state": state},
+                )
+                return False
         except Exception:
             pass  # No lifecycle data = assume trading allowed
         return True
@@ -237,7 +280,9 @@ class ExecutorAgent(BaseAgent):
         now_ts = time.time()
 
         # 0. Lifecycle check
-        if not self._check_lifecycle():
+        lc_ok = self._check_lifecycle()
+        _dbg("run_cycle lifecycle", {"ok": lc_ok}, "H1")
+        if not lc_ok:
             return
 
         # 1. Data staleness
@@ -245,9 +290,19 @@ class ExecutorAgent(BaseAgent):
             stale_val = self.redis_ops.string_get(system_data_stale())
         except Exception as e:
             logger.error("[Executor] Redis read failed: %s", e)
+            self._record_decision_event(
+                decision="skip_cycle",
+                reason="redis_error",
+                extra={"stage": "system_data_stale", "error": str(e)},
+            )
             return
+        _dbg("run_cycle staleness", {"stale_val": stale_val}, "H2")
         if stale_val == "1":
             logger.warning("[Executor] Data stale — skipping cycle")
+            self._record_decision_event(
+                decision="skip_cycle",
+                reason="data_stale",
+            )
             return
 
         # 2. Settle open paper positions before processing new signals
@@ -259,17 +314,37 @@ class ExecutorAgent(BaseAgent):
             risk_data = self.redis_ops.hash_get(risk_portfolio())
         except Exception as e:
             logger.error("[Executor] Failed to read risk:portfolio: %s", e)
+            self._record_decision_event(
+                decision="skip_cycle",
+                reason="risk_read_error",
+                extra={"error": str(e)},
+            )
             return
         if not risk_data or "status" not in risk_data:
             logger.warning("[Executor] No risk:portfolio — skipping")
+            self._record_decision_event(
+                decision="skip_cycle",
+                reason="risk_missing",
+            )
             return
         try:
             risk_state = RiskPortfolioState.from_redis_hash(risk_data)
         except (KeyError, ValueError, AssertionError) as e:
             logger.warning("[Executor] Invalid risk:portfolio: %s", e)
+            self._record_decision_event(
+                decision="skip_cycle",
+                reason="risk_invalid",
+                extra={"error": str(e)},
+            )
             return
+        _dbg("run_cycle risk", {"status": risk_state.status, "max_size_pct": risk_state.max_size_pct}, "H2")
         if risk_state.status == "veto":
             logger.info("[Executor] Risk veto (%s) — no orders", risk_state.reason)
+            self._record_decision_event(
+                decision="skip_cycle",
+                reason="risk_veto",
+                extra={"risk_reason": risk_state.reason},
+            )
             return
 
         # 3. Learner weights (once per cycle)
@@ -283,6 +358,7 @@ class ExecutorAgent(BaseAgent):
         self._orders_opened_this_cycle = 0
         self._settled_this_cycle = 0
         cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
+        _dbg("run_cycle markets", {"count": len(cycle_market_ids), "ids_preview": [m[:16] for m in cycle_market_ids[:3]]}, "H2")
         if not cycle_market_ids:
             run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
             logger.warning(
@@ -290,6 +366,10 @@ class ExecutorAgent(BaseAgent):
                 run_trace_id,
             )
             self._flush_metrics(now_ts)
+            self._record_decision_event(
+                decision="skip_cycle",
+                reason="no_markets",
+            )
             return
         cycle_id = f"cycle_{int(time.time() * 1000)}"
         for market_id in cycle_market_ids:
@@ -313,6 +393,35 @@ class ExecutorAgent(BaseAgent):
         except Exception as e:
             logger.warning("[Executor] Failed to read learner weights: %s", e)
         return LearnerWeights(ta=1.0, narrative=0.0, learner=0.0)
+
+    def _record_decision_event(
+        self,
+        decision: str,
+        reason: str,
+        market_id: str | None = None,
+        extra: dict[str, object] | None = None,
+    ) -> None:
+        """Append a decision event (trade taken or skipped) to executor:decisions stream.
+
+        Fields are simple strings for easy inspection from CLI / dashboard.
+        """
+        fields: dict[str, str] = {
+            "ts": str(int(time.time() * 1000)),
+            "agent": self.AGENT_NAME,
+            "decision": decision,
+            "reason": reason,
+        }
+        if market_id is not None:
+            fields["market_id"] = market_id
+        if extra:
+            for key, value in extra.items():
+                if value is None:
+                    continue
+                fields[key] = str(value)
+        try:
+            self.redis_ops.stream_add(executor_decisions(), fields, maxlen=1000)
+        except Exception as e:
+            logger.warning("[Executor] Failed to write decision event: %s", e)
 
     def _write_settlement_latency(self, start_ms: int) -> None:
         """Write settlement latency (signal-read to decision) to sorted set (AC-L-03)."""
@@ -341,13 +450,20 @@ class ExecutorAgent(BaseAgent):
         # Per-market cycle guard: skip if already traded within cycle_interval_sec
         try:
             if self.redis_ops.string_get(executor_last_trade(market_id)):
+                _dbg("process_market skip", {"market_id": market_id[:16], "reason": "already_traded"}, "H2")
                 logger.debug("[Executor] %s already traded this cycle — skip", market_id)
+                self._record_decision_event(
+                    decision="skip_market",
+                    reason="already_traded",
+                    market_id=market_id,
+                )
                 return
         except Exception:
             pass  # If we can't check, proceed
 
         # Paper-mode position guard: skip if a position is open awaiting settlement
         if self.config.executor.paper_mode and self._position_tracker.has_open(market_id):
+            _dbg("process_market skip", {"market_id": market_id[:16], "reason": "open_position"}, "H2")
             logger.debug("[Executor] %s has open paper position — waiting for settlement", market_id)
             return
 
@@ -374,19 +490,33 @@ class ExecutorAgent(BaseAgent):
                         pass
             fused = fuse_signal(ta_signal, narrative_signal, fuse_weights, min_conf)
         if fused.direction is None:
+            _dbg("process_market abstain", {"market_id": market_id[:16], "confidence": fused.confidence, "min_conf": min_conf}, "H3")
             run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
             self._skipped_abstain += 1
             logger.warning(
                 "event=signal_abstain market_id=%s confidence=%.3f run_trace_id=%s",
                 market_id, fused.confidence, run_trace_id,
             )
+            self._record_decision_event(
+                decision="skip_market",
+                reason="signal_abstain",
+                market_id=market_id,
+                extra={"confidence": fused.confidence, "min_conf": min_conf},
+            )
             self._write_settlement_latency(settlement_start_ms)
             return
 
         if ta_signal is None:
+            _dbg("process_market abstain", {"market_id": market_id[:16], "reason": "ta_signal_none"}, "H3")
+            self._record_decision_event(
+                decision="skip_market",
+                reason="ta_signal_missing",
+                market_id=market_id,
+            )
             return
         with self.latency_writer.track_stage(cycle_id, "executor_agent", "order_validation"):
             if not passes_consumption_rule(ta_signal.ev_after_costs_bps, min_buffer_bps):
+                _dbg("process_market consumption_fail", {"market_id": market_id[:16], "ev_bps": ta_signal.ev_after_costs_bps, "min_buffer_bps": min_buffer_bps}, "H4")
                 reason = "ev_below_buffer"
                 self._rejection_counts[reason] = self._rejection_counts.get(reason, 0) + 1
                 self._metrics["reject_count"] = int(self._metrics["reject_count"]) + 1
@@ -394,6 +524,15 @@ class ExecutorAgent(BaseAgent):
                 logger.warning(
                     "event=signal_rejected market_id=%s reason=%s ev_after_costs_bps=%.1f buffer=%.1f cycle_total=%d",
                     market_id, reason, ta_signal.ev_after_costs_bps, min_buffer_bps, cycle_total,
+                )
+                self._record_decision_event(
+                    decision="skip_market",
+                    reason="ev_below_buffer",
+                    market_id=market_id,
+                    extra={
+                        "ev_after_costs_bps": ta_signal.ev_after_costs_bps,
+                        "min_edge_buffer_bps": min_buffer_bps,
+                    },
                 )
                 self._write_settlement_latency(settlement_start_ms)
                 return
@@ -407,11 +546,21 @@ class ExecutorAgent(BaseAgent):
                     estimated_slippage_pct * 100,
                     max_slip * 100,
                 )
+                self._record_decision_event(
+                    decision="skip_market",
+                    reason="slippage_reject",
+                    market_id=market_id,
+                    extra={
+                        "estimated_slippage_pct": estimated_slippage_pct,
+                        "max_slippage_pct": max_slip,
+                    },
+                )
                 self._write_settlement_latency(settlement_start_ms)
                 return
 
         size = risk_state.max_size_pct * self._paper_capital_usd
         floor_usd = getattr(self.config.executor, "paper_dev_min_ticket_usd", 0.0)
+        _dbg("process_market size", {"market_id": market_id[:16], "size": size, "max_size_pct": risk_state.max_size_pct, "floor_usd": floor_usd}, "H5")
         if (
             size <= 0
             and self.config.executor.paper_mode
@@ -419,16 +568,24 @@ class ExecutorAgent(BaseAgent):
             and floor_usd > 0
         ):
             size = floor_usd
+            _dbg("process_market floor_applied", {"market_id": market_id[:16], "size": size}, "H5")
             logger.info(
                 "event=min_ticket_floor_applied market_id=%s floor_usd=%.2f run_trace_id=%s",
                 market_id, floor_usd, os.environ.get("RUN_TRACE_ID", "?"),
             )
         elif size <= 0:
+            _dbg("process_market size_zero", {"market_id": market_id[:16], "max_size_pct": risk_state.max_size_pct}, "H5")
             run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
             self._skipped_size_zero += 1
             logger.warning(
                 "event=size_zero_skip market_id=%s max_size_pct=%.6f run_trace_id=%s",
                 market_id, risk_state.max_size_pct, run_trace_id,
+            )
+            self._record_decision_event(
+                decision="skip_market",
+                reason="size_zero",
+                market_id=market_id,
+                extra={"max_size_pct": risk_state.max_size_pct},
             )
             self._write_settlement_latency(settlement_start_ms)
             return
@@ -439,8 +596,15 @@ class ExecutorAgent(BaseAgent):
         if not result.success:
             logger.error("[Executor] %s place failed after retries: %s", market_id, result.error_message)
             self._alert_after_failure(market_id, result.error_message)
+            self._record_decision_event(
+                decision="skip_market",
+                reason="place_failed",
+                market_id=market_id,
+                extra={"error": result.error_message or "unknown"},
+            )
             return
 
+        _dbg("process_market place_success", {"market_id": market_id[:16], "direction": fused.direction, "size": size}, "H5")
         logger.info("event=signal_accepted market_id=%s direction=%s", market_id, fused.direction)
 
         gas_usd = getattr(self.config.cost_model, "gas_usd_per_trade", 0.01)
@@ -451,8 +615,17 @@ class ExecutorAgent(BaseAgent):
             # PR J: capture decision context at entry time
             _setup = getattr(ta_signal, "setup_id", "unknown")
             _hyp_ids = json.dumps([_setup])
-            _narr_bias = narrative_signal.bias if narrative_signal and hasattr(narrative_signal, "bias") else None
-            _narr_bias_f = float(_narr_bias) if _narr_bias is not None else None
+            # Map bias (YES/NO/NEUTRAL) to float for storage: YES=+conf, NO=-conf, NEUTRAL=0
+            _narr_bias_f: Optional[float] = None
+            if narrative_signal:
+                b = narrative_signal.bias
+                c = narrative_signal.confidence
+                if b == BIAS_YES:
+                    _narr_bias_f = c
+                elif b == BIAS_NO:
+                    _narr_bias_f = -c
+                elif b == BIAS_NEUTRAL:
+                    _narr_bias_f = 0.0
             _lw_snap = json.dumps({"ta": weights.ta, "narrative": weights.narrative, "learner": weights.learner})
             position = PaperPosition(
                 trade_id=trade_id,
@@ -496,6 +669,20 @@ class ExecutorAgent(BaseAgent):
             logger.info(
                 "[Executor] Paper position opened %s dir=%s entry_odds=%.4f trade_id=%s",
                 market_id, fused.direction, entry_odds, trade_id,
+            )
+            # Record trade decision at entry time with key context for later analysis.
+            self._record_decision_event(
+                decision="trade",
+                reason="order_placed",
+                market_id=market_id,
+                extra={
+                    "direction": fused.direction,
+                    "size": size,
+                    "entry_odds": entry_odds,
+                    "setup_id": position.setup_id,
+                    "probability": ta_signal.probability,
+                    "confidence": fused.confidence,
+                },
             )
 
         # Mark market as traded for this cycle; TTL = cycle_interval_sec
@@ -617,7 +804,7 @@ class ExecutorAgent(BaseAgent):
                 )
                 continue  # retain position; TTL provides eventual cleanup
 
-            outcome, net_pnl, exit_code = settle_paper_trade(
+            result = settle_paper_trade(
                 entry_odds=position.entry_odds,
                 direction=position.direction,
                 current_mid=current_mid,
@@ -631,6 +818,12 @@ class ExecutorAgent(BaseAgent):
                 gas_usd=position.gas_usd,
                 position_size=position.size,
             )
+
+            if result is None:
+                # Hold: position within hold window; keep open, skip write/clear
+                continue
+
+            outcome, net_pnl, exit_code = result
 
             if current_mid == position.entry_odds:
                 logger.warning(

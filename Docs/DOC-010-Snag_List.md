@@ -6,12 +6,20 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 
 | # | Severity | Spec | Item | Notes |
 |---|----------|------|------|-------|
+| 35 | **MED** | SPEC-002 | `test_ta_abstains_at_mid_market` and `test_ta_cost_model_integration` failing in working tree due to uncommitted changes to `src/agents/ta_agent.py`. Tests assert TA abstains at mid=0.50, but modified ta_agent writes a signal. Root cause: local changes to ta_agent.py not yet committed. | Surfaced during HL-PR-04 /finish. Fix: review/commit or revert working-tree ta_agent.py changes. |
 | 23 | **HIGH** | SPEC-000 | Agent logging completely silent — `scripts/run_agent.py` never calls `setup_logging()`, so all agents default to Python WARNING level. All INFO/DEBUG silently dropped, making the system impossible to debug. | Fix applied locally (not yet rebuilt). `scripts/run_agent.py` now calls `setup_logging()` + configures root logger for non-polyscalper namespaces. |
+| 28 | **LOW** | SPEC-004/008 | Dashboard could add \"blocked reason\" (lifecycle, zero size, risk veto) when signal exists but trade blocked. | Partially addressed: executor cycle_interval_sec=60 in paper mode catches lifecycle=trading; max_position display fixed (was showing 0.00% for 0.47% due to fraction vs %). |
 
 ## Resolved
 
 | # | Spec | Item | Resolution | Date |
 |---|------|------|------------|------|
+| 34 | SPEC-004 | Executor crash on paper position open: `could not convert string to float: 'NEUTRAL'`. Narrative bias (YES/NO/NEUTRAL) was passed to float(); PaperPosition expects numeric. | Map bias→float: YES=+confidence, NO=-confidence, NEUTRAL=0.0. | 2026-03-02 |
+| 32 | SPEC-001 | Lifecycle stuck in WAITING when no market has resolution_time > now+30s (timezone/timing edge). | pipeline_agent: fallback to resolution_time > now when primary filter yields empty; per-asset + legacy. | 2026-03-02 |
+| 33 | SPEC-008 | Polymarket expiry display wrong (e.g. 9m for 5-min markets) when Gamma endDate lacks "Z". | polymarket_markets: append +00:00 for UTC when no tz; ensure expiry_dt is timezone-aware. | 2026-03-02 |
+| 30 | SPEC-004 | Executor runs every 5 min; lifecycle is transitioning for 30s per market. When executor and pipeline align, executor often sees transitioning and skips — no trades. | executor.cycle_interval_sec=60 in paper mode; ExecutorAgent._get_cycle_interval_sec() override; BaseAgent._get_cycle_interval_sec() hook. | 2026-03-02 |
+| 31 | SPEC-008 | Dashboard Max Position showed 0.00% when risk max_size_pct=0.004711 (0.47%). | max_size_pct is fraction; frontend now displays (risk.max_size_pct * 100).toFixed(2)%. | 2026-03-02 |
+| 29 | SPEC-001 | Lifecycle \"resolves\" time 10 min in the past; executor stuck in WAITING so no trades. Caused by (1) Gamma API endDate without \"Z\" parsed as server local time so resolution_time wrong vs time.time(); (2) activation picked first eligible market instead of soonest-upcoming. | polymarket_client: parse endDate as UTC when no tz (append +00:00). pipeline_agent: when WAITING, activate market with min resolution_time > now+30s (per-asset and legacy). | 2026-03-02 |
 | 1 | SPEC-000 | `src/redis/` renamed to `src/redis_layer/` to avoid pip collision | Accepted deviation: works correctly; unconventional but documented in CLAUDE.md | 2026-02-17 |
 | 2 | SPEC-000 | `redis_layer/operations.py` coverage at 57% | Tests added: error-injection tests for all `except RedisError` branches in `test_redis_ops.py::TestErrorHandling` | 2026-02-17 |
 | 3 | SPEC-000 | `redis_layer/client.py` coverage at 67% | Tests added: `connect()` success/failure, `reconnect()` success/failure/attempts in `test_redis_client.py::TestRedisClientConnect` | 2026-02-17 |

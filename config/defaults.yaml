@@ -114,7 +114,9 @@ ta_agent:
   htf_max_points: 100
   htf_ema_fast_period: 9
   htf_ema_slow_period: 21
-  htf_bias_max_delta: 0.03          # max probability shift from HTF bias
+  htf_bias_max_delta: 0.15          # max probability shift from HTF bias (was 0.03)
+  htf_sideways_threshold: 0.30      # abs(htf_bias) below this → treat as sideways, no shift
+  htf_direction_gate_threshold: 0.60 # abs(htf_bias) above this → lock direction, block contrary signals
   ta_calibration_enabled: true
   ta_calibration_window: 200
   ta_calibration_buckets: 10
@@ -136,17 +138,19 @@ executor:
   retry_backoff_base_sec: 1.0              # exponential backoff base
   paper_capital_usd: 1000.0               # simulated capital for paper position sizing ($)
   stale_position_max_age_sec: 600         # PR E: startup cleanup threshold (2× time_horizon)
-  paper_dev_min_ticket_usd: 0.0           # DEV ONLY: min ticket floor for paper warmup; 0 = disabled
+  paper_dev_min_ticket_usd: 5.0           # DEV ONLY: min ticket floor for paper warmup; 0 = disabled
+  cycle_interval_sec: 60                  # Paper: run every 60s to catch lifecycle=trading (avoids T-30s miss)
 
 hypotheses:
-  odds_lag_min_move_bps: 10.0
-  odds_lag_imbalance_min: 0.35
-  odds_lag_imbalance_max: 0.65
+  wyckoff_enabled: false             # Wyckoff invalid on binary markets — disabled by default
+  odds_lag_min_move_bps: 30.0        # was 10.0 — tightened for higher conviction
+  odds_lag_imbalance_min: 0.42       # was 0.35
+  odds_lag_imbalance_max: 0.58       # was 0.65
   wyckoff_min_sweep_bps: 15.0
   wyckoff_min_reclaim_ratio: 0.5
   wyckoff_min_bars: 5
-  bos_min_break_bps: 20.0
-  bos_min_retest_ratio: 0.5
+  bos_min_break_bps: 60.0           # was 20.0 — tightened for higher conviction
+  bos_min_retest_ratio: 0.65        # was 0.50
   bos_min_bars: 5
   min_price_bars: 10
 
@@ -157,7 +161,7 @@ playbook:
     - upthrust
     - bos_retest
   daily_trade_cap: 50
-  min_edge_buffer_bps: 5
+  min_edge_buffer_bps: 5.0
   # Formal range (AC-07)
   range_min_bars: 5
   range_atr_compression_threshold: 0.7
@@ -179,6 +183,7 @@ playbook:
   bos_time_expiry_sec: 300
   bos_time_in_trade_exit_sec: 120
   default_time_horizon_sec: 300
+  min_entry_odds_distance: 0.04   # reject trades at abs(odds-0.50) < this
 
 storage:
   sqlite_path: "data/polyscalper.db"
@@ -199,3 +204,9 @@ redis:
   socket_connect_timeout: 5
   retry_on_timeout: true
   max_connections: 10
+
+hyperliquid:
+  mode: testnet                 # testnet | mainnet
+  symbols:
+    - BTC
+    - ETH

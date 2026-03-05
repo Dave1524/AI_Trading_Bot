@@ -206,3 +206,21 @@ class RedisOperations:
         except redis.RedisError as e:
             logger.error("set_ttl failed for %s: %s", key, e)
             raise
+
+    # --- Set operations ---
+
+    def set_add(self, key: str, member: str) -> bool:
+        """Add member to a Redis set. Returns True if newly added, False if already present."""
+        try:
+            return bool(self._r.sadd(key, member))
+        except redis.RedisError as e:
+            logger.error("set_add failed for %s: %s", key, e)
+            raise
+
+    def set_is_member(self, key: str, member: str) -> bool:
+        """Return True if member is in the Redis set at key."""
+        try:
+            return bool(self._r.sismember(key, member))
+        except redis.RedisError as e:
+            logger.error("set_is_member failed for %s: %s", key, e)
+            raise

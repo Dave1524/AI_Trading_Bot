@@ -23,7 +23,13 @@ from narrative.social_search import StubSocialSearch, SocialSearchInterface
 from narrative.signal_writer import write_narrative_signal
 from openrouter.wrapper import OpenRouterWrapper
 from redis_layer.client import RedisClient
-from redis_layer.keys import market_liquidity, market_odds, pipeline_active_market_ids
+from redis_layer.keys import (
+    learner_health,
+    learner_weights_history,
+    market_liquidity,
+    market_odds,
+    pipeline_active_market_ids,
+)
 from utils.time import now_timestamp
 
 logger = logging.getLogger("polyscalper.agent.narrative")
@@ -82,6 +88,8 @@ class NarrativeDetectionAgent(BaseAgent):
         """
         if not self._narrative_config.enabled:
             return
+        if not self._is_narrative_activated():
+            return
 
         market_ids = self.config.data_pipeline.market_ids or self._get_active_market_ids_from_redis()
         if not market_ids:
@@ -94,6 +102,32 @@ class NarrativeDetectionAgent(BaseAgent):
                 self._analyze_market(cycle_id, mid)
             except Exception as e:
                 logger.error("[narrative] Error analyzing market %s: %s", mid, e)
+
+    def _is_narrative_activated(self) -> bool:
+        """Gate narrative execution by learner trade count and history activation."""
+        threshold = int(getattr(self._narrative_config, "narrative_min_trades_for_activation", 10))
+        try:
+            history = self.redis_ops.list_range(learner_weights_history(), 0, -1)
+            narrative_ever_active = any(
+                json.loads(entry).get("narrative", 0) > 0
+                for entry in history
+                if entry
+            )
+            if narrative_ever_active:
+                threshold = max(5, threshold // 2)
+        except Exception:
+            pass
+
+        try:
+            raw = self.redis_ops.string_get(learner_health())
+            if not raw:
+                return True
+            health = json.loads(raw)
+            trade_count = int(health.get("last_update_trade_count", 0))
+            return trade_count >= threshold
+        except Exception:
+            # Fail-open: unreadable health should not silently disable narrative analysis.
+            return True
 
     def _analyze_market(self, cycle_id: str, market_id: str) -> None:
         """Analyze a single market: build context, call LLM, write signal."""

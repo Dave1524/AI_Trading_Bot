@@ -32,6 +32,7 @@ def default_config():
 
 class TestVetoPrecedence:
     def test_drawdown_veto(self, default_config):
+        default_config.executor.paper_mode = False  # loss blocks only apply in live mode
         logs_24h = [_trade("m1", TradeOutcome.LOSS, -0.06, 100.0)]
         state = evaluate_risk(
             trade_logs_24h=logs_24h,
@@ -48,6 +49,7 @@ class TestVetoPrecedence:
         assert state.reason == "drawdown_circuit_breaker"
 
     def test_daily_loss_veto(self, default_config):
+        default_config.executor.paper_mode = False  # loss blocks only apply in live mode
         logs_24h = [_trade("m1", TradeOutcome.LOSS, -0.03, 100.0)]
         state = evaluate_risk(
             trade_logs_24h=logs_24h,
@@ -64,6 +66,7 @@ class TestVetoPrecedence:
         assert state.reason == "daily_cap"
 
     def test_consecutive_loss_veto(self, default_config):
+        default_config.executor.paper_mode = False  # loss blocks only apply in live mode
         logs_15min = [_trade(f"m{i}", TradeOutcome.LOSS, -0.01, 100.0 + i) for i in range(5)]
         logs_15min.reverse()
         state = evaluate_risk(
@@ -95,6 +98,27 @@ class TestVetoPrecedence:
         )
         assert state.status == "veto"
         assert state.reason == "exposure"
+
+
+class TestPaperModeBypass:
+    """In paper mode, loss-based blocks (drawdown, daily cap, cooldown) are skipped."""
+
+    def test_paper_mode_bypasses_daily_cap(self, default_config):
+        default_config.executor.paper_mode = True
+        logs_24h = [_trade("m1", TradeOutcome.LOSS, -0.03, 100.0)]
+        state = evaluate_risk(
+            trade_logs_24h=logs_24h,
+            trade_logs_15min=[],
+            proposed_size_pct=0.003,
+            probability=0.6,
+            available_liquidity_usd=50000.0,
+            capital_usd=10000.0,
+            open_positions=[],
+            now_ts=200.0,
+            config=default_config,
+        )
+        assert state.status == "approved"
+        assert state.reason == "ok"
 
 
 class TestApprovedPath:

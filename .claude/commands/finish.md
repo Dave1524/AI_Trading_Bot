@@ -5,6 +5,16 @@ You are executing the /finish workflow for PolyScalper AI.
 Wrap up a completed feature: confirm tests pass, update all project docs, refresh the
 interface registry, and archive the brief.
 
+## Parallel-agent support
+
+`/finish` accepts an optional brief path argument:
+- `/finish` (no args) — uses `.claude/briefs/current.md` (single-agent default)
+- `/finish .claude/briefs/hl-pr-11-timestamps-clock.md` — uses the named brief directly
+
+Use the named-brief form when multiple Claude instances are working in parallel.
+The named brief is archived to `.claude/briefs/archive/` after docs are updated;
+`current.md` is NOT touched when a named brief path is given.
+
 ## Steps
 
 ### 1. Confirm tests pass
@@ -19,7 +29,9 @@ If tests fail, stop immediately and say:
 
 ### 2. Update memory/interfaces.md
 
-Read `.claude/briefs/current.md` to find new and changed interfaces.
+Determine the brief path: if `$ARGUMENTS` ends in `.md`, use that path; otherwise use `.claude/briefs/current.md`.
+
+Read the brief to find new and changed interfaces.
 
 Add them to `memory/interfaces.md`. Update both locations if present:
 - Auto-memory: `/Users/davehamelink/.claude/projects/-Users-davehamelink-dev-AI-Trading-Bot/memory/interfaces.md`
@@ -68,14 +80,24 @@ append them. If nothing to add, skip.
 
 ### 6. Archive the brief
 
-Move `.claude/briefs/current.md` to `.claude/briefs/archive/YYYY-MM-DD-[feature-name].md`
+Determine the brief path (named or `current.md`), then detect the track from the brief filename or `# Brief:` heading:
+
+- **HL brief** (filename or slug starts with `hl-`):
+  ```bash
+  mv <brief-path> .claude/briefs/Hyperliquid/briefs/Archive/YYYY-MM-DD-[feature-name].md
+  ```
+- **Polymarket brief** (all others):
+  ```bash
+  mv <brief-path> .claude/briefs/Polymarket/archive/YYYY-MM-DD-[feature-name].md
+  ```
 
 Replace YYYY-MM-DD with today's date. Use the feature name from the brief title,
-lowercased with hyphens (e.g. "latency-observability").
+lowercased with hyphens (e.g. "hl-pr-11-timestamps-clock").
 
-```bash
-mv .claude/briefs/current.md .claude/briefs/archive/YYYY-MM-DD-feature-name.md
-```
+- **Named brief** (parallel mode, `$ARGUMENTS` ends in `.md`): move the named file. Do NOT touch `current.md`.
+- **Default mode** (no args): move `.claude/briefs/current.md`.
+
+Always use `mv`. The source file must not remain after archiving.
 
 ### 7. Print completion checklist
 

@@ -162,6 +162,7 @@ def test_pending_key_deleted_after_settlement(fake_redis_server):
 def test_no_pending_key_written_when_size_zero(fake_redis_server):
     config = load_config()
     config.executor.paper_mode = True
+    config.executor.paper_dev_min_ticket_usd = 0.0  # disable floor so size=0 → skip, no pending key
     client, ops = _make_redis_and_ops(fake_redis_server)
 
     ops.string_set(system_data_stale(), "0")

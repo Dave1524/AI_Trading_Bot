@@ -1,13 +1,18 @@
 """Latency observability endpoints — p50/p95/p99 per agent stage."""
 
-import statistics
 from typing import Any, Optional
 
 from fastapi import APIRouter, Query, HTTPException
 
 from config.loader import load_config
+from monitoring.latency import compute_percentiles, DEFAULT_BUDGETS, VALID_STAGES
 from redis_layer.client import RedisClient
-from redis_layer.keys import latency_events_stream, metrics_latency_cycle, metrics_latency_settlement
+from redis_layer.keys import (
+    hl_latency,
+    latency_events_stream,
+    metrics_latency_cycle,
+    metrics_latency_settlement,
+)
 from redis_layer.operations import RedisOperations
 from contracts.latency_event import LatencyEvent
 
@@ -48,20 +53,6 @@ def _get_stream_events() -> list[dict]:
     return events
 
 
-def _percentiles(values: list[float]) -> dict[str, float]:
-    if not values:
-        return {"p50": 0.0, "p95": 0.0, "p99": 0.0, "min": 0.0, "max": 0.0, "count": 0}
-    s = sorted(values)
-    n = len(s)
-    return {
-        "p50": statistics.median(s),
-        "p95": s[min(int(0.95 * n), n - 1)],
-        "p99": s[min(int(0.99 * n), n - 1)],
-        "min": s[0],
-        "max": s[-1],
-        "count": n,
-    }
-
 
 @router.get("/metrics/latency")
 def get_latency_events(
@@ -92,7 +83,7 @@ def get_latency_summary() -> dict[str, Any]:
 
     stages = []
     for (agent_name, stage_name), durations in sorted(groups.items()):
-        p = _percentiles(durations)
+        p = compute_percentiles(durations)
         p["agent_name"] = agent_name
         p["stage_name"] = stage_name
         p["sla_breach_pct"] = round(
@@ -107,7 +98,7 @@ def get_latency_summary() -> dict[str, Any]:
             cp_durations.setdefault(e["cycle_id"], []).append(float(e["duration_ms"]))
 
     cp_totals = [sum(v) for v in cp_durations.values()]
-    critical_path = _percentiles(cp_totals)
+    critical_path = compute_percentiles(cp_totals)
     critical_path["sla_ms"] = SLA_MS
 
     return {
@@ -115,6 +106,38 @@ def get_latency_summary() -> dict[str, Any]:
         "critical_path": critical_path,
         "total_events": len(events),
     }
+
+
+@router.get("/hl/metrics/latency/summary")
+def get_hl_latency_summary() -> dict[str, Any]:
+    """HL pipeline per-stage latency percentiles from hl:latency:{stage} sorted sets."""
+    ops = _get_redis_ops()
+    stages = []
+    breached_stages: list[str] = []
+    for stage in sorted(VALID_STAGES):
+        try:
+            entries = ops.sorted_set_range(hl_latency(stage), "-inf", "+inf")
+        except Exception:
+            entries = []
+        if not entries:
+            continue
+        values = [score for _, score in entries]
+        p = compute_percentiles(values)
+        budget = DEFAULT_BUDGETS[stage]
+        breached = p["p95"] > budget
+        if breached:
+            breached_stages.append(stage)
+        stages.append({
+            "stage_name": stage,
+            "p50_ms": p["p50"],
+            "p95_ms": p["p95"],
+            "p99_ms": p["p99"],
+            "max_ms": p["max"],
+            "count": p["count"],
+            "budget_ms": budget,
+            "breached": breached,
+        })
+    return {"stages": stages, "breached_stages": breached_stages}
 
 
 def _sorted_set_percentiles(ops: RedisOperations, key: str) -> dict:

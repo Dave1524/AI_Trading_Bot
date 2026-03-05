@@ -241,27 +241,58 @@ class PipelineAgent(BaseAgent):
             json.dumps(active_ids),
         )
 
-        # 4c. Per-asset lifecycle activation — each asset gets independent lifecycle
-        assets_seen: set[str] = set()
+        # 4c. Per-asset lifecycle activation — pick soonest-upcoming market per asset when WAITING
+        by_asset: dict[str, list] = {}
         for m in markets_data:
             asset = m.asset or "btc"
-            if asset in assets_seen:
-                continue
-            assets_seen.add(asset)
+            by_asset.setdefault(asset, []).append(m)
+        for asset, ms in by_asset.items():
             if asset not in self._lifecycles:
                 self._lifecycles[asset] = MarketLifecycle()
             lc = self._lifecycles[asset]
-            if lc.state == LifecycleState.WAITING:
-                if m.resolution_time is None or m.resolution_time > now + STOP_ORDERS_SEC:
-                    resolution = m.resolution_time if m.resolution_time else (now + 300)
-                    lc.activate_market(m.market_id, resolution)
-        # Legacy single lifecycle for backward compat
+            if lc.state != LifecycleState.WAITING:
+                continue
+            future = [
+                (m.resolution_time or (now + 300), m)
+                for m in ms
+                if m.resolution_time is None or m.resolution_time > now + STOP_ORDERS_SEC
+            ]
+            if not future:
+                future = [
+                    (m.resolution_time or (now + 300), m)
+                    for m in ms
+                    if m.resolution_time is not None and m.resolution_time > now
+                ]
+            if future:
+                future.sort(key=lambda x: x[0])
+                resolution, m = future[0]
+                lc.activate_market(m.market_id, resolution)
+        # Legacy single lifecycle: activate the soonest-upcoming market when in WAITING (avoids stale "resolves in past")
         if self._lifecycle.state == LifecycleState.WAITING and markets_data:
-            for m in markets_data:
-                if m.resolution_time is None or m.resolution_time > now + STOP_ORDERS_SEC:
-                    resolution = m.resolution_time if m.resolution_time else (now + 300)
+            future = [
+                (m.resolution_time or (now + 300), m)
+                for m in markets_data
+                if m.resolution_time is None or m.resolution_time > now + STOP_ORDERS_SEC
+            ]
+            # Fallback: if no market >30s out (e.g. timezone/timing edge), activate soonest that hasn't resolved
+            if not future:
+                fallback = [
+                    (m.resolution_time or (now + 300), m)
+                    for m in markets_data
+                    if m.resolution_time is not None and m.resolution_time > now
+                ]
+                if fallback:
+                    fallback.sort(key=lambda x: x[0])
+                    resolution, m = fallback[0]
+                    logger.warning(
+                        "[Pipeline] Lifecycle WAITING fallback: no market >30s out; activating %s (resolves in %.0fs)",
+                        m.market_id[:16], resolution - now,
+                    )
                     self._lifecycle.activate_market(m.market_id, resolution)
-                    break
+            elif future:
+                future.sort(key=lambda x: x[0])
+                resolution, m = future[0]
+                self._lifecycle.activate_market(m.market_id, resolution)
 
         # 5. Set staleness flag and TTL so crashed pipeline does not block agents forever
         self.redis_ops.string_set(

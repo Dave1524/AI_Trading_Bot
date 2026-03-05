@@ -134,10 +134,15 @@ class BaseAgent(ABC):
 
             self._sleep_remaining(cycle_start)
 
+    def _get_cycle_interval_sec(self) -> float:
+        """Seconds between cycles. Subclasses may override (e.g. executor in paper mode)."""
+        return float(self.config.system.cycle_interval_sec)
+
     def _sleep_remaining(self, cycle_start: float) -> None:
         """Sleep until next cycle, respecting shutdown."""
         elapsed = time.time() - cycle_start
-        remaining = self.config.system.cycle_interval_sec - elapsed
+        interval = self._get_cycle_interval_sec()
+        remaining = interval - elapsed
         if remaining > 0:
             self._shutdown_event.wait(timeout=remaining)
 

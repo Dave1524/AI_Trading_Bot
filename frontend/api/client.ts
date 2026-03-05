@@ -2,7 +2,7 @@
  * Centralized API client for dashboard
  */
 
-import type { LatencySummaryResponse, LatencyEventsResponse } from '../types'
+import type { HLLatencySummaryResponse, LatencySummaryResponse, LatencyEventsResponse } from '../types'
 
 const API_BASE = '/api'
 
@@ -51,6 +51,7 @@ export const API = {
   health: () => apiGet('/health'),
   metrics: () => apiGet('/metrics'),
   tradeLog: () => apiGet('/trade-log'),
+  tradeLogDiagnostics: () => apiGet('/trade-log/diagnostics'),
   positions: () => apiGet('/positions'),
   risk: () => apiGet('/risk'),
   learner: () => apiGet('/learner'),
@@ -96,4 +97,7 @@ export const API = {
   strategistDecisions: (limit = 50) =>
     apiGet(`/strategist/decisions?limit=${limit}`),
   exitReasons: () => apiGet('/trade-log/exit-reasons'),
+
+  // HL-PR-14: HL pipeline latency
+  hlLatencySummary: () => apiGet<HLLatencySummaryResponse>('/hl/metrics/latency/summary'),
 }

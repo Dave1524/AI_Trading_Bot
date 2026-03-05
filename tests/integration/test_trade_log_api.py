@@ -89,3 +89,21 @@ def test_trade_log_aggregation_endpoints(tmp_path) -> None:
         assert r.status_code == 200
         items = r.json()["items"]
         assert all(item["outcome"] == "win" for item in items)
+
+        # Trade-log list should include _meta for monitoring
+        r = client.get("/api/trade-log?limit=5")
+        assert r.status_code == 200
+        assert "_meta" in r.json()
+        assert r.json()["_meta"]["source"] == "sqlite"
+        assert r.json()["_meta"]["count"] == 20
+
+        # Diagnostics endpoint returns pipeline status
+        r = client.get("/api/trade-log/diagnostics")
+        assert r.status_code == 200
+        diag = r.json()
+        assert "redis_key_count" in diag
+        assert "sqlite_total" in diag
+        assert "last_response" in diag
+        assert diag["sqlite_total"] == 20
+        assert diag["last_response"]["source"] == "sqlite"
+        assert diag["last_response"]["count"] == 20

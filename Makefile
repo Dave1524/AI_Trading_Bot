@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-integration test-slow test-all test-phase5-uat coverage lint clean run-local start tui logs migrate
+.PHONY: test test-unit test-integration test-slow test-all test-phase5-uat test-hl test-hl-net coverage lint clean run-local start tui logs migrate
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
@@ -22,6 +22,14 @@ test-slow:
 # Full suite — CI only
 test-all:
 	$(PYTHON) -m pytest tests/ -n auto -q
+
+# HL sprint: unit tests only (tests/unit/test_hl_*.py) — use during active HL development
+test-hl:
+	PYTHONPATH=src $(PYTHON) -m pytest tests/unit/ -k "test_hl" -n auto -q -m "not hl_net"
+
+# HL sprint: tests requiring real testnet/mainnet access — never run in CI
+test-hl-net:
+	PYTHONPATH=src $(PYTHON) -m pytest tests/ -m "hl_net" -v
 
 # Phase 5 UAT: Backtester & Executor (DOC-018, DOC-006 §4 Phase 5)
 test-phase5-uat:
