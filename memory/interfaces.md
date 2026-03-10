@@ -390,6 +390,11 @@ hl_latency(stage: str) → str              # hl:latency:{stage} (sorted_set, sc
 
 ---
 
+## redis_layer/operations.py additions  [HL-PR-10/2026-03-09]
+  .hash_increment(key, field, by=1) → int  # HINCRBY; atomically increments hash integer field; returns new value
+
+---
+
 ## storage/raw_writer.py  [HL-PR-04/2026-03-05]
 RawWriter(base_dir: str, redis_ops: RedisOperations)
   .write(stream, symbol, event_dict: dict) → None
@@ -417,6 +422,30 @@ ReplayRunner(data_dir: str)
   ._load_stream(stream: str, symbol: str, dt: date) → list[dict]
     # reads JSONL.gz; returns [] + WARNING if missing; raises on corrupt data
   NOTE: no Redis dependency — entirely file-based; _snapshot key in dicts silently ignored by from_dict()
+
+---
+
+## monitoring/latency.py  [HL-PR-14/2026-03-05]
+VALID_STAGES: frozenset[str]  # {"ingest", "feature", "signal", "risk", "oms", "fill", "e2e"}
+DEFAULT_BUDGETS: dict[str, float]  # ingest=50, feature=10, signal=20, risk=20, oms=50, fill=100, e2e=200
+compute_percentiles(values: list[float]) → dict  # {p50, p95, p99, max, count}; empty→all 0.0, count=0
+LatencyTracker(redis_ops: RedisOperations)
+  .record(stage: str, latency_ms: float) → None   # sorted_set_add(hl:latency:{stage}, {member: score}); trim 1000
+  .get_percentiles(stage: str) → dict              # returns compute_percentiles of sorted set scores
+  .check_budgets(budgets: dict | None) → list[str] # returns breached stage names where P95 > budget; logs WARNING
+
+---
+
+## market_data/collector.py  [HL-PR-04/2026-03-05]
+MarketDataCollector(ws_client: HLWebSocketClient, raw_writer: RawWriter, redis_ops: RedisOperations)
+  .start() → None (async)   # set _running=True; start _staleness_loop task; await ws_client.connect()
+  .stop() → None (async)    # set _running=False; await ws_client.disconnect(); cancel staleness task
+  ._on_message(event, snapshot: bool = False) → None
+    # None events dropped; update _last_event_ts; event.to_dict() → raw_writer.write() + stream_add()
+    # stream = type(event).__name__.lower()  e.g. "trade", "l2book", "candle", "oi"
+    # fields all str() for Redis Stream
+  ._check_staleness() → None  # time.time() - _last_event_ts > 30s → string_set(system_data_stale(), "1")
+  ._staleness_loop() → None (async)  # while _running: _check_staleness(); sleep(5s)
 
 ---
 
@@ -453,39 +482,279 @@ PaperSim(config: PaperSimConfig = PaperSimConfig())
 
 ---
 
-## monitoring/latency.py  [HL-PR-14/2026-03-05]
-VALID_STAGES: frozenset[str]  # {"ingest", "feature", "signal", "risk", "oms", "fill", "e2e"}
-DEFAULT_BUDGETS: dict[str, float]  # ingest=50, feature=10, signal=20, risk=20, oms=50, fill=100, e2e=200
-compute_percentiles(values: list[float]) → dict  # {p50, p95, p99, max, count}; empty→all 0.0, count=0
-LatencyTracker(redis_ops: RedisOperations)
-  .record(stage: str, latency_ms: float) → None   # sorted_set_add(hl:latency:{stage}, {member: score}); trim 1000
-  .get_percentiles(stage: str) → dict              # returns compute_percentiles of sorted set scores
-  .check_budgets(budgets: dict | None) → list[str] # returns breached stage names where P95 > budget; logs WARNING
-
----
-
-## market_data/collector.py  [HL-PR-04/2026-03-05]
-MarketDataCollector(ws_client: HLWebSocketClient, raw_writer: RawWriter, redis_ops: RedisOperations)
-  .start() → None (async)   # set _running=True; start _staleness_loop task; await ws_client.connect()
-  .stop() → None (async)    # set _running=False; await ws_client.disconnect(); cancel staleness task
-  ._on_message(event, snapshot: bool = False) → None
-    # None events dropped; update _last_event_ts; event.to_dict() → raw_writer.write() + stream_add()
-    # stream = type(event).__name__.lower()  e.g. "trade", "l2book", "candle", "oi"
-    # fields all str() for Redis Stream
-  ._check_staleness() → None  # time.time() - _last_event_ts > 30s → string_set(system_data_stale(), "1")
-  ._staleness_loop() → None (async)  # while _running: _check_staleness(); sleep(5s)
-
----
-
 ## venues/hyperliquid/normalize.py  [HL-PR-03/2026-03-04]
 normalize_message(raw: dict) → Trade | L2Book | Candle | OI | None
   Channel routing:
     "trades"         → Trade (first item; None if list empty)
     "l2Book"         → L2Book (levels[0]=bids, levels[1]=asks; px/sz as float)
     "candle"         → Candle (timeframe from data["i"]: "1m"→M1, "5m"→M5, "15m"→M15)
-    "activeAssetCtx" → OI (open_interest from ctx["openInterest"]; exchange_ts=now_ms)
+    "activeAssetCtx" → OI (open_interest + funding_rate + mark_px + oracle_px from ctx)  [HL-PR-06/2026-03-09]
     "bbo" | "pong"   → None
     anything else    → None
   Side mapping: "B"→Side.LONG ("Buy"), "A"→Side.SHORT ("Ask/Sell")
   All field parsing wrapped in try/except (KeyError, ValueError, TypeError, IndexError) → None
 
+---
+
+## domain/events.py OI extension  [HL-PR-06/2026-03-09]
+OI(exchange_ts, market, open_interest, funding_rate=None, mark_px=None, oracle_px=None)
+  NOTE: funding_rate, mark_px, oracle_px are optional (backwards-compatible); populated from activeAssetCtx ctx dict
+
+---
+
+## redis_layer/keys.py additions  [HL-PR-06/2026-03-09]
+hl_features(symbol: str) → str    # hl:features:{symbol}:latest (string, JSON snapshot)
+
+---
+
+## redis_layer/keys.py additions  [HL-PR-10/2026-03-09]
+hl_trade_log(trade_id: str) → str       # hl:trade_log:{trade_id} (hash; mirrors Polymarket trade:log fields)
+hl_monitoring_metrics() → str           # hl:monitoring:metrics (hash; fills_total, rejects_total, signals_total, reconnects_total, last_cycle_ts)
+
+---
+
+## features/ta.py  [HL-PR-06/2026-03-09]
+StreamingATR(period=14)
+  .update(high, low, prev_close: float | None) → float | None
+    # None during warmup (< period bars); prev_close=None → TR=high-low; Wilder smoothing after warmup
+StreamingEMA(period: int)
+  .update(value: float) → float | None
+    # None until period values seen; warmup seed = SMA; alpha=2/(period+1)
+StreamingVWAP()
+  .update(price, volume) → float | None  # cumulative VWAP; None if total_vol==0
+  .reset() → None                         # call at start of new session/day
+StreamingADX(period=14)
+  .update(high, low, prev_close: float | None) → float | None
+    # None until ~2*period bars; Wilder's ADX (phase0→phase1→phase2); stores prev_high/low internally
+StreamingBBands(period=20, num_std=2.0)
+  .update(value: float) → tuple[float, float, float] | None
+    # Returns (upper, middle, lower) or None; population std dev
+
+---
+
+## features/microstructure.py  [HL-PR-06/2026-03-09]
+spread_bps(bid, ask) → float                                  # (ask-bid)/mid*10_000; 0.0 if bid/ask<=0
+l2_imbalance(bids, asks, depth_levels=5) → float             # (bid_vol-ask_vol)/(bid_vol+ask_vol); positive=bullish
+ofi(prev_bids, prev_asks, curr_bids, curr_asks) → float      # delta_bid - delta_ask at best level; 0.0 if empty
+depth_at_bps(side_levels, mid, bps) → float                  # sum qty within bps of mid
+
+---
+
+## features/registry.py  [HL-PR-06/2026-03-09]
+FEATURE_NAMES: list[str]   # 30 canonical snapshot keys (all keys in OnlineFeatureEngine.get_snapshot())
+
+---
+
+## market_data/candles.py  [HL-PR-06/2026-03-09]
+@dataclass ClosedBar(symbol, timeframe, open_ts_ms, open, high, low, close, volume, trades, bar_count)
+  timeframe: "1m" | "5m" | "15m"
+  bar_count: number of 1m bars aggregated (1 for 1m bars)
+CandleAggregator()
+  .on_1m_close(bar: Candle) → list[ClosedBar]
+    # Always emits 1m bar; emits 5m bar when bucket_5m changes; emits 15m bar when bucket_15m changes
+    # Wall-clock buckets: 5m = ts//300_000*300_000; 15m = ts//900_000*900_000
+    # One instance per symbol
+
+---
+
+## market_data/orderbook.py  [HL-PR-06/2026-03-09]
+OrderBook()
+  .update(l2_event: L2Book) → None  # saves prev_bids/asks before updating
+  .best_bid() → float | None
+  .best_ask() → float | None
+  .depth_at_pct(pct: float, side: "bid"|"ask") → float
+  .bids, .asks, .prev_bids, .prev_asks: list[list[float]]  (properties)
+  NOTE: named OrderBook (not L2Book) to avoid collision with domain.events.L2Book
+
+---
+
+## storage/run_store.py  [HL-PR-12/2026-03-09]
+RunStore(db_path: str)
+  .initialize() → None
+    # CREATE TABLE IF NOT EXISTS runs; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL
+    # NOTE: WAL mode requires a real file — :memory: stays in 'memory' mode
+  .start_run(config_dict: dict, code_version: str, data_hash: str) → int
+    # sanitize config_dict (drops keys containing 'key'/'secret'/'token'); INSERT status='running'; returns run_id
+  .end_run(run_id: int, metrics_dict: dict, equity_csv_path: str, trade_ledger_csv_path: str | None = None) → None
+    # UPDATE status='complete', metrics_json, equity_csv_path, trade_ledger_csv_path
+  .get_run(run_id: int) → dict
+    # SELECT *; raises KeyError if not found; config_json→dict, metrics_json→dict|None
+  .list_runs(limit: int = 20) → list[dict]
+    # SELECT * ORDER BY started_at DESC LIMIT ?; deserializes config+metrics
+  dict keys: id, started_at, config (dict), code_version, data_hash, metrics (dict|None), equity_csv_path, trade_ledger_csv_path, status
+  NOTE: standalone — does NOT use DatabaseManager or schema.py
+
+---
+
+## features/online.py  [HL-PR-06/2026-03-09]
+OnlineFeatureEngine(redis_ops: RedisOperations)
+  .on_event(event: object) → None
+    # Dispatch: Candle(M1)→aggregator→bar-close TA; L2Book→microstructure; OI→macro+Redis write
+    # Trade events ignored (reserved)
+  .get_snapshot(symbol: str) → dict
+    # Returns all FEATURE_NAMES keys; None during warmup; writes to Redis on bar-close and OI events
+    # Redis key: hl:features:{symbol}:latest = json.dumps(snapshot)
+  Snapshot keys: atr_1m, ema9_1m, ema20_1m, ema21_1m, vwap_1m, adx_1m, bb_upper/mid/lower_1m,
+    atr/ema9/ema20/ema21 for 5m and 15m; spread_bps, l2_imbalance, ofi, depth_bid/ask_50bps;
+    funding_rate, open_interest, mark_px, oracle_px; symbol, updated_ts_ms
+
+---
+
+## backtest/simulator.py  [HL-PR-07/2026-03-09]
+ExecutionKPIs(slippage_p50_bps, slippage_p95_bps, reject_rate, ioc_hit_rate, fill_latency_mock_ms)
+SimResult(equity_curve: pd.Series, trade_ledger: pd.DataFrame, exec_kpis: ExecutionKPIs)
+BacktestSimulator(config: dict[str, Any] | None = None)
+  .run(strategy: object, events: list[object]) → SimResult
+    # Replays HL events through OnlineFeatureEngine; strategy returns signed target qty per event
+    # Simulates IOC taker fills against current L2 book; applies fees, funding, slippage, partial fills
+
+---
+
+## backtest/reports.py  [HL-PR-07/2026-03-09]
+BacktestMetrics(sharpe, sortino, max_dd, win_rate, expectancy, turnover, capacity_proxy)
+compute_metrics(sim_result: SimResult) → BacktestMetrics
+render_report(metrics: BacktestMetrics) → str
+generate(sim_result: SimResult) → BacktestMetrics  [HL-PR-10/2026-03-09]  # calls compute_metrics, prints render_report to stdout, returns metrics
+
+---
+
+## backtest/walkforward.py  [HL-PR-07/2026-03-09]
+WalkForwardRunner(config: dict[str, Any] | None, strategy_class: type)
+  .run(events: list[object], train_days: int, test_days: int, embargo_days: int) → list[SimResult]
+    # Re-instantiates strategy per split; fit() sees train window only; simulator runs on embargo-separated test window
+
+
+---
+
+## redis_layer/keys.py additions  [HL-PR-08/2026-03-09]
+hl_signals(symbol: str) → str      # hl:signals:{symbol} (Redis Stream, published by strategy layer)
+
+---
+
+## strategy/base.py  [HL-PR-08/2026-03-09]
+@dataclass Signal(symbol: str, side: Side, size: float, confidence: float, setup_id: str, metadata: dict, exchange_ts: int)
+  NOTE: size is placeholder 1.0 until HL-PR-09 position sizing; exchange_ts from features["updated_ts_ms"]
+
+class BaseStrategy(ABC)
+  __init__(config: dict) → None
+  on_bar(features: dict) → Signal | None  [abstract]
+    # features = snapshot dict from OnlineFeatureEngine; all FEATURE_NAMES keys present (may be None in warmup)
+    # Returns Signal on match; None on regime reject, lockout, warmup, or missing data (never raises)
+
+publish_signal(redis_ops: RedisOperations, signal: Signal) → None
+  # stream_add(hl:signals:{symbol}, {exchange_ts, setup_id, side, confidence, symbol}, maxlen=1000)
+  # All values as str for Redis Stream compatibility
+
+---
+
+## strategy/regimes.py  [HL-PR-08/2026-03-09]
+RegimeFilter(config: dict)
+  # Config defaults: adx_trend_min=25.0, adx_range_max=20.0, spread_bps_lockout=20.0, vol_lockout_atr_bps=100.0
+  .volatility_lockout(features: dict) → bool
+    # MANDATORY — must be called first in every on_bar(); non-disableable per §6 Risk Notes
+    # True if spread_bps > lockout OR atr_1m/oracle_px*10_000 > vol_lockout_atr_bps
+  .is_trend(features: dict) → bool
+    # adx_1m > adx_trend_min AND ema20_15m slope > 0 (vs internal _prev_ema20_15m)
+    # NOTE: using adx_1m as proxy for 15m ADX — adx_15m not computed by feature engine
+    # Updates _prev_ema20_15m on every call; returns False on first call (no previous value)
+  .is_range(features: dict) → bool
+    # adx_1m < adx_range_max; False if adx_1m is None (warmup guard)
+  NOTE: stateful — instantiate one per symbol; fresh instance per test
+
+---
+
+## strategy/trend.py  [HL-PR-08/2026-03-09]
+SETUP_ID = "hl_trend_continuation"
+TrendContinuationStrategy(config: dict)  # extends BaseStrategy
+  # Config defaults: imbalance_min=0.10, confidence=0.65, default_size=1.0
+  .on_bar(features: dict) → Signal | None
+    # Gate order: volatility_lockout → is_trend → ema9_5m > ema21_5m → l2_imbalance > imbalance_min
+    # Returns Signal(side=LONG) on pass; None otherwise
+
+---
+
+## strategy/mean_reversion.py  [HL-PR-08/2026-03-09]
+SETUP_ID = "hl_mean_reversion"
+MeanReversionStrategy(config: dict)  # extends BaseStrategy
+  # Config defaults: z_threshold=1.5, vol_cap_bps=100.0, imbalance_min=0.05, confidence=0.60, default_size=1.0
+  .on_bar(features: dict) → Signal | None
+    # Gate order: volatility_lockout → is_range → vol check → VWAP deviation → imbalance direction
+    # LONG if oracle_px < vwap_1m - z*atr_1m AND imbalance > imbalance_min
+    # SHORT if oracle_px > vwap_1m + z*atr_1m AND imbalance < -imbalance_min
+    # Falls back oracle_px→mark_px for current price
+
+---
+
+## strategy/breakout.py  [HL-PR-08/2026-03-09]
+SETUP_ID = "hl_breakout"
+BreakoutStrategy(config: dict)  # extends BaseStrategy
+  # Config defaults: compression_ratio=0.70, atr_window=20, spread_cap_bps=15.0, imbalance_threshold=0.05, confidence=0.62, default_size=1.0
+  ._atr_history: deque[float]  # maxlen=atr_window; accumulates atr_5m per bar
+  .on_bar(features: dict) → Signal | None
+    # Gate order: volatility_lockout → accumulate atr_5m → warmup guard (len < window) → ATR compression → spread cap → imbalance direction
+    # Compressed: current atr_5m / mean(_atr_history) < compression_ratio
+    # LONG if imbalance > threshold; SHORT if imbalance < -threshold; None if neutral
+
+---
+
+## strategy/__init__.py  [HL-PR-08/2026-03-09]
+Re-exports: Signal, BaseStrategy, publish_signal, RegimeFilter, TrendContinuationStrategy, MeanReversionStrategy, BreakoutStrategy
+Import pattern: from strategy import Signal, TrendContinuationStrategy  (PYTHONPATH=src)
+
+---
+
+## execution/oms.py  [HL-PR-10/2026-03-09]
+@dataclass Position(symbol: str, side: Side, size: float, entry_px: float, entry_ts: float)
+@dataclass FillResult(filled: bool, fill_px: float | None, size: float, reject_reason: str | None)
+OrderManagementSystem(paper_sim: PaperSim, risk_limits: HLRiskLimits, kill_switch: HLKillSwitch, circuit_breaker: HLCircuitBreaker, redis_ops: RedisOperations, capital_usd=10_000.0)
+  .open_positions: dict[str, Position]   # symbol → Position (replaced on new fill, not stacked)
+  .realized_pnl_usd: float               # accumulated today; starts at 0.0 per OMS instance
+  .submit(signal: Signal, l2_snapshot: dict | None, oracle_px: float | None, mid_px: float | None) → FillResult
+    # Gate chain (fail-safe — never raises):
+    #   1. kill_switch.is_active() → reject_reason="kill_switch"
+    #   2. risk_limits.check_daily_loss(realized_pnl_usd, capital_usd)
+    #   3. risk_limits.check_position_size(size_usd, capital_usd)
+    #   4. risk_limits.check_exposure(open_positions_sizes, size_usd, capital_usd)
+    #   5. circuit_breaker.is_tripped() → reject_reason="circuit_breaker"
+    #   6. l2_snapshot is None → reject_reason="no_market_data"
+    #   7. paper_sim.fill(order, l2_snapshot, oracle_px, mid_px)
+    # On fill: updates open_positions, writes hl:trade_log:{trade_id} hash, records CB success/slippage
+    # Trade log hash fields: trade_id, symbol, side, size, fill_px, slippage_bps, reject_reason,
+    #   setup_id, confidence, exchange_ts, filled_ts, capital_usd
+    # Trade ID format: f"hl_{signal.symbol}_{int(time.time()*1000)}"
+
+---
+
+## execution/router.py  [HL-PR-10/2026-03-09]
+ExecutionRouter(config: dict)
+  # config keys: paper_mode (bool, default True)
+  .get_adapter() → PaperSim
+    # Returns PaperSim() when paper_mode=True; raises NotImplementedError for live mode
+
+---
+
+## execution/__init__.py  [HL-PR-10/2026-03-09]
+Re-exports: FillResult, OrderManagementSystem, Position
+
+---
+
+## monitoring/metrics.py  [HL-PR-10/2026-03-09]
+MetricsEmitter(redis_ops: RedisOperations)
+  .increment(field: str, by: int = 1) → None   # HINCRBY hl:monitoring:metrics field by; fail-safe
+  .set(field: str, value: int | float | str) → None  # HSET hl:monitoring:metrics field str(value); fail-safe
+  .get_all() → dict                              # HGETALL hl:monitoring:metrics; {} on error
+
+---
+
+## monitoring/health.py  [HL-PR-10/2026-03-09]
+HealthChecker(ws_client, redis_ops: RedisOperations, kill_switch: HLKillSwitch)
+  # ws_client duck-typed: must have .get_stats() → dict with "subscription_count"
+  .check() → dict
+    # Returns: ws_connected (subscription_count>0), data_fresh (system:data_stale!="1"),
+    #          kill_switch_active (kill_switch.is_active()), last_event_age_sec (float)
+  .record_event() → None   # Update internal _last_event_ts = time.time()
+
+---
+
+## monitoring/__init__.py  [HL-PR-10/2026-03-09]
+Re-exports: HealthChecker, LatencyTracker, MetricsEmitter

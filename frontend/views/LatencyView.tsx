@@ -116,7 +116,6 @@ export function LatencyView() {
     color: activeTab === tab ? 'var(--text-primary)' : 'var(--text-tertiary)',
     background: 'none',
     border: 'none',
-    borderBottom: activeTab === tab ? '2px solid var(--accent-green)' : '2px solid transparent',
   } as React.CSSProperties)
 
   return (

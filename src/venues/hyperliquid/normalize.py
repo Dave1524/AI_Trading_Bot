@@ -99,8 +99,29 @@ def _normalize_candle(raw: dict) -> Candle:
 
 def _normalize_oi(raw: dict) -> OI:
     data = raw["data"]
+    ctx = data["ctx"]
+
+    funding_rate = None
+    mark_px = None
+    oracle_px = None
+    try:
+        funding_rate = float(ctx["funding"])
+    except (KeyError, ValueError, TypeError):
+        pass
+    try:
+        mark_px = float(ctx["markPx"])
+    except (KeyError, ValueError, TypeError):
+        pass
+    try:
+        oracle_px = float(ctx["oraclePx"])
+    except (KeyError, ValueError, TypeError):
+        pass
+
     return OI(
         exchange_ts=int(time.time() * 1000),
         market=data["coin"],
-        open_interest=float(data["ctx"]["openInterest"]),
+        open_interest=float(ctx["openInterest"]),
+        funding_rate=funding_rate,
+        mark_px=mark_px,
+        oracle_px=oracle_px,
     )

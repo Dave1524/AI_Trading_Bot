@@ -120,6 +120,9 @@ ta_agent:
   ta_calibration_enabled: true
   ta_calibration_window: 200
   ta_calibration_buckets: 10
+  enable_ta_baseline_fallback: false
+  default_baseline_time_in_trade_exit_sec: 90
+  default_baseline_invalidation_offset: 0.015
 
 narrative_agent:
   loop_interval_sec: 30                    # async loop every 30s (FR-02)
@@ -161,7 +164,7 @@ playbook:
     - upthrust
     - bos_retest
   daily_trade_cap: 50
-  min_edge_buffer_bps: 5.0
+  min_edge_buffer_bps: 200.0          # require ~2% edge after costs before trading
   # Formal range (AC-07)
   range_min_bars: 5
   range_atr_compression_threshold: 0.7

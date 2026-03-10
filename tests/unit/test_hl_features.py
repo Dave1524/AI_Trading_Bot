@@ -1,0 +1,593 @@
+"""Unit tests for HL-PR-06: Online Feature Engine."""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+
+import fakeredis
+import pytest
+
+from domain.events import Candle, L2Book, OI
+from domain.types import Side, Timeframe
+from features.microstructure import depth_at_bps, l2_imbalance, ofi, spread_bps
+from features.online import OnlineFeatureEngine
+from features.registry import FEATURE_NAMES
+from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingVWAP
+from market_data.candles import CandleAggregator, ClosedBar
+from market_data.orderbook import OrderBook
+from redis_layer.client import RedisClient
+from redis_layer.keys import hl_features
+from redis_layer.operations import RedisOperations
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def make_candle(
+    symbol: str,
+    ts_ms: int,
+    open_: float = 100.0,
+    high: float = 105.0,
+    low: float = 98.0,
+    close: float = 102.0,
+    volume: float = 1000.0,
+    trades: int = 100,
+) -> Candle:
+    return Candle(
+        exchange_ts=ts_ms,
+        market=symbol,
+        timeframe=Timeframe.M1,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=volume,
+        trades=trades,
+    )
+
+
+def make_redis_ops() -> RedisOperations:
+    from config.schema import RedisConfig
+
+    fake_server = fakeredis.FakeServer()
+    client = RedisClient(RedisConfig())
+    client._client = fakeredis.FakeRedis(server=fake_server, decode_responses=True)
+    client._connected = True
+    return RedisOperations(client)
+
+
+# ---------------------------------------------------------------------------
+# Microstructure functions
+# ---------------------------------------------------------------------------
+
+def test_spread_bps():
+    result = spread_bps(100.0, 100.1)
+    # mid = 100.05, spread = 0.1/100.05 * 10_000 ≈ 9.995
+    assert abs(result - (0.1 / 100.05 * 10_000)) < 0.01
+
+
+def test_spread_bps_zero_bid():
+    assert spread_bps(0.0, 100.0) == 0.0
+
+
+def test_l2_imbalance_bullish():
+    """Heavy bid side → positive imbalance."""
+    bids = [[100.0, 10.0], [99.0, 5.0]]
+    asks = [[101.0, 1.0], [102.0, 1.0]]
+    result = l2_imbalance(bids, asks)
+    assert result > 0
+
+
+def test_l2_imbalance_bearish():
+    """Heavy ask side → negative imbalance."""
+    bids = [[100.0, 1.0]]
+    asks = [[101.0, 10.0], [102.0, 5.0]]
+    result = l2_imbalance(bids, asks)
+    assert result < 0
+
+
+def test_l2_imbalance_empty():
+    assert l2_imbalance([], []) == 0.0
+
+
+def test_ofi_bullish():
+    """Bid volume increased at same price → positive OFI."""
+    prev_bids = [[100.0, 5.0]]
+    curr_bids = [[100.0, 8.0]]
+    prev_asks = [[101.0, 5.0]]
+    curr_asks = [[101.0, 5.0]]
+    result = ofi(prev_bids, prev_asks, curr_bids, curr_asks)
+    assert result > 0
+
+
+def test_ofi_empty_snapshots():
+    assert ofi([], [], [], []) == 0.0
+
+
+def test_depth_at_bps():
+    """All levels within 50 bps of mid should be counted."""
+    mid = 100.0
+    bps = 50.0  # 0.5% threshold
+    # Level at 100.4 is within 0.5%, level at 100.6 is beyond
+    levels = [[100.4, 5.0], [100.6, 3.0]]
+    result = depth_at_bps(levels, mid, bps)
+    assert result == 5.0
+
+
+# ---------------------------------------------------------------------------
+# ATR warmup (AC #2)
+# ---------------------------------------------------------------------------
+
+def test_atr_warmup():
+    """ATR(14,1m) returns None until 14 complete bars; 14th bar → float > 0."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+
+    # Feed 13 bars → ATR must still be None
+    for i in range(13):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1)))
+        snapshot = engine.get_snapshot(symbol)
+        assert snapshot["atr_1m"] is None, f"ATR should be None after {i + 1} bars"
+
+    # 14th bar → ATR must be a positive float
+    engine.on_event(make_candle(symbol, ts_ms=60_000 * 14))
+    snapshot = engine.get_snapshot(symbol)
+    assert snapshot["atr_1m"] is not None, "ATR should be non-None after 14 bars"
+    assert snapshot["atr_1m"] > 0.0
+
+
+# ---------------------------------------------------------------------------
+# EMA accuracy (AC #2)
+# ---------------------------------------------------------------------------
+
+def test_ema_values():
+    """EMA(9) matches pre-computed expected value after 15 bars."""
+    # Known price sequence
+    prices = [100.0, 102.0, 101.0, 103.0, 104.0, 102.0, 105.0, 103.0,
+              104.0, 106.0, 105.0, 107.0, 106.0, 108.0, 107.0]
+    # Pre-computed: SMA of first 9 = 924/9, then EMA with alpha=0.2
+    # After all 15 values: 317/3 ≈ 105.6667
+    expected = 317.0 / 3.0
+
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "ETH"
+
+    for i, price in enumerate(prices):
+        engine.on_event(
+            make_candle(symbol, ts_ms=60_000 * (i + 1), close=price, open_=price, high=price + 2, low=price - 2)
+        )
+
+    snapshot = engine.get_snapshot(symbol)
+    assert snapshot["ema9_1m"] is not None
+    assert abs(snapshot["ema9_1m"] - expected) < 1e-4
+
+
+# ---------------------------------------------------------------------------
+# activeAssetCtx fields (AC #3)
+# ---------------------------------------------------------------------------
+
+def test_activeAssetCtx_fields():
+    """OI event populates funding_rate, mark_px, oracle_px in snapshot."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+
+    oi_event = OI(
+        exchange_ts=int(time.time() * 1000),
+        market=symbol,
+        open_interest=1234.5,
+        funding_rate=0.0001,
+        mark_px=50000.0,
+        oracle_px=49900.0,
+    )
+    engine.on_event(oi_event)
+
+    snapshot = engine.get_snapshot(symbol)
+    assert snapshot["funding_rate"] == pytest.approx(0.0001)
+    assert snapshot["mark_px"] == pytest.approx(50000.0)
+    assert snapshot["oracle_px"] == pytest.approx(49900.0)
+    assert snapshot["open_interest"] == pytest.approx(1234.5)
+
+
+# ---------------------------------------------------------------------------
+# 5m bar close trigger (AC #1)
+# ---------------------------------------------------------------------------
+
+def test_bar_close_triggers_5m():
+    """5th bar (crossing 5m boundary) emits a 5m ClosedBar."""
+    agg = CandleAggregator()
+    # 4 bars in bucket 0: t=60k,120k,180k,240k; 5th bar at t=300k in bucket 1
+    timestamps = [60_000, 120_000, 180_000, 240_000, 300_000]
+    five_m_bars_seen = []
+
+    for i, ts in enumerate(timestamps):
+        closed = agg.on_1m_close(make_candle("BTC", ts_ms=ts))
+        five_m = [b for b in closed if b.timeframe == "5m"]
+        five_m_bars_seen.extend(five_m)
+
+    # Exactly one 5m bar emitted (on the 5th call)
+    assert len(five_m_bars_seen) == 1
+    assert five_m_bars_seen[0].bar_count == 4  # 4 bars accumulated
+
+
+def test_15m_boundary():
+    """15th bar (crossing 15m boundary) emits a 15m ClosedBar exactly once."""
+    agg = CandleAggregator()
+    # 14 bars in bucket 0: t=60k..840k; 15th bar at t=900k in bucket 900k
+    timestamps = [60_000 * i for i in range(1, 16)]  # 60k, 120k, ..., 900k
+    fifteen_m_bars = []
+
+    for ts in timestamps:
+        closed = agg.on_1m_close(make_candle("BTC", ts_ms=ts))
+        fifteen_m_bars.extend(b for b in closed if b.timeframe == "15m")
+
+    assert len(fifteen_m_bars) == 1
+    assert fifteen_m_bars[0].bar_count == 14  # 14 bars in [0..840k] bucket
+
+
+# ---------------------------------------------------------------------------
+# Redis write (AC #4)
+# ---------------------------------------------------------------------------
+
+def test_redis_write():
+    """After 14 1m bars, hl:features:BTC:latest is written with atr_1m != None."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+
+    for i in range(14):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1)))
+
+    key = hl_features(symbol)
+    raw = redis_ops.string_get(key)
+    assert raw is not None, "Redis key should be set after 14 bars"
+    data = json.loads(raw)
+    assert data["atr_1m"] is not None
+    assert data["symbol"] == symbol
+
+
+# ---------------------------------------------------------------------------
+# Performance benchmark (AC #5)
+# ---------------------------------------------------------------------------
+
+def test_performance():
+    """Engine processes 1000 Candle events in <5s total (avg <5ms each)."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "PERF"
+    n = 1000
+
+    start = time.perf_counter()
+    for i in range(n):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1)))
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 5.0, f"1000 events took {elapsed:.2f}s, expected <5s"
+
+
+# ---------------------------------------------------------------------------
+# Helpers shared by new tests
+# ---------------------------------------------------------------------------
+
+def make_l2book(
+    symbol: str,
+    bids: list[list[float]],
+    asks: list[list[float]],
+) -> L2Book:
+    return L2Book(
+        exchange_ts=int(time.time() * 1000),
+        market=symbol,
+        bids=bids,
+        asks=asks,
+    )
+
+
+# ---------------------------------------------------------------------------
+# OrderBook
+# ---------------------------------------------------------------------------
+
+def test_orderbook_update_stores_levels():
+    """update() stores bids and asks from the L2Book event."""
+    book = OrderBook()
+    event = make_l2book("BTC", bids=[[100.0, 5.0], [99.0, 3.0]], asks=[[101.0, 4.0]])
+    book.update(event)
+    assert book.bids == [[100.0, 5.0], [99.0, 3.0]]
+    assert book.asks == [[101.0, 4.0]]
+
+
+def test_orderbook_prev_snapshot_tracks_previous():
+    """After two updates, prev_bids/prev_asks reflect the first snapshot."""
+    book = OrderBook()
+    event1 = make_l2book("BTC", bids=[[100.0, 5.0]], asks=[[101.0, 4.0]])
+    event2 = make_l2book("BTC", bids=[[100.5, 6.0]], asks=[[101.5, 3.0]])
+
+    book.update(event1)
+    book.update(event2)
+
+    assert book.prev_bids == [[100.0, 5.0]]
+    assert book.prev_asks == [[101.0, 4.0]]
+    assert book.bids == [[100.5, 6.0]]
+    assert book.asks == [[101.5, 3.0]]
+
+
+def test_orderbook_best_bid_ask():
+    """best_bid/best_ask return first-level prices; None on empty book."""
+    book = OrderBook()
+    assert book.best_bid() is None
+    assert book.best_ask() is None
+
+    book.update(make_l2book("BTC", bids=[[100.0, 5.0], [99.0, 3.0]], asks=[[101.0, 4.0]]))
+    assert book.best_bid() == 100.0
+    assert book.best_ask() == 101.0
+
+
+def test_orderbook_depth_at_pct():
+    """depth_at_pct sums levels within pct% of mid on the given side."""
+    # mid = (100.0 + 101.0) / 2 = 100.5
+    # 0.5% threshold = 0.005 → |price - 100.5| / 100.5 <= 0.005
+    # bid 100.0: 0.5/100.5 = 0.00497 ✓  |  bid 99.0: 1.5/100.5 = 0.0149 ✗
+    book = OrderBook()
+    book.update(make_l2book(
+        "BTC",
+        bids=[[100.0, 10.0], [99.0, 5.0]],
+        asks=[[101.0, 8.0], [102.0, 3.0]],
+    ))
+    assert book.depth_at_pct(0.5, "bid") == 10.0
+    assert book.depth_at_pct(0.5, "ask") == 8.0
+
+
+def test_orderbook_depth_at_pct_empty_returns_zero():
+    book = OrderBook()
+    assert book.depth_at_pct(0.5, "bid") == 0.0
+
+
+# ---------------------------------------------------------------------------
+# StreamingVWAP
+# ---------------------------------------------------------------------------
+
+def test_vwap_cumulative_accuracy():
+    """VWAP matches manually computed weighted average."""
+    vwap = StreamingVWAP()
+    # (100*10 + 200*5 + 150*5) / (10+5+5) = 2750/20 = 137.5
+    vwap.update(100.0, 10.0)
+    vwap.update(200.0, 5.0)
+    result = vwap.update(150.0, 5.0)
+    assert result == pytest.approx(137.5)
+
+
+def test_vwap_zero_volume_returns_none():
+    """VWAP returns None when cumulative volume is zero."""
+    vwap = StreamingVWAP()
+    result = vwap.update(100.0, 0.0)
+    assert result is None
+
+
+def test_vwap_reset_clears_state():
+    """reset() zeroes accumulators so next update starts fresh."""
+    vwap = StreamingVWAP()
+    vwap.update(100.0, 10.0)
+    vwap.reset()
+    # After reset, only one data point: 200.0 with vol 5.0 → vwap = 200.0
+    result = vwap.update(200.0, 5.0)
+    assert result == pytest.approx(200.0)
+
+
+def test_vwap_accumulates_without_reset():
+    """Without reset(), VWAP is truly cumulative across all updates."""
+    vwap = StreamingVWAP()
+    vwap.update(50.0, 10.0)   # pv=500, vol=10
+    result = vwap.update(150.0, 10.0)  # pv=2000, vol=20 → 100.0
+    assert result == pytest.approx(100.0)
+
+
+# ---------------------------------------------------------------------------
+# StreamingADX
+# ---------------------------------------------------------------------------
+
+def test_adx_warmup_returns_none():
+    """ADX returns None for the first 29 bars (2 * period - 1 = 27 + 2 setup bars)."""
+    adx = StreamingADX(period=14)
+    # Phase 0: bar 1 stores prev_high/low only; bars 2-15 accumulate 14 TR values → phase 1
+    # Phase 1: bars 16-29 accumulate 14 DX values → adx set but STILL returns None
+    # Bar 30: phase 2, first non-None return
+    for i in range(29):
+        result = adx.update(high=110.0 + i * 0.1, low=90.0, prev_close=100.0 if i > 0 else None)
+        assert result is None, f"ADX should be None at bar {i + 1}, got {result}"
+
+
+def test_adx_returns_float_after_warmup():
+    """ADX returns a float in [0, 100] after 30 bars."""
+    adx = StreamingADX(period=14)
+    result = None
+    for i in range(30):
+        # Use increasing highs to create directional movement
+        result = adx.update(high=110.0 + i, low=90.0, prev_close=100.0 if i > 0 else None)
+    assert result is not None
+    assert isinstance(result, float)
+    assert 0.0 <= result <= 100.0
+
+
+def test_adx_phase_0_to_1_transition():
+    """After period+1 bars, ADX transitions from phase 0 to phase 1 (still None)."""
+    adx = StreamingADX(period=14)
+    # Bar 1: stores reference, no accumulation
+    # Bars 2-15 (14 bars): phase 0 accumulation → transition to phase 1 on bar 15
+    for i in range(15):
+        result = adx.update(high=110.0, low=90.0, prev_close=100.0 if i > 0 else None)
+        assert result is None
+    # Internal state should now be in phase 1
+    assert adx._phase == 1
+
+
+# ---------------------------------------------------------------------------
+# StreamingBBands
+# ---------------------------------------------------------------------------
+
+def test_bbands_warmup_returns_none():
+    """BBands returns None until period values have been fed (default period=20)."""
+    bb = StreamingBBands(period=20)
+    for i in range(19):
+        result = bb.update(100.0)
+        assert result is None, f"BBands should be None at value {i + 1}"
+
+
+def test_bbands_returns_tuple_at_period():
+    """BBands returns a (upper, middle, lower) tuple on the 20th value."""
+    bb = StreamingBBands(period=20)
+    result = None
+    for _ in range(20):
+        result = bb.update(100.0)
+    assert result is not None
+    upper, middle, lower = result
+    # Constant prices → std=0, so all three are equal
+    assert upper == pytest.approx(100.0)
+    assert middle == pytest.approx(100.0)
+    assert lower == pytest.approx(100.0)
+
+
+def test_bbands_values_with_variance():
+    """BBands upper/lower spread from middle by num_std * population_std."""
+    bb = StreamingBBands(period=3, num_std=2.0)
+    # Feed [10, 20, 30]: mean=20, pop_var=(100+0+100)/3=66.667, std≈8.165
+    bb.update(10.0)
+    bb.update(20.0)
+    result = bb.update(30.0)
+    assert result is not None
+    upper, middle, lower = result
+    expected_std = math.sqrt(200.0 / 3.0)
+    assert middle == pytest.approx(20.0, abs=1e-9)
+    assert upper == pytest.approx(20.0 + 2.0 * expected_std, abs=1e-9)
+    assert lower == pytest.approx(20.0 - 2.0 * expected_std, abs=1e-9)
+    # upper - lower = 4 * std
+    assert upper - lower == pytest.approx(4.0 * expected_std, abs=1e-9)
+
+
+def test_bbands_window_rolls():
+    """BBands window rolls: adding a 21st value drops the first."""
+    bb = StreamingBBands(period=20)
+    for _ in range(20):
+        bb.update(100.0)
+    # 21st value = 200.0; window is now [100]*19 + [200]
+    result = bb.update(200.0)
+    assert result is not None
+    _, middle, _ = result
+    expected_mean = (100.0 * 19 + 200.0) / 20
+    assert middle == pytest.approx(expected_mean, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# StreamingATR — first bar with prev_close=None
+# ---------------------------------------------------------------------------
+
+def test_atr_first_bar_no_prev_close():
+    """On the first bar, prev_close=None → TR = high - low (not max with closes)."""
+    atr = StreamingATR(period=1)
+    # With period=1, warmup completes after 1 bar
+    # TR = high - low = 110 - 90 = 20 when prev_close is None
+    result = atr.update(high=110.0, low=90.0, prev_close=None)
+    assert result == pytest.approx(20.0)
+
+
+def test_atr_with_prev_close_uses_true_range():
+    """When prev_close is provided, TR = max(H-L, |H-prev|, |L-prev|)."""
+    atr = StreamingATR(period=1)
+    # Bar 1: prev_close=None, TR = 10-8 = 2 → warmup done, atr=2
+    atr.update(high=10.0, low=8.0, prev_close=None)
+    # Bar 2: prev_close=9.0, TR = max(10-8, |10-9|, |8-9|) = max(2,1,1) = 2
+    # But say high=10, low=8, prev_close=5 → max(2, 5, 3) = 5
+    result = atr.update(high=10.0, low=8.0, prev_close=5.0)
+    assert result == pytest.approx(5.0)
+
+
+# ---------------------------------------------------------------------------
+# OnlineFeatureEngine — L2Book dispatch
+# ---------------------------------------------------------------------------
+
+def test_engine_l2book_updates_microstructure():
+    """L2Book event updates spread_bps, l2_imbalance, ofi, depth_* in snapshot."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+
+    event = make_l2book(
+        symbol,
+        bids=[[100.0, 10.0], [99.0, 5.0]],
+        asks=[[101.0, 8.0], [102.0, 3.0]],
+    )
+    engine.on_event(event)
+
+    snapshot = engine.get_snapshot(symbol)
+    assert snapshot["spread_bps"] is not None
+    assert snapshot["spread_bps"] > 0.0
+    assert snapshot["l2_imbalance"] is not None
+    assert snapshot["ofi"] is not None
+    assert snapshot["depth_bid_50bps"] is not None
+    assert snapshot["depth_ask_50bps"] is not None
+
+
+def test_engine_l2book_does_not_write_redis():
+    """L2Book events must NOT trigger a Redis write (only bar close / OI do)."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+
+    engine.on_event(make_l2book(symbol, bids=[[100.0, 5.0]], asks=[[101.0, 5.0]]))
+
+    key = hl_features(symbol)
+    assert redis_ops.string_get(key) is None, "L2Book event must not write to Redis"
+
+
+# ---------------------------------------------------------------------------
+# Snapshot schema completeness
+# ---------------------------------------------------------------------------
+
+def test_snapshot_schema_completeness():
+    """All keys listed in FEATURE_NAMES are present in get_snapshot()."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    snapshot = engine.get_snapshot("BTC")
+    for name in FEATURE_NAMES:
+        assert name in snapshot, f"Missing feature key: '{name}'"
+
+
+def test_feature_names_no_duplicates():
+    """FEATURE_NAMES contains no duplicate entries."""
+    assert len(FEATURE_NAMES) == len(set(FEATURE_NAMES))
+
+
+def test_snapshot_metadata():
+    """Snapshot always has symbol and updated_ts_ms populated."""
+    redis_ops = make_redis_ops()
+    engine = OnlineFeatureEngine(redis_ops)
+    snapshot = engine.get_snapshot("ETH")
+    assert snapshot["symbol"] == "ETH"
+    assert isinstance(snapshot["updated_ts_ms"], int)
+    assert snapshot["updated_ts_ms"] > 0
+
+
+# ---------------------------------------------------------------------------
+# CandleAggregator — simultaneous 5m and 15m boundary
+# ---------------------------------------------------------------------------
+
+def test_candle_agg_simultaneous_5m_and_15m_boundary():
+    """At ts=900_000ms, both a 5m and 15m ClosedBar are emitted simultaneously."""
+    agg = CandleAggregator()
+    # Feed 14 bars at 60k..840k (all in bucket_15m=0)
+    # then 1 bar at 900k → crosses bucket_5m (600k→900k) AND bucket_15m (0→900k)
+    timestamps = [60_000 * i for i in range(1, 16)]  # 60k to 900k
+
+    results_at_900k: list[ClosedBar] = []
+    for ts in timestamps:
+        closed = agg.on_1m_close(make_candle("BTC", ts_ms=ts))
+        if ts == 900_000:
+            results_at_900k = closed
+
+    timeframes = {b.timeframe for b in results_at_900k}
+    assert "5m" in timeframes, "5m bar must be emitted at ts=900_000"
+    assert "15m" in timeframes, "15m bar must be emitted at ts=900_000"
+    assert "1m" in timeframes, "1m bar always emitted"

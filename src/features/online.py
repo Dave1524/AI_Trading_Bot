@@ -1,0 +1,216 @@
+"""OnlineFeatureEngine: dispatches domain events to streaming feature computers.
+
+Synchronous (no asyncio). Designed to be called from a single thread —
+either from MarketDataCollector._on_message or from backtest replay.
+
+Features are persisted to Redis as a JSON string at hl:features:{symbol}:latest
+after each 1m/5m/15m bar close and after each OI event.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from domain.events import Candle, L2Book, OI, Trade
+from domain.types import Timeframe
+from features.microstructure import depth_at_bps, l2_imbalance, ofi, spread_bps
+from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingEMA, StreamingVWAP
+from market_data.candles import CandleAggregator, ClosedBar
+from market_data.orderbook import OrderBook
+from redis_layer.keys import hl_features
+from redis_layer.operations import RedisOperations
+
+
+class OnlineFeatureEngine:
+    """Computes and publishes streaming features for each symbol.
+
+    Dispatch table:
+      Candle (M1)  → CandleAggregator → bar-close TA update → Redis write
+      L2Book       → OrderBook update → microstructure update (no Redis write)
+      OI           → macro state update → Redis write
+      Trade        → ignored (reserved for future tick features)
+    """
+
+    def __init__(self, redis_ops: RedisOperations) -> None:
+        self._redis_ops = redis_ops
+        # Per-symbol aggregators and order books
+        self._agg: dict[str, CandleAggregator] = {}
+        self._book: dict[str, OrderBook] = {}
+        # TA state: (symbol, tf) → {atr, ema9, ema20, ema21, [vwap, adx, bb]}
+        self._ta: dict[tuple[str, str], dict] = {}
+        # Previous close per (symbol, tf) for ATR/ADX True Range computation
+        self._prev_close: dict[tuple[str, str], float] = {}
+        # Cached feature values written on updates
+        self._ta_vals: dict[str, dict] = {}
+        self._micro: dict[str, dict] = {}
+        self._macro: dict[str, dict] = {}
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def on_event(self, event: object) -> None:
+        """Dispatch a domain event to the appropriate handler."""
+        if isinstance(event, Candle):
+            self._on_candle(event)
+        elif isinstance(event, L2Book):
+            self._on_l2book(event)
+        elif isinstance(event, OI):
+            self._on_oi(event)
+        # Trade events ignored for now
+
+    def get_snapshot(self, symbol: str) -> dict:
+        """Return the current feature snapshot for a symbol.
+
+        All keys from FEATURE_NAMES are present; value is None when not yet
+        computed (e.g. during TA warmup).
+        """
+        snapshot: dict = {
+            # 1m TA
+            "atr_1m": None,
+            "ema9_1m": None,
+            "ema20_1m": None,
+            "ema21_1m": None,
+            "vwap_1m": None,
+            "adx_1m": None,
+            "bb_upper_1m": None,
+            "bb_mid_1m": None,
+            "bb_lower_1m": None,
+            # 5m TA
+            "atr_5m": None,
+            "ema9_5m": None,
+            "ema20_5m": None,
+            "ema21_5m": None,
+            # 15m TA
+            "atr_15m": None,
+            "ema9_15m": None,
+            "ema20_15m": None,
+            "ema21_15m": None,
+            # Microstructure
+            "spread_bps": None,
+            "l2_imbalance": None,
+            "ofi": None,
+            "depth_bid_50bps": None,
+            "depth_ask_50bps": None,
+            # Macro
+            "funding_rate": None,
+            "open_interest": None,
+            "mark_px": None,
+            "oracle_px": None,
+            # Metadata
+            "symbol": symbol,
+            "updated_ts_ms": int(time.time() * 1000),
+        }
+        if symbol in self._ta_vals:
+            snapshot.update(self._ta_vals[symbol])
+        if symbol in self._micro:
+            snapshot.update(self._micro[symbol])
+        if symbol in self._macro:
+            snapshot.update(self._macro[symbol])
+        return snapshot
+
+    # ------------------------------------------------------------------
+    # Internal handlers
+    # ------------------------------------------------------------------
+
+    def _on_candle(self, event: Candle) -> None:
+        """Handle 1m candles only; derive higher-timeframe bars via aggregator."""
+        if event.timeframe != Timeframe.M1:
+            return
+
+        symbol = event.market
+        if symbol not in self._agg:
+            self._agg[symbol] = CandleAggregator()
+
+        closed_bars = self._agg[symbol].on_1m_close(event)
+        for bar in closed_bars:
+            self._on_bar_close(symbol, bar)
+
+    def _on_bar_close(self, symbol: str, bar: ClosedBar) -> None:
+        """Update TA indicators for the closed bar's timeframe and write snapshot."""
+        tf = bar.timeframe
+        ta = self._get_ta(symbol, tf)
+        prev_close = self._prev_close.get((symbol, tf))
+
+        vals: dict = {}
+        vals[f"atr_{tf}"] = ta["atr"].update(bar.high, bar.low, prev_close)
+        vals[f"ema9_{tf}"] = ta["ema9"].update(bar.close)
+        vals[f"ema20_{tf}"] = ta["ema20"].update(bar.close)
+        vals[f"ema21_{tf}"] = ta["ema21"].update(bar.close)
+
+        if tf == "1m":
+            vals["vwap_1m"] = ta["vwap"].update(bar.close, bar.volume)
+            vals["adx_1m"] = ta["adx"].update(bar.high, bar.low, prev_close)
+            bb = ta["bb"].update(bar.close)
+            vals["bb_upper_1m"] = bb[0] if bb is not None else None
+            vals["bb_mid_1m"] = bb[1] if bb is not None else None
+            vals["bb_lower_1m"] = bb[2] if bb is not None else None
+
+        self._prev_close[(symbol, tf)] = bar.close
+
+        if symbol not in self._ta_vals:
+            self._ta_vals[symbol] = {}
+        self._ta_vals[symbol].update(vals)
+
+        self._write_snapshot(symbol)
+
+    def _on_l2book(self, event: L2Book) -> None:
+        """Update order book and microstructure features (no Redis write)."""
+        symbol = event.market
+        if symbol not in self._book:
+            self._book[symbol] = OrderBook()
+
+        book = self._book[symbol]
+        book.update(event)
+
+        bid = book.best_bid()
+        ask = book.best_ask()
+        if bid is None or ask is None:
+            return
+
+        mid = (bid + ask) / 2.0
+        self._micro[symbol] = {
+            "spread_bps": spread_bps(bid, ask),
+            "l2_imbalance": l2_imbalance(book.bids, book.asks),
+            "ofi": ofi(book.prev_bids, book.prev_asks, book.bids, book.asks),
+            "depth_bid_50bps": depth_at_bps(book.bids, mid, 50.0),
+            "depth_ask_50bps": depth_at_bps(book.asks, mid, 50.0),
+        }
+
+    def _on_oi(self, event: OI) -> None:
+        """Update macro state from activeAssetCtx event and write snapshot."""
+        symbol = event.market
+        self._macro[symbol] = {
+            "funding_rate": event.funding_rate,
+            "open_interest": event.open_interest,
+            "mark_px": event.mark_px,
+            "oracle_px": event.oracle_px,
+        }
+        self._write_snapshot(symbol)
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _get_ta(self, symbol: str, tf: str) -> dict:
+        """Return (creating if needed) the TA indicator dict for (symbol, tf)."""
+        key = (symbol, tf)
+        if key not in self._ta:
+            indicators: dict = {
+                "atr": StreamingATR(14),
+                "ema9": StreamingEMA(9),
+                "ema20": StreamingEMA(20),
+                "ema21": StreamingEMA(21),
+            }
+            if tf == "1m":
+                indicators["vwap"] = StreamingVWAP()
+                indicators["adx"] = StreamingADX(14)
+                indicators["bb"] = StreamingBBands(20)
+            self._ta[key] = indicators
+        return self._ta[key]
+
+    def _write_snapshot(self, symbol: str) -> None:
+        """Serialise the current snapshot to Redis."""
+        snapshot = self.get_snapshot(symbol)
+        self._redis_ops.string_set(hl_features(symbol), json.dumps(snapshot))

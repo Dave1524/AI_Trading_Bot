@@ -515,6 +515,23 @@ class TechnicalAnalystAgent(BaseAgent):
             # executor still has a candidate signal to evaluate.
             use_baseline = getattr(self._ta_config, "enable_ta_baseline_fallback", True)
             if use_baseline:
+                # Additional gating: only emit baseline in trending regimes, not in RANGE.
+                if market_state == MarketState.RANGE:
+                    logger.info(
+                        "event=signal_abstain reason=baseline_range_filter market_id=%s",
+                        market_id,
+                    )
+                    return
+
+                min_entry_odds_distance = getattr(self.config.playbook, "min_entry_odds_distance", 0.04)
+                if abs(mid - 0.5) < min_entry_odds_distance:
+                    logger.info(
+                        "event=signal_abstain reason=baseline_mid_market market_id=%s market_odds=%.4f min_distance=%.4f",
+                        market_id,
+                        mid,
+                        min_entry_odds_distance,
+                    )
+                    return
                 signal = build_ta_signal(
                     market_id=market_id,
                     indicators=indicators,

@@ -101,6 +101,8 @@ def _backdate_position(redis_ops, market_id: str, seconds_ago: int = 400) -> Non
 def test_settlement_updates_calibration_bucket_on_win(redis_client, default_config, redis_ops):
     market_id = "m1"
     default_config.data_pipeline.market_ids = [market_id]
+    # Allow EV gate to pass so we can exercise calibration side-effects.
+    default_config.playbook.min_edge_buffer_bps = 0.0
     _seed_base_executor_inputs(redis_ops, market_id)
     agent = ExecutorAgent(default_config, redis_client)
     agent._initialize()
@@ -120,6 +122,7 @@ def test_settlement_updates_calibration_bucket_on_win(redis_client, default_conf
 def test_settlement_updates_calibration_bucket_on_loss(redis_client, default_config, redis_ops):
     market_id = "m1"
     default_config.data_pipeline.market_ids = [market_id]
+    default_config.playbook.min_edge_buffer_bps = 0.0
     _seed_base_executor_inputs(redis_ops, market_id)
     agent = ExecutorAgent(default_config, redis_client)
     agent._initialize()
@@ -140,6 +143,7 @@ def test_settlement_calibration_window_trim(redis_client, default_config, redis_
     market_id = "m1"
     default_config.data_pipeline.market_ids = [market_id]
     default_config.ta_agent.ta_calibration_window = 200
+    default_config.playbook.min_edge_buffer_bps = 0.0
     _seed_base_executor_inputs(redis_ops, market_id)
     redis_ops.hash_set(
         ta_calibration(market_id),

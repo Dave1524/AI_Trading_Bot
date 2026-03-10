@@ -83,6 +83,8 @@ def test_risk_warns_when_no_markets(caplog, redis_client, default_config):
 
 def test_executor_warns_size_zero(caplog, fake_redis_server):
     config = load_config()
+    # For this test we want to exercise the size_zero path, not the EV buffer gate.
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_dev_min_ticket_usd = 0.0  # disable floor so size=0 → size_zero_skip warning
     client = RedisClient(MagicMock())
     client._client = fakeredis.FakeRedis(server=fake_redis_server, decode_responses=True)

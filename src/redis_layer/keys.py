@@ -157,6 +157,41 @@ def hl_latency(stage: str) -> str:
     return f"hl:latency:{stage}"
 
 
+def hl_features(symbol: str) -> str:
+    """Redis string key for the latest feature snapshot for a symbol (JSON payload)."""
+    return f"hl:features:{symbol}:latest"
+
+
+def hl_kill_switch() -> str:
+    """String: '1' = kill switch active (halt trading), '0' = inactive."""
+    return "hl:kill_switch"
+
+
+def hl_kill_switch_reason() -> str:
+    """String: human-readable reason for kill switch activation."""
+    return "hl:kill_switch:reason"
+
+
+def hl_circuit_breaker_state() -> str:
+    """Hash: circuit breaker state (consecutive_rejects, slippage_history, ws_disconnect_times, tripped_at, trip_reason)."""
+    return "hl:circuit_breaker:state"
+
+
+def hl_signals(symbol: str) -> str:
+    """Redis Stream for HL trading signals. Published by strategy layer."""
+    return f"hl:signals:{symbol}"
+
+
+def hl_trade_log(trade_id: str) -> str:
+    """Hash: HL paper trade execution record (mirrors Polymarket trade:log field names)."""
+    return f"hl:trade_log:{trade_id}"
+
+
+def hl_monitoring_metrics() -> str:
+    """Hash: HL monitoring counters (fills_total, rejects_total, signals_total, etc.)."""
+    return "hl:monitoring:metrics"
+
+
 # Registry: pattern -> Redis type (for documentation and validation)
 KEY_REGISTRY: dict[str, str] = {
     "pipeline:active_market_ids": "string",
@@ -191,4 +226,11 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:dedupe:{stream}:{symbol}": "set",
     "hl:stream:{symbol}:{event_type}": "stream",
     "hl:latency:{stage}": "sorted_set",
+    "hl:features:{symbol}:latest": "string",
+    "hl:kill_switch": "string",
+    "hl:kill_switch:reason": "string",
+    "hl:circuit_breaker:state": "hash",
+    "hl:signals:{symbol}": "stream",
+    "hl:trade_log:{trade_id}": "hash",
+    "hl:monitoring:metrics": "hash",
 }

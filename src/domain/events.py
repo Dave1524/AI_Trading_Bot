@@ -139,25 +139,37 @@ class Funding:
 
 @dataclass
 class OI:
-    """Open interest snapshot."""
+    """Open interest snapshot, optionally enriched with activeAssetCtx fields."""
 
     exchange_ts: int
     market: Symbol
-    open_interest: float  # in base asset units
+    open_interest: float    # in base asset units
+    funding_rate: float | None = None   # perpetual funding rate (e.g. 0.0001 per 8h)
+    mark_px: float | None = None        # mark price from exchange
+    oracle_px: float | None = None      # oracle/index price from exchange
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "exchange_ts": self.exchange_ts,
             "market": self.market,
             "open_interest": self.open_interest,
+            "funding_rate": self.funding_rate,
+            "mark_px": self.mark_px,
+            "oracle_px": self.oracle_px,
         }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> OI:
+        funding = d.get("funding_rate")
+        mark = d.get("mark_px")
+        oracle = d.get("oracle_px")
         return cls(
             exchange_ts=int(d["exchange_ts"]),
             market=d["market"],
             open_interest=float(d["open_interest"]),
+            funding_rate=float(funding) if funding is not None else None,
+            mark_px=float(mark) if mark is not None else None,
+            oracle_px=float(oracle) if oracle is not None else None,
         )
 
 

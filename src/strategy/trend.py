@@ -1,0 +1,84 @@
+"""Trend continuation strategy for Hyperliquid.
+
+Entry conditions:
+  - RegimeFilter: no volatility lockout, is_trend regime
+  - 5m EMA(9) > EMA(21)
+  - l2_imbalance > imbalance_min
+
+Direction is always LONG (trend continuation follows bullish momentum).
+"""
+
+from __future__ import annotations
+
+from domain.types import Side
+from strategy.base import BaseStrategy, Signal
+from strategy.regimes import RegimeFilter
+
+SETUP_ID = "hl_trend_continuation"
+
+
+class TrendContinuationStrategy(BaseStrategy):
+    """Trend continuation: 5m EMA crossover + L2 imbalance gate.
+
+    Config keys (with defaults):
+      imbalance_min: 0.10    — l2_imbalance must exceed this for LONG signal
+      confidence: 0.65       — fixed signal confidence
+      default_size: 1.0      — placeholder size; position sizing in HL-PR-09
+      adx_trend_min: 25.0    — passed through to RegimeFilter
+      spread_bps_lockout: 20.0
+      vol_lockout_atr_bps: 100.0
+    """
+
+    def __init__(self, config: dict) -> None:
+        super().__init__(config)
+        self._regime = RegimeFilter(config)
+        self._imbalance_min: float = float(config.get("imbalance_min", 0.10))
+        self._confidence: float = float(config.get("confidence", 0.65))
+        self._default_size: float = float(config.get("default_size", 1.0))
+
+    def on_bar(self, features: dict) -> Signal | None:
+        """Evaluate features and return a LONG signal or None.
+
+        Order of checks (mandatory):
+          1. volatility_lockout — always first; returns None if True
+          2. is_trend regime — returns None if False
+          3. 5m EMA(9) > EMA(21) — bullish crossover
+          4. l2_imbalance > imbalance_min — order flow confirmation
+        """
+        # 1. Mandatory volatility lockout — never skip
+        if self._regime.volatility_lockout(features):
+            return None
+
+        # 2. Trend regime gate
+        if not self._regime.is_trend(features):
+            return None
+
+        # 3. 5m EMA crossover: EMA(9) > EMA(21)
+        ema9_5m = features.get("ema9_5m")
+        ema21_5m = features.get("ema21_5m")
+        if ema9_5m is None or ema21_5m is None:
+            return None
+        if ema9_5m <= ema21_5m:
+            return None
+
+        # 4. L2 order book imbalance confirmation
+        imbalance = features.get("l2_imbalance")
+        if imbalance is None:
+            return None
+        if imbalance <= self._imbalance_min:
+            return None
+
+        return Signal(
+            symbol=features.get("symbol", ""),
+            side=Side.LONG,
+            size=self._default_size,
+            confidence=self._confidence,
+            setup_id=SETUP_ID,
+            metadata={
+                "ema9_5m": ema9_5m,
+                "ema21_5m": ema21_5m,
+                "l2_imbalance": imbalance,
+                "adx_1m": features.get("adx_1m"),
+            },
+            exchange_ts=features.get("updated_ts_ms", 0) or 0,
+        )

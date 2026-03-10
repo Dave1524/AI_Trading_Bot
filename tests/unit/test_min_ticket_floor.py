@@ -53,6 +53,8 @@ def _write_signal(ops: RedisOperations, market_id: str, ev_after_costs_bps: floa
 def test_floor_applied_when_approved_size_zero(fake_redis_server, caplog):
     caplog.set_level(logging.INFO)
     config = load_config()
+    # Allow EV gate to pass so we can exercise min-ticket floor behavior.
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = True
     config.executor.paper_dev_min_ticket_usd = 1.0
     client, ops = _make_redis_and_ops(fake_redis_server)
@@ -83,6 +85,7 @@ def test_floor_applied_when_approved_size_zero(fake_redis_server, caplog):
 def test_floor_not_applied_on_veto(fake_redis_server, caplog):
     caplog.set_level(logging.INFO)
     config = load_config()
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = True
     config.executor.paper_dev_min_ticket_usd = 1.0
     client, ops = _make_redis_and_ops(fake_redis_server)
@@ -111,6 +114,7 @@ def test_floor_not_applied_on_veto(fake_redis_server, caplog):
 def test_floor_not_applied_in_live_mode(fake_redis_server, caplog):
     caplog.set_level(logging.INFO)
     config = load_config()
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = False
     config.executor.paper_dev_min_ticket_usd = 1.0
     client, ops = _make_redis_and_ops(fake_redis_server)
@@ -137,6 +141,7 @@ def test_floor_not_applied_in_live_mode(fake_redis_server, caplog):
 def test_floor_not_applied_when_disabled(fake_redis_server, caplog):
     caplog.set_level(logging.INFO)
     config = load_config()
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = True
     config.executor.paper_dev_min_ticket_usd = 0.0
     client, ops = _make_redis_and_ops(fake_redis_server)
@@ -165,6 +170,8 @@ def test_floor_not_applied_when_disabled(fake_redis_server, caplog):
 def test_ev_rule_still_rejects_even_with_floor(fake_redis_server, caplog):
     caplog.set_level(logging.INFO)
     config = load_config()
+    # Here we explicitly want EV rule to reject.
+    config.playbook.min_edge_buffer_bps = 5.0
     config.executor.paper_mode = True
     config.executor.paper_dev_min_ticket_usd = 1.0
     client, ops = _make_redis_and_ops(fake_redis_server)
@@ -192,6 +199,7 @@ def test_ev_rule_still_rejects_even_with_floor(fake_redis_server, caplog):
 
 def test_floor_size_is_exact_usd_amount(fake_redis_server):
     config = load_config()
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = True
     config.executor.paper_dev_min_ticket_usd = 2.5
     config.executor.paper_capital_usd = 1000.0

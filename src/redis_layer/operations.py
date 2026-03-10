@@ -36,6 +36,14 @@ class RedisOperations:
             logger.error("hash_get failed for %s: %s", key, e)
             raise
 
+    def hash_increment(self, key: str, field: str, by: int = 1) -> int:
+        """Atomically increment an integer field in a hash (HINCRBY). Returns new value."""
+        try:
+            return self._r.hincrby(key, field, by)
+        except redis.RedisError as e:
+            logger.error("hash_increment failed for %s.%s: %s", key, field, e)
+            raise
+
     def hash_get_field(self, key: str, field: str) -> str | None:
         try:
             return self._r.hget(key, field)

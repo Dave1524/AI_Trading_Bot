@@ -1,0 +1,44 @@
+"""Feature registry: canonical list of all feature snapshot keys.
+
+Downstream consumers use FEATURE_NAMES to validate snapshot completeness.
+The list must stay in sync with the snapshot dict produced by OnlineFeatureEngine.get_snapshot().
+"""
+
+from __future__ import annotations
+
+FEATURE_NAMES: list[str] = [
+    # 1-minute TA indicators
+    "atr_1m",
+    "ema9_1m",
+    "ema20_1m",
+    "ema21_1m",
+    "vwap_1m",
+    "adx_1m",
+    "bb_upper_1m",
+    "bb_mid_1m",
+    "bb_lower_1m",
+    # 5-minute TA indicators
+    "atr_5m",
+    "ema9_5m",
+    "ema20_5m",
+    "ema21_5m",
+    # 15-minute TA indicators
+    "atr_15m",
+    "ema9_15m",
+    "ema20_15m",
+    "ema21_15m",
+    # Microstructure
+    "spread_bps",
+    "l2_imbalance",
+    "ofi",
+    "depth_bid_50bps",
+    "depth_ask_50bps",
+    # Macro (from activeAssetCtx / OI events)
+    "funding_rate",
+    "open_interest",
+    "mark_px",
+    "oracle_px",
+    # Metadata
+    "symbol",
+    "updated_ts_ms",
+]

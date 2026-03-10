@@ -166,7 +166,13 @@ class TAAgentConfig:
     ta_calibration_buckets: int = 10
     # When True, TA agent emits a baseline StrategySignal when no playbook setup
     # is active so the executor still has a candidate signal (paper-mode friendly).
-    enable_ta_baseline_fallback: bool = True
+    # Default is False to prefer fully specified playbook setups unless explicitly enabled.
+    enable_ta_baseline_fallback: bool = False
+    # Baseline-only controls (fallback path)
+    # - default_baseline_time_in_trade_exit_sec: early time-stop for losing trades
+    # - default_baseline_invalidation_offset: odds offset for structural stop (in price space)
+    default_baseline_time_in_trade_exit_sec: int = 90
+    default_baseline_invalidation_offset: float = 0.015
 
 
 @dataclass

@@ -6,6 +6,33 @@
 
 ---
 
+## HL-PR-10 — Paper Trading Runner + Monitoring (2026-03-09)
+
+✓ **`test_registry_count` requires a bump on every new KEY_REGISTRY entry**: adding `hl_trade_log` and `hl_monitoring_metrics` without updating the hardcoded count causes an immediate failure. The count now lives at 39; always grep for this assertion and update it in the same PR.
+✓ **`hash_increment` (HINCRBY) belongs in `RedisOperations`, not in the caller**: adding a thin wrapper there keeps MetricsEmitter clean and makes the atomic increment reusable. Alternatives (read→mutate→write) are non-atomic and were intentionally rejected.
+✓ **OMS gate chain short-circuits after each rejection and calls `circuit_breaker.record_reject()`** for all non-kill-switch, non-CB rejects (daily loss, position size, exposure, no market data). Kill switch and circuit breaker gates themselves do not record a reject to avoid double-counting and infinite trip escalation.
+✓ **Duck-typed `ws_client` in `HealthChecker`** keeps the health module decoupled from the WS implementation. Integration tests pass a `StubWsClient` with only `get_stats()` — no WS connection needed.
+
+---
+
+## HL-PR-07 — Backtest Simulator (2026-03-09)
+
+✓ **Backtest replay can reuse `OnlineFeatureEngine` directly**: a null Redis sink is enough to drive `on_event()` and `get_snapshot(symbol)` during simulation, which avoids duplicating feature computation in the backtest path and keeps simulator behavior aligned with live PR-06 features.
+✓ **Baseline TA fallback must preserve playbook abstain guards**: once playbook rejects a mid-market entry, the TA baseline path must not quietly emit a replacement signal. Keep mid-market checks in both paths or integration tests that assert "no Redis key written" will regress.
+
+---
+
+## HL-PR-06 — Online Feature Engine (2026-03-09)
+
+✓ **`test_registry_count` must be updated on every KEY_REGISTRY change**: count was 32, grew to 36 (hl:features + 3 HL risk keys added by parallel agent). Always grep for the count assertion and bump it in the same PR.
+✓ **Wall-clock bucket logic for bar aggregation**: the incoming 1m bar's bucket determines whether the PREVIOUS accumulation is complete — not a bar count. A bucket change (bucket > last_bucket) triggers emit+reset. First bar: initialise bucket, don't emit. Handles gaps correctly (no bars in a bucket → empty accumulation, no emit).
+✓ **ATR/ADX warmup must return `None` not `0.0`**: downstream risk gates (HL-PR-09) use `is None` checks to detect pre-warmup. Returning 0.0 would falsely signal "no volatility" and bypass lockouts. Enforced by returning `self._atr` which starts as None until period is reached.
+✓ **ADX stores `prev_high`/`prev_low` internally**: the brief signature `update(high, low, prev_close)` looks incomplete for DM calculation (DM requires prev_high and prev_low), but the pattern is to store the previous bar's high/low inside the class on each call. The first call initialises state and returns None — this is a deliberate design: callers need not track history themselves.
+✓ **OI domain event extension is backwards-compatible**: adding optional fields with `= None` default to a dataclass does not break existing `OI(ts, market, oi)` calls. `from_dict()` uses `.get()` for new fields. All existing HL tests still pass.
+✓ **`CandleAggregator` is per-symbol**: `OnlineFeatureEngine` maintains one aggregator per symbol in `_agg[symbol]`. A single global aggregator would mix timestamps across symbols.
+
+---
+
 ## HL-PR-14 — HL Latency Metric Module (2026-03-05)
 
 ✓ **`test_registry_count` must be updated with every new key**: adding `hl_latency` to KEY_REGISTRY without updating the hardcoded count in `test_redis_keys.py::test_registry_count` causes an immediate failure. This is the intended canary; update the count as part of the same PR (not a separate step).
@@ -289,3 +316,17 @@ No new lessons — implementation matched brief. `Side(str, Enum)` and `Timefram
 ✓ `gzip.open()` does not accept an `mtime` parameter. Use `gzip.GzipFile(filename="", mode="wb", mtime=0, fileobj=buf)` to suppress the timestamp in the gzip header; this is required for byte-identical fixture files committed to git.
 ✓ The `from_dict()` implementations on all domain event dataclasses read only their expected keys — extra keys (e.g. `_snapshot`) are silently ignored. No stripping needed in the replay runner before calling `cls.from_dict(ev)`.
 ✓ `bbo` is included in `STREAM_PRIORITY` for forward-compatibility but absent from `STREAM_EVENT_CLASS`. Missing-file WARNINGs for bbo directories are expected and acceptable in current operation (HL-PR-04 never writes bbo files since `normalize_message` returns `None` for bbo).
+
+## HL-PR-08 — Baseline Strategies + Regime Filters + Signal Logging (2026-03-09)
+
+✓ **Warmup count in tests must account for the evaluation bar itself**: `BreakoutStrategy` appends `atr_5m` to its rolling deque on every `on_bar()` call — including the one under test. To assert "insufficient history" with `atr_window=20`, the test must prime with only 18 bars (not 19), so the 19th entry (the eval call) still leaves `len < 20`.
+✓ **Strategies that maintain state (prev EMA, ATR deque) must be instantiated once per symbol in production**: `RegimeFilter._prev_ema20_15m` tracks slope across consecutive calls; resetting per bar would always return False on the first call. Test suites must use a fresh instance per test to avoid state leakage between cases.
+✓ **Volatility lockout must be checked before regime detection**: the lockout is a mandatory trading halt (§6 Risk Notes), not an entry filter. Checking it first means the regime methods are never called in extreme conditions — keeps them clean and avoids computing slope/ADX when trading is forbidden regardless.
+
+---
+
+## HL-PR-12 — Decision Ledger / Run Store (2026-03-09)
+
+✓ SQLite `:memory:` databases silently ignore `PRAGMA journal_mode=WAL` and remain in `memory` mode. The PRAGMA executes without error, but `SELECT pragma_journal_mode()` returns `'memory'`. WAL tests must use a real file (`tmp_path` fixture) to assert the PRAGMA takes effect.
+✓ When a standalone storage class manages its own connection (not using `DatabaseManager`), keep WAL setup in `initialize()` rather than on every connection open — backtest storage is single-threaded so there's no need for thread-local pooling.
+✓ Key sanitization is best expressed as a dict comprehension over a copy: `{k: v for k, v in d.items() if not any(word in k.lower() for word in SENSITIVE_WORDS)}`. Simple, no mutation of caller's dict, and trivially testable.

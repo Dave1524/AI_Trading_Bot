@@ -101,8 +101,10 @@ Always use `mv`. The source file must not remain after archiving.
 
 ### 7. Print completion checklist
 
+Extract the PR/feature name from the brief's `# Brief:` heading (e.g. "HL-PR-08 Baseline Strategies").
+
 ```
-/finish complete
+/finish complete — [PR name from brief heading]
 
 ✓ Tests passing (make test)
 ✓ memory/interfaces.md updated

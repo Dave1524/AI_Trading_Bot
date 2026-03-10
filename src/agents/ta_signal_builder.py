@@ -55,7 +55,9 @@ def build_ta_signal(
     baseline_time_in_trade_sec = getattr(
         config, "default_baseline_time_in_trade_exit_sec", 120
     )
-    invalidation_offset = 0.02  # 2 cents in odds space (same as playbook)
+    invalidation_offset = getattr(
+        config, "default_baseline_invalidation_offset", 0.02
+    )  # odds-space offset (e.g. 0.015 = 1.5 cents)
     if direction == "YES":
         price_below = max(0.0, market_odds - invalidation_offset)
         invalidations = InvalidationRules(

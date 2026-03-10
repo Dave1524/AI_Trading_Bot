@@ -59,6 +59,8 @@ def _write_risk_and_signal(ops: RedisOperations, market_id: str, max_size_pct: f
 
 def test_pending_key_written_when_position_opened(fake_redis_server):
     config = load_config()
+    # Let EV gate pass so we can observe pending-key behavior.
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = True
     client, ops = _make_redis_and_ops(fake_redis_server)
 
@@ -87,6 +89,7 @@ def test_pending_key_written_when_position_opened(fake_redis_server):
 
 def test_pending_key_has_ttl(fake_redis_server):
     config = load_config()
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = True
     client, ops = _make_redis_and_ops(fake_redis_server)
 
@@ -161,6 +164,7 @@ def test_pending_key_deleted_after_settlement(fake_redis_server):
 
 def test_no_pending_key_written_when_size_zero(fake_redis_server):
     config = load_config()
+    config.playbook.min_edge_buffer_bps = 0.0
     config.executor.paper_mode = True
     config.executor.paper_dev_min_ticket_usd = 0.0  # disable floor so size=0 → skip, no pending key
     client, ops = _make_redis_and_ops(fake_redis_server)
