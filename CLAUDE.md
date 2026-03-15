@@ -239,7 +239,9 @@ from venues.hyperliquid.info_client import HLInfoClient
 
 ## Session Workflow
 
-Three commands, three separate sessions. Always `/clear` between plan and implement.
+### Feature development (3 commands, 3 sessions)
+
+Always `/clear` between plan and implement.
 
 | Command | Session type | Reads | Writes |
 |---------|-------------|-------|--------|
@@ -254,5 +256,31 @@ Three commands, three separate sessions. Always `/clear` between plan and implem
 /implement               →  code + tests + make test passes
 /finish                  →  docs updated, brief archived
 ```
+
+### Bug fixing (2 commands)
+
+| Command | Session type | Reads | Writes |
+|---------|-------------|-------|--------|
+| `/diagnose <symptom>` | Investigation (read-only) | source code, Redis, API, browser | `.claude/briefs/fix-<slug>.md` |
+| `/fix [brief-path]` | Fix + regression test | diagnosis brief + affected files | code + regression test |
+
+**Flow:**
+```
+/diagnose "trades not showing on frontend"  →  diagnosis brief written
+/clear
+/fix                                        →  regression test + fix + e2e verification
+/finish                                     →  docs updated
+```
+
+### Verification & monitoring
+
+| Command | Session type | Purpose |
+|---------|-------------|---------|
+| `/e2e [scope]` | Verification | Full end-to-end check: API + Playwright browser + data flow + tests |
+| `/monitor [scope]` | Live health | Agent heartbeats, data freshness, trade activity, latency |
+
+**Scopes:** `/e2e full`, `/e2e command`, `/e2e hl-pipeline`, `/e2e api-only` | `/monitor`, `/monitor hl`, `/monitor trades`
+
+**Continuous monitoring:** `/loop 5m /monitor` — runs health check every 5 minutes.
 
 See `.claude/commands/` for full command definitions.

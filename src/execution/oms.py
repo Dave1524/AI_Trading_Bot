@@ -17,11 +17,14 @@ from dataclasses import dataclass, field
 
 from domain.types import Side
 from execution.paper_sim import Order, PaperSim
+from monitoring.alerts import AlertManager
 from redis_layer.keys import hl_trade_log
 from redis_layer.operations import RedisOperations
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
+from storage import hl_fills_repo
+from storage.database import DatabaseManager
 from strategy.base import Signal
 
 logger = logging.getLogger(__name__)
@@ -55,6 +58,8 @@ class OrderManagementSystem:
         circuit_breaker: HLCircuitBreaker,
         redis_ops: RedisOperations,
         capital_usd: float = 10_000.0,
+        alert_manager: AlertManager | None = None,
+        db: DatabaseManager | None = None,
     ) -> None:
         self._paper_sim = paper_sim
         self._risk = risk_limits
@@ -62,6 +67,8 @@ class OrderManagementSystem:
         self._cb = circuit_breaker
         self._ops = redis_ops
         self._capital_usd = capital_usd
+        self._alert_manager = alert_manager
+        self._db = db
         self.open_positions: dict[str, Position] = {}
         self.realized_pnl_usd: float = 0.0
 
@@ -76,6 +83,8 @@ class OrderManagementSystem:
         try:
             # Gate 1: kill switch
             if self._ks.is_active():
+                if self._alert_manager is not None:
+                    self._alert_manager.alert_kill_switch("kill_switch")
                 return FillResult(filled=False, fill_px=None, size=0.0, reject_reason="kill_switch")
 
             # Gate 2: daily loss
@@ -101,6 +110,8 @@ class OrderManagementSystem:
 
             # Gate 5: circuit breaker
             if self._cb.is_tripped():
+                if self._alert_manager is not None:
+                    self._alert_manager.alert_circuit_breaker("circuit_breaker")
                 return FillResult(filled=False, fill_px=None, size=0.0, reject_reason="circuit_breaker")
 
             # Gate 6: market data required
@@ -158,22 +169,24 @@ class OrderManagementSystem:
         slippage_bps: float,
     ) -> None:
         try:
-            self._ops.hash_set(
-                hl_trade_log(trade_id),
-                {
-                    "trade_id": trade_id,
-                    "symbol": signal.symbol,
-                    "side": signal.side.value,
-                    "size": str(signal.size),
-                    "fill_px": str(paper_result.avg_px),
-                    "slippage_bps": str(slippage_bps),
-                    "reject_reason": "",
-                    "setup_id": signal.setup_id,
-                    "confidence": str(signal.confidence),
-                    "exchange_ts": str(signal.exchange_ts),
-                    "filled_ts": str(time.time()),
-                    "capital_usd": str(self._capital_usd),
-                },
-            )
+            filled_ts = str(time.time())
+            fill_dict = {
+                "trade_id": trade_id,
+                "symbol": signal.symbol,
+                "side": signal.side.value,
+                "size": str(signal.size),
+                "fill_px": str(paper_result.avg_px),
+                "slippage_bps": str(slippage_bps),
+                "reject_reason": "",
+                "setup_id": signal.setup_id,
+                "confidence": str(signal.confidence),
+                "exchange_ts": str(signal.exchange_ts),
+                "filled_ts": filled_ts,
+                "capital_usd": str(self._capital_usd),
+            }
+            self._ops.hash_set(hl_trade_log(trade_id), fill_dict)
+            if self._db is not None:
+                hl_fills_repo.insert_hl_fill(self._db, fill_dict)
+                self._db.commit()
         except Exception:
             logger.error("OMS: failed to write trade log for %s", trade_id, exc_info=True)

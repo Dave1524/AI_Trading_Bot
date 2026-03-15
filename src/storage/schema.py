@@ -183,6 +183,31 @@ ALL_INDEXES = (
     + HYPOTHESIS_OUTCOMES_INDEXES
 )
 
+HL_FILLS_TABLE = """
+CREATE TABLE IF NOT EXISTS hl_fills (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id     TEXT UNIQUE NOT NULL,
+    ts           INTEGER NOT NULL,
+    symbol       TEXT NOT NULL,
+    side         TEXT NOT NULL,
+    size         REAL NOT NULL,
+    fill_px      REAL NOT NULL,
+    slippage_bps REAL NOT NULL DEFAULT 0.0,
+    setup_id     TEXT NOT NULL,
+    confidence   REAL NOT NULL,
+    exchange_ts  INTEGER NOT NULL,
+    capital_usd  REAL NOT NULL,
+    pnl_usd      REAL,
+    created_at   REAL NOT NULL
+);
+"""
+
+HL_FILLS_INDEXES: list[str] = [
+    "CREATE INDEX IF NOT EXISTS idx_hl_fills_ts ON hl_fills(ts);",
+    "CREATE INDEX IF NOT EXISTS idx_hl_fills_symbol ON hl_fills(symbol);",
+    "CREATE INDEX IF NOT EXISTS idx_hl_fills_setup_id ON hl_fills(setup_id);",
+]
+
 # ── Migrations (idempotent ALTER TABLE statements) ──────────────────
 # Each migration is a (column_name, ALTER TABLE statement) tuple.
 # database.py checks column existence before running each one.

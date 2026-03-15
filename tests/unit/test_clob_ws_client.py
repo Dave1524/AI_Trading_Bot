@@ -112,3 +112,47 @@ class TestClobWsClient:
         assert client._thread.is_alive()
         client.stop()
         assert client._thread is None
+
+
+class TestClobWsClientListFormat:
+    def test_fix_handle_message_array_of_events_updates_odds(self):
+        """Server may send a list of events in a single WS frame — must not crash and must update odds."""
+        client = ClobWsClient()
+        msg = [
+            {
+                "event_type": "best_bid_ask",
+                "asset_id": "token_list_test",
+                "best_bid": "0.40",
+                "best_ask": "0.44",
+                "timestamp": str(int(time.time() * 1000)),
+            }
+        ]
+        client._handle_message(json.dumps(msg))
+        odds = client.get_odds("token_list_test")
+        assert odds is not None
+        assert odds.best_bid == 0.40
+        assert odds.best_ask == 0.44
+
+    def test_fix_handle_message_empty_array_does_not_crash(self):
+        """Empty list-format message must not crash."""
+        client = ClobWsClient()
+        client._handle_message("[]")
+        assert client.get_odds("any") is None
+
+    def test_fix_handle_message_array_unknown_event_does_not_crash(self):
+        """List with unknown event type must not crash."""
+        client = ClobWsClient()
+        client._handle_message('[{"x": 1}]')
+        assert client.get_odds("any") is None
+
+    def test_fix_handle_message_array_multiple_events(self):
+        """List with multiple best_bid_ask events — all should update odds."""
+        client = ClobWsClient()
+        ts = str(int(time.time() * 1000))
+        msg = [
+            {"event_type": "best_bid_ask", "asset_id": "token_a", "best_bid": "0.30", "best_ask": "0.35", "timestamp": ts},
+            {"event_type": "best_bid_ask", "asset_id": "token_b", "best_bid": "0.60", "best_ask": "0.65", "timestamp": ts},
+        ]
+        client._handle_message(json.dumps(msg))
+        assert client.get_odds("token_a") is not None
+        assert client.get_odds("token_b") is not None

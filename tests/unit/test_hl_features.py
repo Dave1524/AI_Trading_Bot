@@ -530,8 +530,13 @@ def test_engine_l2book_updates_microstructure():
     assert snapshot["depth_ask_50bps"] is not None
 
 
-def test_engine_l2book_does_not_write_redis():
-    """L2Book events must NOT trigger a Redis write (only bar close / OI do)."""
+def test_engine_l2book_writes_redis():
+    """L2Book events must trigger a Redis write with microstructure fields populated.
+
+    Updated from the original test_engine_l2book_does_not_write_redis after the RC3 fix:
+    _on_l2book now calls _write_snapshot() so spread/imbalance are always fresh.
+    """
+    import json
     redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "BTC"
@@ -539,7 +544,11 @@ def test_engine_l2book_does_not_write_redis():
     engine.on_event(make_l2book(symbol, bids=[[100.0, 5.0]], asks=[[101.0, 5.0]]))
 
     key = hl_features(symbol)
-    assert redis_ops.string_get(key) is None, "L2Book event must not write to Redis"
+    raw = redis_ops.string_get(key)
+    assert raw is not None, "L2Book event must write snapshot to Redis"
+    snapshot = json.loads(raw)
+    assert snapshot["spread_bps"] is not None, "spread_bps must be non-null after L2Book"
+    assert snapshot["l2_imbalance"] is not None, "l2_imbalance must be non-null after L2Book"
 
 
 # ---------------------------------------------------------------------------

@@ -1,68 +1,75 @@
-/* ═══════════════════════════════════════════════════════════════
-   POLYSCALPER AI — Dark Terminal Precision Design System
-   ═══════════════════════════════════════════════════════════════ */
-
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;900&family=Space+Grotesk:wght@400;500;700&display=swap');
+@import "tailwindcss";
 
 :root {
-  /* Color Palette */
-  --bg-primary: #060a13;
-  --bg-secondary: #0d1117;
-  --bg-tertiary: #161b22;
-  --border-color: #1b2332;
-  --text-primary: #c9d1d9;
-  --text-secondary: #6b7280;
-  --text-tertiary: #4a5568;
-  --accent-green: #10b981;
-  --accent-red: #ef4444;
-  --accent-orange: #f59e0b;
-  --accent-blue: #58a6ff;
-
-  /* Typography */
-  font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  font-weight: 400;
-
-  /* Status (semantic, same in both themes) */
+  color-scheme: dark;
+  --color-bg: #08111e;
+  --color-surface: #101a2a;
+  --color-surface-2: #162337;
+  --color-panel: rgba(11, 18, 31, 0.82);
+  --color-border: rgba(132, 157, 191, 0.18);
+  --color-border-strong: rgba(132, 157, 191, 0.34);
+  --color-text: #e8f0ff;
+  --color-text-muted: #8ea0bf;
+  --color-text-faint: #61728f;
+  --color-accent: #3b82f6;
+  --color-accent-2: #0ea5a4;
+  --color-success: #00c853;
+  --color-danger: #ff5252;
+  --color-warning: #f59e0b;
+  --color-live: #ff7849;
+  --font-sans: 'Space Grotesk', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
   --status-stopped: #6b7280;
   --status-starting: #f59e0b;
   --status-running: #10b981;
   --status-stopping: #f59e0b;
-
-  /* Rendering */
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Light theme */
 html[data-theme='light'] {
-  --bg-primary: #f5f1eb;
-  --bg-secondary: #e8e2d9;
-  --bg-tertiary: #ddd6cc;
-  --border-color: #c9c0b3;
-  --text-primary: #1a1612;
-  --text-secondary: #4a4540;
-  --text-tertiary: #6b6560;
-  --accent-green: #059669;
-  --accent-red: #dc2626;
-  --accent-orange: #d97706;
-  --accent-blue: #2563eb;
+  color-scheme: light;
+  --color-bg: #f3efe8;
+  --color-surface: #fffaf2;
+  --color-surface-2: #efe3d0;
+  --color-panel: rgba(255, 250, 242, 0.92);
+  --color-border: rgba(64, 49, 33, 0.14);
+  --color-border-strong: rgba(64, 49, 33, 0.26);
+  --color-text: #1b2330;
+  --color-text-muted: #5d6775;
+  --color-text-faint: #7d8794;
+  --color-accent: #1d4ed8;
+  --color-accent-2: #0f766e;
+  --color-success: #0f9d58;
+  --color-danger: #dc2626;
+  --color-warning: #b45309;
+  --color-live: #c2410c;
 }
 
 * {
   box-sizing: border-box;
 }
 
+html {
+  background:
+    radial-gradient(circle at top left, rgba(59, 130, 246, 0.16), transparent 28%),
+    radial-gradient(circle at top right, rgba(14, 165, 164, 0.14), transparent 32%),
+    linear-gradient(180deg, #07101d 0%, #08111e 100%);
+}
+
 body {
   margin: 0;
   padding: 0;
-  background: var(--bg-primary);
-  color: var(--text-primary);
+  background:
+    radial-gradient(circle at top left, rgba(59, 130, 246, 0.18), transparent 20%),
+    radial-gradient(circle at top right, rgba(14, 165, 164, 0.16), transparent 22%),
+    linear-gradient(180deg, var(--color-bg) 0%, color-mix(in srgb, var(--color-bg) 92%, black) 100%);
+  color: var(--color-text);
   min-height: 100vh;
-  overflow: hidden;
+  font-family: var(--font-sans);
 }
 
 #root {
@@ -71,24 +78,23 @@ body {
 
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-secondary);
+  background: color-mix(in srgb, var(--color-bg) 80%, black);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-color);
-  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-accent) 34%, var(--color-surface-2));
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-tertiary);
+  background: color-mix(in srgb, var(--color-accent) 48%, var(--color-surface-2));
 }
 
-/* Pulsing Animation for Active States */
 @keyframes pulse {
   0%, 100% {
     opacity: 1;
@@ -98,23 +104,9 @@ body {
   }
 }
 
-/* Reset Button Styles */
 button {
   font-family: inherit;
-  border: none;
-  background: none;
-  cursor: pointer;
-  padding: 0;
-  margin: 0;
   transition: all 0.15s ease;
-}
-
-button:hover {
-  filter: brightness(1.15);
-}
-
-button:active {
-  transform: scale(0.98);
 }
 
 button:disabled {
@@ -122,7 +114,6 @@ button:disabled {
   opacity: 0.5;
 }
 
-/* Table Reset */
 table {
   border-collapse: collapse;
   width: 100%;
@@ -130,10 +121,8 @@ table {
 
 th, td {
   text-align: left;
-  padding: 8px;
 }
 
-/* Typography */
 h1, h2, h3, h4, h5, h6 {
   margin: 0;
   font-weight: 700;
@@ -152,7 +141,6 @@ a:hover {
   text-decoration: underline;
 }
 
-/* Debug strip — DEV only (CommandCenter) */
 .debug-strip {
   background: #0f172a;
   color: #64748b;
@@ -166,4 +154,15 @@ a:hover {
 }
 .debug-strip-error {
   color: #f87171;
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.terminal-panel {
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  backdrop-filter: blur(18px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }

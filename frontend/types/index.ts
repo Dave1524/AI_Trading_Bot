@@ -138,8 +138,6 @@ export type RiskLimit = {
   unit: string
 }
 
-export type ViewType = 'command' | 'polymarket' | 'charts' | 'latency' | 'agents'
-
 // ── Latency Observability Types ─────────────────────────────────
 
 export type LatencyEvent = {

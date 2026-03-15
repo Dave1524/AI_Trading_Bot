@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Entry point for the Hyperliquid trading agent.
+
+Usage:
+    python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config config/hyperliquid.yaml]
+"""
+
+import argparse
+import asyncio
+import logging
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from agents.hl_agent import HLTradingAgent
+from redis_layer.client import RedisClient
+from redis_layer.operations import RedisOperations
+from storage import hl_fills_repo
+from storage.database import DatabaseManager
+from utils.logging import setup_logging
+from venues.hyperliquid.config import load_hl_config
+from venues.hyperliquid.meta import load_meta
+
+_DEFAULT_RISK_CONFIG = {
+    "daily_loss_cap_pct": 0.03,
+    "max_position_pct": 0.05,
+    "max_total_exposure_pct": 0.20,
+    "cooldown_sec": 300,
+    "max_consecutive_rejects": 5,
+    "max_slippage_breaches_in_window": 3,
+    "slippage_window": 10,
+    "max_ws_disconnects_in_window": 3,
+    "ws_disconnect_window_sec": 60,
+    "risk_pct": 0.01,
+    "k_atr": 2.0,
+}
+
+_DEFAULT_STRATEGY_CONFIG = {
+    "imbalance_min": 0.10,
+    "confidence": 0.65,
+    "default_size": 1.0,
+    "adx_trend_min": 25.0,
+    "spread_bps_lockout": 20.0,
+    "vol_lockout_atr_bps": 100.0,
+    "z_threshold": 1.5,
+    "vol_cap_bps": 100.0,
+    "compression_ratio": 0.70,
+    "atr_window": 20,
+    "spread_cap_bps": 15.0,
+    "imbalance_threshold": 0.05,
+    "adx_range_max": 20.0,
+}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Hyperliquid trading agent")
+    parser.add_argument("--testnet", action="store_true", default=True, help="Use testnet endpoints")
+    parser.add_argument("--symbols", nargs="+", default=None, help="Override tracked symbols")
+    parser.add_argument("--config", default="config/hyperliquid.yaml", help="Config YAML path")
+    parser.add_argument("--capital", type=float, default=10_000.0, help="Capital in USD")
+    args = parser.parse_args()
+
+    setup_logging()
+    logger = logging.getLogger("polyscalper.run_hl")
+
+    logger.info("Loading config from %s", args.config)
+    cfg = load_hl_config(args.config)
+
+    # CLI overrides
+    if args.testnet:
+        cfg = cfg.__class__(
+            mainnet_api=cfg.mainnet_api,
+            testnet_api=cfg.testnet_api,
+            mainnet_ws=cfg.mainnet_ws,
+            testnet_ws=cfg.testnet_ws,
+            testnet=True,
+            symbols=args.symbols or cfg.symbols,
+        )
+    elif args.symbols:
+        cfg = cfg.__class__(
+            mainnet_api=cfg.mainnet_api,
+            testnet_api=cfg.testnet_api,
+            mainnet_ws=cfg.mainnet_ws,
+            testnet_ws=cfg.testnet_ws,
+            testnet=cfg.testnet,
+            symbols=args.symbols,
+        )
+
+    logger.info("Bootstrapping asset meta from %s", cfg.api_url)
+    try:
+        meta = load_meta(cfg.api_url)
+    except RuntimeError as exc:
+        logger.error("Failed to bootstrap meta: %s", exc)
+        sys.exit(1)
+
+    logger.info("Connecting to Redis")
+    from config.schema import RedisConfig
+    redis_client = RedisClient(RedisConfig())
+    redis_client.connect()
+    redis_ops = RedisOperations(redis_client)
+
+    logger.info("Initializing HL SQLite database")
+    db = DatabaseManager("data/hl_trading.db")
+    hl_fills_repo.initialize(db)
+
+    agent = HLTradingAgent(
+        config=cfg,
+        meta=meta,
+        redis_ops=redis_ops,
+        risk_config=_DEFAULT_RISK_CONFIG,
+        strategy_config=_DEFAULT_STRATEGY_CONFIG,
+        capital_usd=args.capital,
+        paper_mode=True,
+        db=db,
+    )
+
+    logger.info("Starting agent (testnet=%s, symbols=%s)", cfg.testnet, cfg.symbols)
+    try:
+        asyncio.run(agent.run())
+    except KeyboardInterrupt:
+        logger.info("Stopped by user")
+
+
+if __name__ == "__main__":
+    main()

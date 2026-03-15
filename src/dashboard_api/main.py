@@ -2,7 +2,7 @@
 
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import uvicorn
 from fastapi import FastAPI
@@ -64,6 +64,12 @@ except Exception as e:
     latency_routes = None
 
 try:
+    from dashboard_api.routes import hyperliquid as hyperliquid_routes
+except Exception as e:
+    logger.error(f"Failed to import hyperliquid routes: {e}")
+    hyperliquid_routes = None
+
+try:
     from dashboard_api.routes import risk as risk_events_routes
 except Exception as e:
     logger.error(f"Failed to import risk events routes: {e}")
@@ -114,6 +120,8 @@ if signal_routes:
     app.include_router(signal_routes.router, prefix="/api", tags=["signal"])
 if latency_routes:
     app.include_router(latency_routes.router, prefix="/api", tags=["latency"])
+if hyperliquid_routes:
+    app.include_router(hyperliquid_routes.router, prefix="/api", tags=["hyperliquid"])
 if risk_events_routes:
     app.include_router(risk_events_routes.router, prefix="/api", tags=["risk-events"])
 if executor_metrics_routes:
@@ -137,6 +145,19 @@ _dist = Path(__file__).resolve().parent.parent.parent / "dist"
 if _dist.exists():
     app.mount("/assets", StaticFiles(directory=_dist / "assets"), name="assets")
     from fastapi.responses import FileResponse
+    from fastapi import HTTPException
+
+    _static_roots = {"assets", "tradingview"}
+
+    def _should_fallback_to_index(path: str) -> bool:
+        parts = PurePosixPath(path).parts
+        if not parts:
+            return True
+        if parts[0] == "api":
+            return False
+        if parts[0] in _static_roots:
+            return False
+        return PurePosixPath(path).suffix == ""
 
     @app.get("/")
     def serve_index():
@@ -145,11 +166,12 @@ if _dist.exists():
     @app.get("/{path:path}")
     def serve_spa(path: str):
         if path.startswith("api/"):
-            from fastapi import HTTPException
             raise HTTPException(status_code=404, detail="Not found")
         p = _dist / path
         if p.is_file():
             return FileResponse(p)
+        if not _should_fallback_to_index(path):
+            raise HTTPException(status_code=404, detail="Not found")
         return FileResponse(_dist / "index.html")
 
 

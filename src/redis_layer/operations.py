@@ -151,6 +151,14 @@ class RedisOperations:
             logger.error("stream_range failed for %s: %s", key, e)
             raise
 
+    def stream_rev_range(self, key: str, count: int = 100) -> list[tuple[str, dict]]:
+        """Read most recent stream entries newest-first."""
+        try:
+            return self._r.xrevrange(key, max="+", min="-", count=count)
+        except redis.RedisError as e:
+            logger.error("stream_rev_range failed for %s: %s", key, e)
+            raise
+
     def stream_trim(self, key: str, maxlen: int) -> None:
         """Trim stream to at most maxlen entries (exact)."""
         try:

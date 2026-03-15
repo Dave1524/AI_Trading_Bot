@@ -63,6 +63,9 @@ test_output/
 dist_backup/
 .tutorial_seen
 =0.25.0
+=0.10.0
+.hl/
+dump.rdb
 
 # Claude briefs (session tooling)
 .claude/briefs/

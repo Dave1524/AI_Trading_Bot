@@ -15,7 +15,10 @@ export function ChartsView() {
   const chartData = selectedAsset === 'BTC' ? btcData : ethData
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#1b2332' }}>
+    <div
+      data-testid="charts-page"
+      style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 62px)', height: 'calc(100vh - 62px)', background: '#1b2332' }}
+    >
       {/* Full-screen TradingView chart */}
       <div style={{ background: '#0d1117', border: 'none', flex: 1, display: 'flex', flexDirection: 'column' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderBottom: '1px solid #1b2332', background: '#0f1520' }}>

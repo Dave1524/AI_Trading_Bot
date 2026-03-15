@@ -1,0 +1,150 @@
+"""HL fills CRUD repository — wraps DatabaseManager for the hl_fills table.
+
+All functions are fail-safe: callers must wrap them in try/except if they need
+to tolerate DB errors without crashing (e.g. OMS._write_trade_log).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from storage.database import DatabaseManager
+from storage.schema import HL_FILLS_INDEXES, HL_FILLS_TABLE
+
+logger = logging.getLogger(__name__)
+
+
+def initialize(db: DatabaseManager) -> None:
+    """Create hl_fills table + indexes idempotently; safe to call on every startup."""
+    db.execute(HL_FILLS_TABLE)
+    for idx in HL_FILLS_INDEXES:
+        db.execute(idx)
+    db.commit()
+
+
+def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
+    """INSERT OR IGNORE a fill into hl_fills.
+
+    Does NOT call db.commit() — caller is responsible.
+
+    fill_dict keys (matching OMS hl:trade_log hash fields):
+        trade_id, symbol, side, size, fill_px, slippage_bps, setup_id,
+        confidence, exchange_ts, filled_ts (→ ts as unix ms), capital_usd
+    """
+    filled_ts_raw = float(fill_dict.get("filled_ts", 0))
+    # filled_ts from OMS is unix seconds (float); convert to integer milliseconds
+    ts = int(filled_ts_raw * 1000) if filled_ts_raw < 1e12 else int(filled_ts_raw)
+
+    db.execute(
+        """
+        INSERT OR IGNORE INTO hl_fills
+            (trade_id, ts, symbol, side, size, fill_px, slippage_bps,
+             setup_id, confidence, exchange_ts, capital_usd, pnl_usd, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+        """,
+        (
+            fill_dict["trade_id"],
+            ts,
+            fill_dict["symbol"],
+            fill_dict["side"],
+            float(fill_dict["size"]),
+            float(fill_dict["fill_px"]),
+            float(fill_dict.get("slippage_bps", 0.0)),
+            fill_dict["setup_id"],
+            float(fill_dict["confidence"]),
+            int(float(fill_dict["exchange_ts"])),
+            float(fill_dict["capital_usd"]),
+            time.time(),
+        ),
+    )
+
+
+def get_hl_fills(
+    db: DatabaseManager,
+    since_ts: int | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """SELECT fills ORDER BY ts DESC; optional WHERE ts >= since_ts."""
+    if since_ts is not None:
+        cursor = db.execute(
+            "SELECT * FROM hl_fills WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
+            (since_ts, limit),
+        )
+    else:
+        cursor = db.execute(
+            "SELECT * FROM hl_fills ORDER BY ts DESC LIMIT ?",
+            (limit,),
+        )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_hl_fills_by_symbol(
+    db: DatabaseManager,
+    since_ts: int | None = None,
+) -> list[dict]:
+    """Aggregate fills grouped by symbol with optional since_ts filter."""
+    _where = "WHERE ts >= ?" if since_ts is not None else ""
+    _params: tuple = (since_ts,) if since_ts is not None else ()
+    cursor = db.execute(
+        f"""
+        SELECT symbol,
+               COUNT(*) AS fills,
+               AVG(slippage_bps) AS avg_slip,
+               SUM(pnl_usd) AS pnl
+        FROM hl_fills
+        {_where}
+        GROUP BY symbol
+        """,
+        _params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_hl_fills_by_setup(
+    db: DatabaseManager,
+    since_ts: int | None = None,
+) -> list[dict]:
+    """Aggregate fills grouped by setup_id with optional since_ts filter."""
+    _where = "WHERE ts >= ?" if since_ts is not None else ""
+    _params: tuple = (since_ts,) if since_ts is not None else ()
+    cursor = db.execute(
+        f"""
+        SELECT setup_id,
+               COUNT(*) AS fills,
+               AVG(slippage_bps) AS avg_slip,
+               SUM(pnl_usd) AS pnl
+        FROM hl_fills
+        {_where}
+        GROUP BY setup_id
+        """,
+        _params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_hl_performance_summary(
+    db: DatabaseManager,
+    since_ts: int | None = None,
+) -> dict:
+    """Return {total_fills, avg_slippage_bps, total_pnl_usd, by_symbol, by_setup}."""
+    _where = "WHERE ts >= ?" if since_ts is not None else ""
+    _params: tuple = (since_ts,) if since_ts is not None else ()
+    cursor = db.execute(
+        f"""
+        SELECT COUNT(*) AS total_fills,
+               AVG(slippage_bps) AS avg_slippage_bps,
+               SUM(pnl_usd) AS total_pnl_usd
+        FROM hl_fills
+        {_where}
+        """,
+        _params,
+    )
+    row = dict(cursor.fetchone() or {})
+    return {
+        "total_fills": row.get("total_fills") or 0,
+        "avg_slippage_bps": row.get("avg_slippage_bps"),
+        "total_pnl_usd": row.get("total_pnl_usd"),
+        "by_symbol": get_hl_fills_by_symbol(db, since_ts),
+        "by_setup": get_hl_fills_by_setup(db, since_ts),
+    }

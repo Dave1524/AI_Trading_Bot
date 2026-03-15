@@ -27,24 +27,40 @@ make test
 If tests fail, stop immediately and say:
 "Tests failing — fix before running /finish. Do not update docs with a broken implementation."
 
-### 2. Update memory/interfaces.md
+### 2. Parallel read — brief + doc tails
 
 Determine the brief path: if `$ARGUMENTS` ends in `.md`, use that path; otherwise use `.claude/briefs/current.md`.
 
-Read the brief to find new and changed interfaces.
+In a **single parallel batch**, read:
+- The brief (full — it is small)
+- Last 40 lines of `memory/interfaces.md` (to confirm append point)
+- Last 30 lines of `Docs/DOC-004-Development_Plan.md`
+- Last 30 lines of `Docs/DOC-009-Lessons_Learned.md`
 
-Add them to `memory/interfaces.md`. Update both locations if present:
-- Auto-memory: `/Users/davehamelink/.claude/projects/-Users-davehamelink-dev-AI-Trading-Bot/memory/interfaces.md`
-- In-repo: `memory/interfaces.md` (workspace root)
+Only read `Docs/DOC-010-Snag_List.md` if the brief contains a `## Snags` or `## Tech Debt` section.
 
-Find the correct module section and append. Format:
+Use `tail -n N <file>` via Bash to read only the tail of large files.
+
+### 3. Update memory/interfaces.md
+
+From the brief, extract new and changed interfaces.
+
+If there are none, skip this step entirely.
+
+Otherwise append to `memory/interfaces.md` (in-repo: `memory/interfaces.md`).
+Format:
 - Functions: `function_name(args) → ReturnType  [YYYY-MM-DD]`
 - Endpoints: `GET /api/path → ResponseType  [YYYY-MM-DD]`
 - Classes: `ClassName(constructor_args)` with methods indented below
 
 Do not rewrite existing entries. Append only. If a new module has no section yet, add one.
 
-### 3. Update DOC-004
+After writing the in-repo file, sync to auto-memory with one Bash command:
+```bash
+cp memory/interfaces.md /Users/davehamelink/.claude/projects/-Users-davehamelink-dev-AI-Trading-Bot/memory/interfaces.md
+```
+
+### 4. Update DOC-004
 
 Append a session entry to `Docs/DOC-004-Development_Plan.md` under the implementation log.
 
@@ -58,7 +74,7 @@ Use this format:
 - Tests added: [list]
 ```
 
-### 4. Update DOC-009
+### 5. Update DOC-009
 
 Append to `Docs/DOC-009-Lessons_Learned.md`.
 
@@ -71,16 +87,15 @@ If nothing new was learned, write:
 No new lessons — implementation matched brief.
 ```
 
-### 5. Check DOC-010
+### 6. Update DOC-010 (conditional)
 
-Read `Docs/DOC-010-Snag_List.md`.
+Only do this step if you read DOC-010 in step 2 (i.e. the brief had a Snags/Tech Debt section).
 
-If any tech debt, deviations, or known issues were discovered during implementation,
-append them. If nothing to add, skip.
+Append the flagged items. If nothing to add, skip entirely.
 
-### 6. Archive the brief
+### 7. Archive the brief
 
-Determine the brief path (named or `current.md`), then detect the track from the brief filename or `# Brief:` heading:
+Detect the track from the brief filename or `# Brief:` heading:
 
 - **HL brief** (filename or slug starts with `hl-`):
   ```bash
@@ -94,12 +109,12 @@ Determine the brief path (named or `current.md`), then detect the track from the
 Replace YYYY-MM-DD with today's date. Use the feature name from the brief title,
 lowercased with hyphens (e.g. "hl-pr-11-timestamps-clock").
 
-- **Named brief** (parallel mode, `$ARGUMENTS` ends in `.md`): move the named file. Do NOT touch `current.md`.
+- **Named brief** (parallel mode): move the named file. Do NOT touch `current.md`.
 - **Default mode** (no args): move `.claude/briefs/current.md`.
 
 Always use `mv`. The source file must not remain after archiving.
 
-### 7. Print completion checklist
+### 8. Print completion checklist
 
 Extract the PR/feature name from the brief's `# Brief:` heading (e.g. "HL-PR-08 Baseline Strategies").
 
@@ -107,10 +122,10 @@ Extract the PR/feature name from the brief's `# Brief:` heading (e.g. "HL-PR-08 
 /finish complete — [PR name from brief heading]
 
 ✓ Tests passing (make test)
-✓ memory/interfaces.md updated
+✓ memory/interfaces.md updated (or skipped — no new interfaces)
 ✓ DOC-004 updated
 ✓ DOC-009 updated
-✓ DOC-010 checked
+✓ DOC-010 checked (or skipped — no snags flagged)
 ✓ Brief archived → .claude/briefs/archive/[filename]
 
 Ready for next feature. Run /plan-feature <spec-id> to start.

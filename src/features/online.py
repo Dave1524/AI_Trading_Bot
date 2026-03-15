@@ -4,7 +4,7 @@ Synchronous (no asyncio). Designed to be called from a single thread —
 either from MarketDataCollector._on_message or from backtest replay.
 
 Features are persisted to Redis as a JSON string at hl:features:{symbol}:latest
-after each 1m/5m/15m bar close and after each OI event.
+after each 1m/5m/15m bar close, after each OI event, and after each L2Book update.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ class OnlineFeatureEngine:
 
     Dispatch table:
       Candle (M1)  → CandleAggregator → bar-close TA update → Redis write
-      L2Book       → OrderBook update → microstructure update (no Redis write)
+      L2Book       → OrderBook update → microstructure update → Redis write
       OI           → macro state update → Redis write
       Trade        → ignored (reserved for future tick features)
     """
@@ -156,7 +156,7 @@ class OnlineFeatureEngine:
         self._write_snapshot(symbol)
 
     def _on_l2book(self, event: L2Book) -> None:
-        """Update order book and microstructure features (no Redis write)."""
+        """Update order book and microstructure features, then write snapshot."""
         symbol = event.market
         if symbol not in self._book:
             self._book[symbol] = OrderBook()
@@ -177,6 +177,7 @@ class OnlineFeatureEngine:
             "depth_bid_50bps": depth_at_bps(book.bids, mid, 50.0),
             "depth_ask_50bps": depth_at_bps(book.asks, mid, 50.0),
         }
+        self._write_snapshot(symbol)
 
     def _on_oi(self, event: OI) -> None:
         """Update macro state from activeAssetCtx event and write snapshot."""

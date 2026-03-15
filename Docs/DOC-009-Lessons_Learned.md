@@ -6,6 +6,12 @@
 
 ---
 
+## HL-PR-15 — Doc Cleanup (2026-03-10)
+
+No new lessons — implementation matched brief.
+
+---
+
 ## HL-PR-10 — Paper Trading Runner + Monitoring (2026-03-09)
 
 ✓ **`test_registry_count` requires a bump on every new KEY_REGISTRY entry**: adding `hl_trade_log` and `hl_monitoring_metrics` without updating the hardcoded count causes an immediate failure. The count now lives at 39; always grep for this assertion and update it in the same PR.
@@ -330,3 +336,88 @@ No new lessons — implementation matched brief. `Side(str, Enum)` and `Timefram
 ✓ SQLite `:memory:` databases silently ignore `PRAGMA journal_mode=WAL` and remain in `memory` mode. The PRAGMA executes without error, but `SELECT pragma_journal_mode()` returns `'memory'`. WAL tests must use a real file (`tmp_path` fixture) to assert the PRAGMA takes effect.
 ✓ When a standalone storage class manages its own connection (not using `DatabaseManager`), keep WAL setup in `initialize()` rather than on every connection open — backtest storage is single-threaded so there's no need for thread-local pooling.
 ✓ Key sanitization is best expressed as a dict comprehension over a copy: `{k: v for k, v in d.items() if not any(word in k.lower() for word in SENSITIVE_WORDS)}`. Simple, no mutation of caller's dict, and trivially testable.
+
+---
+
+## HL-PR-16 — HL Trading Agent (2026-03-10)
+
+✓ **`Signal` dataclass has no `.price` field but `compute_size` protocol requires one**: since the dataclass is not frozen and uses no `__slots__`, you can dynamically set `signal.price = ref_px` before calling `compute_size()`. Annotate with `# type: ignore[attr-defined]` to suppress mypy. This avoids modifying the upstream `Signal` class for a one-caller need.
+✓ **`asyncio.CancelledError` caught in a coroutine without re-raise completes the task normally**: `task.done()` becomes True but `task.cancelled()` returns False. Integration tests must `await asyncio.sleep()` after `task.cancel()` to allow the event loop to process the cancellation and run `finally` cleanup before asserting `disconnect()` was called.
+✓ **OMS gate 6 rejects with `no_market_data` when `l2_snapshot=None`**: at bar-close time we have feature snapshots but no fresh L2 dict, so all paper-mode signals result in `reject_reason="no_market_data"`. This is correct behaviour — `rejects_total` increments instead of `fills_total`. Integration tests should assert `rejects_total > 0` (not `fills_total`) when no real L2 book data is provided.
+✓ **Integration tests for async `run()` must mock both `connect` and `disconnect`**: without mocking, `HLWebSocketClient.connect()` spawns a real reconnect loop that tries to open a WebSocket to `ws://testnet` — an invalid URL causing immediate errors. Stub both with `AsyncMock()` to test the agent lifecycle without network.
+
+---
+
+## HL-PR-18 — Monitoring Alerts (2026-03-10)
+
+✓ **`HLCircuitBreaker` and `HLKillSwitch` require `redis_ops` in their constructors**: unlike some earlier HL components, neither has an in-memory default. OMS integration tests must construct them with a fakeredis-backed `RedisOperations` instance — `HLCircuitBreaker(ops, {})` and `HLKillSwitch(ops)`. Passing an empty `{}` config dict uses all defaults (cooldown_sec=300, max_consecutive_rejects=5, etc.).
+✓ **`Side` enum uses `LONG`/`SHORT`, not `BUY`/`SELL`**: the domain type is `Side.LONG` and `Side.SHORT`. Tests that construct `Signal` objects must use these values — `Side.BUY` raises `AttributeError` at runtime with no helpful message.
+✓ **`HLRiskLimits` requires a `config: dict` argument**: there is no default constructor. Always pass `HLRiskLimits({})` in tests to get default limits; the class does not expose a `HLRiskLimits.default()` factory.
+✓ **`AlertManager` adds `HLWebhookAlertSender` at construction time, not at send time**: if `HL_ALERT_WEBHOOK_URL` is set when `AlertManager()` is called, the webhook sender is added to `_senders`. Later env changes have no effect. Tests that toggle the env var must construct a fresh `AlertManager` after `monkeypatch.setenv`.
+
+---
+
+## HL-PR-19 — HL Phase Gates + UAT Runbook (2026-03-10)
+
+No new lessons — docs-only PR, no code changes. Implementation matched brief exactly.
+
+---
+
+## HL-PR-17 — Exchange Client + Nonce Allocator + Retry (2026-03-10)
+
+✓ **`Side` enum is `LONG`/`SHORT`, never `BUY`/`SELL`**: confirmed again here — `HLExchangeClient` maps `Side.LONG` → `is_buy=True`. Any new code touching `Side` must use `.LONG`/`.SHORT` or face `AttributeError` at runtime with no helpful message.
+✓ **`load_meta` now makes 2 HTTP calls**: adding the `allMids` tick-size fetch changes call count from 1→2. Existing tests that assert `mock_post.call_count == 1` must be updated. Tests that mock `requests.post` with a single return value will have that same mock response returned for both calls — ensure the mock's `.json()` return is compatible with both `meta` and `allMids` response shapes (or use `side_effect` list for different responses per call).
+✓ **`NonceAllocator._bootstrap` must use `redis_ops._r.set()` not `redis_ops.string_set()`**: `string_set` accepts `str` values only (typed for decode_responses=True client), but the nonce counter needs integer comparison. Using `_r.set(key, int_value)` and `_r.get(key)` + `int()` conversion avoids type coercion bugs. Alternatively, define a dedicated `incr(key)→int` on `RedisOperations`.
+✓ **`RetryOrchestrator` with `base_delay_sec=0.0` is the correct test pattern**: setting delay to zero eliminates sleeps from unit tests while preserving the retry count logic. Never use a non-zero delay in unit tests — they slow the suite and can cause flaky timing failures.
+✓ **`HLExchangeClient` is not wired into the live path yet**: `ExecutionRouter.get_adapter()` still raises `NotImplementedError` for live mode. Wire-up is deferred to a separate PR after testnet validation.
+
+---
+
+## Fix: HL Pipeline — 3 bugs (2026-03-15)
+
+✓ **Hyperliquid WS silently drops candle subscriptions without `"interval"` field**: sending `{"type": "candle", "coin": "BTC"}` without `"interval": "1m"` causes the HL server to accept the subscription acknowledgement but send zero candle data. No error, no log warning from HL. Always pass `interval="1m"` for candle subs; add a regression test that asserts the subscription dict contains the field.
+✓ **HL WS sends trade batches as arrays, not single items**: `raw["data"]` for the `trades` channel is a list of N trades. Only reading `data[0]` drops all but the first trade per message. `normalize_message` must iterate the list and return `list[Trade]`; callers (`_dispatch_message`) must iterate and call the callback once per trade.
+✓ **`check()` returning a dict is not the same as persisting to Redis**: health metrics computed in-memory are invisible to external monitors (`redis-cli GET hl:ws:connected` returns nil). Any health state used by `/monitor` or alerting pipelines must be explicitly written to Redis with `string_set()` — not just returned from the method.
+✓ **Return-type changes to `normalize_message` break callers that use `isinstance(result, Trade)`**: when changing a normalizer to return `list[T]` instead of `T`, update `_dispatch_message` to check `isinstance(result, list)` and iterate, and update all existing tests that do `event = normalize_message(raw); assert isinstance(event, Trade)` to `events = ...; event = events[0]`.
+
+---
+
+## Fix: HL trade stream stale — snapshot replay (2026-03-15)
+
+✓ **Accepting a parameter and ignoring it is an invisible bug**: `_on_message(raw_event, snapshot=False)` accepted `snapshot` since the WsClient was written, but the body never referenced it. The bug was silent — no error, no warning, just stale data accumulating every reconnect. Pattern: whenever a callback accepts a flag from an upstream caller, write a test that exercises `flag=True` at the time the callback is written — don't defer to the next PR.
+✓ **WS reconnect snapshot trades are indistinguishable from live trades in the Redis stream**: both are `Trade` domain events; only the `snapshot=True` flag passed at callback time differentiates them. No field on the event itself signals "I came from a snapshot". The flag must be threaded from `_dispatch_message` → callback → writer. If the chain breaks anywhere, stale data silently writes.
+✓ **Feature engine and stream writer have different snapshot semantics**: snapshot events should seed the feature engine (VWAP/ATR warmup needs historical trades) but should NOT go to the Redis stream (consumers reading the stream for freshness detection would see stale exchange_ts). This split — `if not snapshot: stream_writer.write()` / `feature_engine.on_event()` always — is the correct pattern for any new WS event processor.
+
+---
+
+## Fix: HL Dashboard Fields Empty + Snapshot Filter (2026-03-15)
+
+✓ **`activeAssetCtx` is a distinct WS channel — missing subscription silences oracle/OI/funding**: oracle_px, mark_px, open_interest, and funding_rate all arrive via `activeAssetCtx` events, not from l2Book/trades/candle. Without `ws.subscribe("activeAssetCtx", symbol)`, these fields are always null even though the normalizer handles the channel correctly. Add all required channel subscriptions explicitly; don't assume the normalizer being correct means the data is being received.
+
+✓ **Tests that assert absence of an action can silently validate incorrect behavior**: `test_engine_l2book_does_not_write_redis` passed for months because no Redis write IS the bug. When fixing a "missing write" bug, search the test suite for any test that asserts the key is None or the list is empty — it may be asserting the broken state and will need updating when the fix is applied.
+
+✓ **Microstructure fields (spread/imbalance) require L2Book-triggered snapshot writes or they go stale**: On testnet where candle data is unavailable, `_on_bar_close` never fires, so `hl:features:{symbol}:latest` never gets written. Adding `_write_snapshot()` to `_on_l2book` ensures the key exists and microstructure is current even before the first bar close.
+
+✓ **WS reconnect snapshot replays flood streams with stale exchange_ts values**: Hyperliquid sends `isSnapshot=True` batches of historical trades on every (re)subscribe. Writing these unconditionally to Redis Streams makes the feed appear permanently stale (stream entries have old exchange_ts). Guard `StreamWriter.write()` with `if not snapshot:` — but still pass snapshot events to the feature engine to seed initial state (ATR, VWAP warmup).
+
+✓ **pytest-xdist parallel workers can have stale import caches across runs**: `test_hl_fills_repo.py` failed with ImportError in the parallel run (`-n auto`) but passed when run alone. The error was a worker cache issue. Run `make test-hl` twice if an import error appears only in parallel mode — it resolves on the second run.
+
+---
+
+## Fix: HL Fills SQLite Persistence (2026-03-15)
+
+✓ **Separate HL DB from Polymarket DB from the start**: HL fills go to `data/hl_trading.db`; Polymarket trades go to `data/trading.db`. Using the same file would mix schemas and make per-track querying harder. `DatabaseManager._ensure_directory()` already creates the parent dir — no explicit mkdir needed.
+
+✓ **HL tables must not join `ALL_TABLES` / `ALL_INDEXES` in schema.py**: Polymarket code calls `initialize_schema(db)` which runs all entries in `ALL_TABLES`. Adding HL tables there would cause the Polymarket agent to create HL-specific tables on startup — a track boundary violation. Instead, use `hl_fills_repo.initialize(db)` called explicitly from `run_hl.py`.
+
+✓ **OMS fail-safe pattern**: SQLite write errors inside `_write_trade_log` must not block or raise — the fill is already accepted and logged to Redis. Wrap the SQLite call in a try/except that logs and continues. The Redis write is the authoritative record; SQLite is for durability and reporting only.
+
+---
+
+## Fix: CLOB WS list-format crash (2026-03-15)
+
+✓ **JSON arrays from WS servers are a common pattern — always check `isinstance(data, list)` before `.get()`**: Polymarket sends some frames as `[{...}]` arrays (e.g., initial subscription snapshots). Any handler that calls `dict.get()` without first checking the type will raise `AttributeError` on list input. The pattern: check `isinstance(data, list)` → iterate items; check `isinstance(data, dict)` → dispatch single event. Never assume `json.loads()` always returns a dict.
+
+✓ **`AttributeError` from `.get()` on a list is not caught by `(JSONDecodeError, KeyError, TypeError, ValueError)`**: it silently escapes and terminates the coroutine. When adding new message-handling code, always consider what types `json.loads()` can return (dict, list, str, int, None) and ensure the except clause covers `AttributeError` as a fallback.
+
+✓ **Reconnect delay reset on connection open masks infinite-crash loops**: the delay is reset to `reconnect_base_delay` when the WS connects (line 117), before any messages are processed. If the crash happens on the first message, the backoff never engages and the client spins at 1 s forever. More robust: reset the delay only after the first successful message is processed. (Tracked in DOC-010.)

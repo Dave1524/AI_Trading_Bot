@@ -19,12 +19,12 @@ _HL_SIDE_MAP: dict[str, Side] = {
 }
 
 
-def normalize_message(raw: dict) -> Union[Trade, L2Book, Candle, OI, None]:
+def normalize_message(raw: dict) -> Union[list, Trade, L2Book, Candle, OI, None]:
     """
     Convert raw Hyperliquid WS message to canonical domain event.
 
     Channel routing:
-      "trades"         → Trade (first item in data list; None if empty)
+      "trades"         → list[Trade] (all items in data list; None if empty)
       "l2Book"         → L2Book
       "candle"         → Candle (timeframe from data["i"] via _INTERVAL_TO_TIMEFRAME)
       "activeAssetCtx" → OI (open_interest from data["ctx"]["openInterest"])
@@ -54,19 +54,21 @@ def normalize_message(raw: dict) -> Union[Trade, L2Book, Candle, OI, None]:
         return None
 
 
-def _normalize_trade(raw: dict) -> Trade | None:
+def _normalize_trade(raw: dict) -> list[Trade] | None:
     data = raw["data"]
     if not data:
         return None
-    item = data[0]
-    return Trade(
-        exchange_ts=int(item["time"]),
-        market=item["coin"],
-        side=_HL_SIDE_MAP[item["side"]],
-        price=float(item["px"]),
-        qty=float(item["sz"]),
-        trade_id=str(item["tid"]),
-    )
+    return [
+        Trade(
+            exchange_ts=int(item["time"]),
+            market=item["coin"],
+            side=_HL_SIDE_MAP[item["side"]],
+            price=float(item["px"]),
+            qty=float(item["sz"]),
+            trade_id=str(item["tid"]),
+        )
+        for item in data
+    ]
 
 
 def _normalize_l2book(raw: dict) -> L2Book:

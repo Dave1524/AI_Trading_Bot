@@ -1,0 +1,227 @@
+"""Unit tests for Hyperliquid dashboard routes."""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import patch
+
+import fakeredis
+from fastapi.testclient import TestClient
+
+from config.schema import RedisConfig
+from dashboard_api.main import app
+from redis_layer.client import RedisClient
+from redis_layer.operations import RedisOperations
+
+
+def _make_ops(server: fakeredis.FakeServer) -> RedisOperations:
+    cfg = RedisConfig()
+    client = RedisClient(cfg)
+    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    client._connected = True
+    return RedisOperations(client)
+
+
+def _seed_hl_data(ops: RedisOperations) -> None:
+    ops.string_set(
+        "hl:features:BTC:latest",
+        json.dumps(
+            {
+                "symbol": "BTC",
+                "mark_px": 65250.0,
+                "open_interest": 1200.0,
+                "funding_rate": 0.00012,
+                "spread_bps": 2.8,
+                "l2_imbalance": 0.24,
+                "vwap_1m": 65190.0,
+                "ema20_1m": 65180.0,
+                "ema21_1m": 65170.0,
+                "updated_ts_ms": 1_710_000_000_000,
+            }
+        ),
+    )
+    ops.stream_add(
+        "hl:stream:BTC:l2book",
+        {
+            "exchange_ts": "1710000000100",
+            "bids": json.dumps([[65249.5, 1.2], [65249.0, 2.0]]),
+            "asks": json.dumps([[65250.5, 1.0], [65251.0, 1.7]]),
+        },
+    )
+    ops.stream_add(
+        "hl:stream:BTC:trade",
+        {
+            "exchange_ts": "1710000000200",
+            "trade_id": "t-1",
+            "price": "65250.5",
+            "qty": "0.25",
+            "side": "BUY",
+        },
+    )
+    ops.stream_add(
+        "hl:stream:BTC:candle",
+        {
+            "exchange_ts": "1710000000000",
+            "timeframe": "5m",
+            "open": "65100",
+            "high": "65300",
+            "low": "65050",
+            "close": "65250",
+            "volume": "128.4",
+        },
+    )
+    ops.stream_add(
+        "hl:stream:BTC:candle",
+        {
+            "exchange_ts": "1710000300000",
+            "timeframe": "1m",
+            "open": "65200",
+            "high": "65280",
+            "low": "65190",
+            "close": "65250",
+            "volume": "18.4",
+        },
+    )
+    ops.stream_add(
+        "hl:signals:BTC",
+        {
+            "exchange_ts": "1710000000300",
+            "setup_id": "hl_trend_continuation",
+            "side": "BUY",
+            "confidence": "0.77",
+            "symbol": "BTC",
+        },
+    )
+    ops.hash_set(
+        "hl:trade_log:hl_BTC_1",
+        {
+            "trade_id": "hl_BTC_1",
+            "symbol": "BTC",
+            "side": "BUY",
+            "size": "0.1",
+            "fill_px": "65200",
+            "slippage_bps": "3.1",
+            "setup_id": "hl_trend_continuation",
+            "confidence": "0.77",
+            "exchange_ts": "1710000000000",
+            "filled_ts": "1710000001.0",
+            "capital_usd": "10000",
+        },
+    )
+    ops.hash_set(
+        "hl:monitoring:metrics",
+        {
+            "signals_total": "4",
+            "fills_total": "1",
+            "rejects_total": "0",
+        },
+    )
+    ops.string_set("system:data_stale", "0")
+    ops.string_set("hl:kill_switch", "0")
+
+
+def test_hl_bootstrap_normalizes_snapshot(fake_redis_server):
+    ops = _make_ops(fake_redis_server)
+    _seed_hl_data(ops)
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/bootstrap?symbol=BTC")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["symbol"] == "BTC"
+    assert data["topBar"]["price"] == 65250.0
+    assert data["orderBook"]["bids"][0]["price"] == 65249.5
+    assert data["signals"]["setupId"] == "hl_trend_continuation"
+    assert data["position"]["side"] == "long"
+    assert data["systemStatus"]["automationStatus"] == "active"
+
+
+def test_hl_market_candles_returns_filtered_timeframe(fake_redis_server):
+    ops = _make_ops(fake_redis_server)
+    _seed_hl_data(ops)
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_candles",
+        return_value=[],
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/market/BTC/candles?timeframe=5m")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["timeframe"] == "5m"
+    assert data["count"] == 1
+    assert data["candles"][0]["close"] == 65250.0
+
+
+def test_hl_market_candles_falls_back_to_remote_snapshot(fake_redis_server):
+    ops = _make_ops(fake_redis_server)
+    _seed_hl_data(ops)
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_candles",
+        return_value=[
+            {
+                "time": 1710000600000,
+                "open": 65240.0,
+                "high": 65350.0,
+                "low": 65210.0,
+                "close": 65310.0,
+                "volume": 42.0,
+            },
+            {
+                "time": 1710000900000,
+                "open": 65310.0,
+                "high": 65390.0,
+                "low": 65280.0,
+                "close": 65360.0,
+                "volume": 28.0,
+            },
+        ],
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/market/BTC/candles?timeframe=1m")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["timeframe"] == "1m"
+    assert data["count"] == 2
+    assert data["candles"][-1]["close"] == 65360.0
+
+
+def test_hl_manual_order_fills_in_paper_mode(fake_redis_server):
+    ops = _make_ops(fake_redis_server)
+    _seed_hl_data(ops)
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ):
+        client = TestClient(app)
+        response = client.post(
+            "/api/hl/orders",
+            json={
+                "symbol": "BTC",
+                "side": "buy",
+                "orderType": "market",
+                "size": 0.05,
+                "leverage": 3,
+                "mode": "paper",
+            },
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "filled"
+    assert data["executedPrice"] == 65250.0

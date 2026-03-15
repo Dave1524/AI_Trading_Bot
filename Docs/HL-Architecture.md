@@ -132,7 +132,40 @@ The HL track shares infrastructure but is strictly separated from Polymarket age
 
 ---
 
-## 7. Go-Live Gate (HL)
+## 7. Hyperliquid Startup Workflow
+
+For development, the Hyperliquid track runs as a plain Python process alongside the existing Polymarket Docker stack. Redis is the shared message bus.
+
+- **Startup (HL only, Redis already running)**  
+  - `cd /Users/davehamelink/dev/AI_Trading_Bot`  
+  - `./scripts/start_hl.sh [--config config/hyperliquid.yaml] [--capital 10000] [--symbols BTC ETH]`
+  - The script:
+    - Resolves the Python interpreter (prefers `.venv/bin/python`)
+    - Verifies `config/hyperliquid.yaml` exists
+    - Verifies Redis connectivity via `RedisConfig`/`RedisClient`
+    - Starts `scripts/run_hl.py` in **paper mode** on **testnet** in the background
+    - Writes a PID to `.hl/hl_agent.pid` and logs to `logs/hl_agent.log`
+
+- **Stop HL agent**  
+  - `./scripts/start_hl.sh --stop`  
+  - Reads `.hl/hl_agent.pid`, sends `SIGTERM` to the process, and cleans up the PID file (stale PID files are handled gracefully).
+
+- **Coexistence with Polymarket stack**
+  - Polymarket stack: `./scripts/start.sh` (Docker) → agents + dashboard API.
+  - HL stack: `./scripts/start_hl.sh` (non-Docker) → `HLTradingAgent` only.
+  - Both share the same Redis instance and **do not** share keys except for the global `system:data_stale` safety flag.
+
+Recommended shell aliases (optional, in your shell profile):
+
+- `HCD='cd /Users/davehamelink/dev/AI_Trading_Bot'`
+- `Hstart='HCD && ./scripts/start_hl.sh'`
+- `Hstop='HCD && ./scripts/start_hl.sh --stop'`
+
+This keeps the ergonomics parallel to `Pstart`/`Pstop` while respecting the separation between the HL and Polymarket tracks.
+
+---
+
+## 8. Go-Live Gate (HL)
 
 Before enabling live HL order placement:
 

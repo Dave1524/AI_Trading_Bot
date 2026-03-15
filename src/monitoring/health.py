@@ -45,6 +45,10 @@ class HealthChecker:
         except Exception:
             logger.warning("HealthChecker: failed to read ws stats", exc_info=True)
             ws_connected = False
+        try:
+            self._ops.string_set("hl:ws:connected", "1" if ws_connected else "0")
+        except Exception:
+            logger.warning("HealthChecker: failed to write hl:ws:connected", exc_info=True)
 
         # Data freshness
         try:

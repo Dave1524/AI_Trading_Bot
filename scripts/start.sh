@@ -64,10 +64,33 @@ done
 # --stop shortcut
 # ──────────────────────────────────────────────────
 if [[ "$DO_STOP" == "yes" ]]; then
-  echo -e "\n${BOLD}Stopping all PolyScalper AI containers...${RESET}\n"
+  echo -e "\n${BOLD}Stopping all PolyScalper AI services...${RESET}\n"
   cd "$PROJECT_ROOT"
+
+  # Stop HL agent if running
+  HL_PID_FILE="$PROJECT_ROOT/.hl/hl_agent.pid"
+  if [[ -f "$HL_PID_FILE" ]]; then
+    HL_PID="$(cat "$HL_PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$HL_PID" ]] && kill -0 "$HL_PID" 2>/dev/null; then
+      info "Stopping Hyperliquid agent (PID $HL_PID)..."
+      kill "$HL_PID" 2>/dev/null || true
+      for _ in {1..10}; do
+        kill -0 "$HL_PID" 2>/dev/null || break
+        sleep 1
+      done
+      if kill -0 "$HL_PID" 2>/dev/null; then
+        warn "HL agent PID $HL_PID did not exit — sending SIGKILL"
+        kill -9 "$HL_PID" 2>/dev/null || true
+      fi
+      ok "Hyperliquid agent stopped"
+    else
+      info "HL PID file found but process not running — cleaning up"
+    fi
+    rm -f "$HL_PID_FILE"
+  fi
+
   docker compose down
-  echo -e "\n${GREEN}All containers stopped.${RESET}\n"
+  echo -e "\n${GREEN}All services stopped.${RESET}\n"
   exit 0
 fi
 
@@ -188,7 +211,7 @@ fi
 # PRE-FLIGHT CHECKS
 # ──────────────────────────────────────────────────
 echo ""
-echo -e "${BOLD}[1/4] Checking prerequisites...${RESET}"
+echo -e "${BOLD}[1/5] Checking prerequisites...${RESET}"
 
 # 1. Docker daemon
 if ! docker info &>/dev/null; then
@@ -221,10 +244,35 @@ cd "$PROJECT_ROOT"
 
 RUNNING_COUNT=$(docker compose ps --filter "status=running" --quiet 2>/dev/null | wc -l | tr -d ' ')
 if [[ "$RUNNING_COUNT" -gt 0 ]]; then
-  ok "Containers already running ($RUNNING_COUNT services) — skipping startup"
+  ok "Containers already running ($RUNNING_COUNT services) — skipping Docker startup"
+
+  # Still ensure HL agent is running
+  HL_PID_FILE="$PROJECT_ROOT/.hl/hl_agent.pid"
+  HL_RUNNING=no
+  if [[ -f "$HL_PID_FILE" ]]; then
+    EXISTING_HL_PID="$(cat "$HL_PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$EXISTING_HL_PID" ]] && kill -0 "$EXISTING_HL_PID" 2>/dev/null; then
+      ok "Hyperliquid agent already running (PID $EXISTING_HL_PID)"
+      HL_RUNNING=yes
+    else
+      rm -f "$HL_PID_FILE"
+    fi
+  fi
+  if [[ "$HL_RUNNING" == "no" && -f "$PROJECT_ROOT/config/hyperliquid.yaml" ]]; then
+    mkdir -p "$PROJECT_ROOT/.hl" "$PROJECT_ROOT/logs"
+    set +e
+    env PYTHONPATH="src" "$PYTHON" "$SCRIPT_DIR/run_hl.py" \
+      --config "config/hyperliquid.yaml" --capital 10000 \
+      >>"$PROJECT_ROOT/logs/hl_agent.log" 2>&1 &
+    HL_PID=$!
+    set -e
+    echo "$HL_PID" > "$HL_PID_FILE"
+    ok "Hyperliquid agent started (PID $HL_PID)"
+  fi
+
   echo ""
   if [[ "$LAUNCH_TUI" == "yes" ]]; then
-    echo -e "${BOLD}[4/4] Launching terminal dashboard...${RESET}"
+    echo -e "${BOLD}Launching terminal dashboard...${RESET}"
     exec "$PYTHON" "$SCRIPT_DIR/tui_dashboard.py"
   else
     info "Dashboard API:  http://localhost:8000"
@@ -237,7 +285,7 @@ fi
 # STARTUP SEQUENCE
 # ──────────────────────────────────────────────────
 echo ""
-echo -e "${BOLD}[2/4] Starting Docker services...${RESET}"
+echo -e "${BOLD}[2/5] Starting Docker services...${RESET}"
 # --build only when explicitly requested or when no image exists yet (first run)
 IMAGE_EXISTS=$(docker images -q polyscalper 2>/dev/null || docker compose images -q 2>/dev/null | head -1)
 if [[ "$FORCE_BUILD" == "yes" || -z "$IMAGE_EXISTS" ]]; then
@@ -288,7 +336,7 @@ done
 # WAIT FOR AGENT HEARTBEATS
 # ──────────────────────────────────────────────────
 echo ""
-echo -e "${BOLD}[3/4] Waiting for agents to report heartbeats...${RESET}"
+echo -e "${BOLD}[3/5] Waiting for agents to report heartbeats...${RESET}"
 
 AGENTS=(data_pipeline ta risk executor narrative learner)
 TIMEOUT_AGENTS=30
@@ -319,17 +367,59 @@ while true; do
 done
 
 # ──────────────────────────────────────────────────
+# START HYPERLIQUID AGENT
+# ──────────────────────────────────────────────────
+echo ""
+echo -e "${BOLD}[4/5] Starting Hyperliquid agent...${RESET}"
+
+HL_PID_DIR="$PROJECT_ROOT/.hl"
+HL_PID_FILE="$HL_PID_DIR/hl_agent.pid"
+HL_LOG_DIR="$PROJECT_ROOT/logs"
+HL_LOG_FILE="$HL_LOG_DIR/hl_agent.log"
+HL_CONFIG="config/hyperliquid.yaml"
+
+mkdir -p "$HL_PID_DIR" "$HL_LOG_DIR"
+
+HL_ALREADY_RUNNING=no
+if [[ -f "$HL_PID_FILE" ]]; then
+  EXISTING_HL_PID="$(cat "$HL_PID_FILE" 2>/dev/null || true)"
+  if [[ -n "$EXISTING_HL_PID" ]] && kill -0 "$EXISTING_HL_PID" 2>/dev/null; then
+    ok "Hyperliquid agent already running (PID $EXISTING_HL_PID)"
+    HL_ALREADY_RUNNING=yes
+  else
+    rm -f "$HL_PID_FILE"
+  fi
+fi
+
+if [[ "$HL_ALREADY_RUNNING" == "no" ]]; then
+  if [[ -f "$PROJECT_ROOT/$HL_CONFIG" ]]; then
+    set +e
+    env PYTHONPATH="src" "$PYTHON" "$SCRIPT_DIR/run_hl.py" \
+      --config "$HL_CONFIG" --capital 10000 \
+      >>"$HL_LOG_FILE" 2>&1 &
+    HL_PID=$!
+    set -e
+    echo "$HL_PID" > "$HL_PID_FILE"
+    ok "Hyperliquid agent started (PID $HL_PID)"
+    info "Logs: $HL_LOG_FILE"
+  else
+    warn "HL config not found at $HL_CONFIG — skipping Hyperliquid agent"
+  fi
+fi
+
+# ──────────────────────────────────────────────────
 # LAUNCH TUI
 # ──────────────────────────────────────────────────
 echo ""
 if [[ "$LAUNCH_TUI" == "yes" ]]; then
-  echo -e "${BOLD}[4/4] Launching terminal dashboard...${RESET}"
+  echo -e "${BOLD}[5/5] Launching terminal dashboard...${RESET}"
   echo ""
   exec "$PYTHON" "$SCRIPT_DIR/tui_dashboard.py"
 else
-  echo -e "${BOLD}[4/4] System running.${RESET}"
+  echo -e "${BOLD}[5/5] System running.${RESET}"
   info "Dashboard API:  http://localhost:8000"
   info "Run TUI:        $PYTHON scripts/tui_dashboard.py"
   info "View logs:      ./scripts/start.sh --logs <agent>"
+  info "HL logs:        tail -f logs/hl_agent.log"
   info "Stop all:       ./scripts/start.sh --stop"
 fi

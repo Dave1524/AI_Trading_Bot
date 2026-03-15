@@ -1,0 +1,148 @@
+import { create } from 'zustand'
+
+import type {
+  HLAccountState,
+  HLChartMarker,
+  HLEventLogEntry,
+  HLMarketSnapshot,
+  HLOpenOrder,
+  HLOrderBook,
+  HLPositionState,
+  HLRecentTrade,
+  HLSignalSummary,
+  HLSnapshotResponse,
+  HLSystemStatus,
+  HLTimeframe,
+  HLTopBarState,
+} from '../types/hyperliquid'
+
+type ConnectionState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
+
+type SessionStore = {
+  selectedSymbol: string
+  selectedTimeframe: HLTimeframe
+  mobilePanel: 'chart' | 'orderBook' | 'position' | 'signals' | 'orders' | 'logs'
+  connection: ConnectionState
+  lastSyncAt: number | null
+  setSelectedSymbol: (symbol: string) => void
+  setSelectedTimeframe: (timeframe: HLTimeframe) => void
+  setMobilePanel: (panel: SessionStore['mobilePanel']) => void
+  setConnection: (connection: ConnectionState) => void
+  setLastSyncAt: (lastSyncAt: number) => void
+}
+
+type MarketStore = {
+  topBar: HLTopBarState | null
+  market: HLMarketSnapshot | null
+  chartMarkers: HLChartMarker[]
+  setMarketState: (payload: Pick<MarketStore, 'topBar' | 'market' | 'chartMarkers'>) => void
+}
+
+type OrderBookStore = {
+  orderBook: HLOrderBook | null
+  setOrderBook: (orderBook: HLOrderBook) => void
+}
+
+type TradesStore = {
+  recentTrades: HLRecentTrade[]
+  openOrders: HLOpenOrder[]
+  eventLog: HLEventLogEntry[]
+  setTradeState: (payload: Pick<TradesStore, 'recentTrades' | 'openOrders' | 'eventLog'>) => void
+}
+
+type AccountStore = {
+  account: HLAccountState | null
+  position: HLPositionState | null
+  setAccountState: (payload: Pick<AccountStore, 'account' | 'position'>) => void
+}
+
+type SignalStore = {
+  signals: HLSignalSummary | null
+  systemStatus: HLSystemStatus | null
+  setSignalState: (payload: Pick<SignalStore, 'signals' | 'systemStatus'>) => void
+}
+
+export const useSessionStore = create<SessionStore>((set) => ({
+  selectedSymbol: 'BTC',
+  selectedTimeframe: '5m',
+  mobilePanel: 'chart',
+  connection: 'idle',
+  lastSyncAt: null,
+  setSelectedSymbol: (selectedSymbol) => set({ selectedSymbol }),
+  setSelectedTimeframe: (selectedTimeframe) => set({ selectedTimeframe }),
+  setMobilePanel: (mobilePanel) => set({ mobilePanel }),
+  setConnection: (connection) => set({ connection }),
+  setLastSyncAt: (lastSyncAt) => set({ lastSyncAt }),
+}))
+
+export const useMarketStore = create<MarketStore>((set) => ({
+  topBar: null,
+  market: null,
+  chartMarkers: [],
+  setMarketState: (payload) => set(payload),
+}))
+
+export const useOrderBookStore = create<OrderBookStore>((set) => ({
+  orderBook: null,
+  setOrderBook: (orderBook) => set({ orderBook }),
+}))
+
+export const useTradesStore = create<TradesStore>((set) => ({
+  recentTrades: [],
+  openOrders: [],
+  eventLog: [],
+  setTradeState: (payload) => set(payload),
+}))
+
+export const useAccountStore = create<AccountStore>((set) => ({
+  account: null,
+  position: null,
+  setAccountState: (payload) => set(payload),
+}))
+
+export const useSignalStore = create<SignalStore>((set) => ({
+  signals: null,
+  systemStatus: null,
+  setSignalState: (payload) => set(payload),
+}))
+
+export function applyHyperliquidSnapshot(snapshot: HLSnapshotResponse) {
+  useSessionStore.setState({
+    selectedSymbol: snapshot.symbol,
+    lastSyncAt: Date.now(),
+  })
+  useMarketStore.getState().setMarketState({
+    topBar: snapshot.topBar,
+    market: snapshot.market,
+    chartMarkers: snapshot.chartMarkers,
+  })
+  useOrderBookStore.getState().setOrderBook(snapshot.orderBook)
+  useTradesStore.getState().setTradeState({
+    recentTrades: snapshot.recentTrades,
+    openOrders: snapshot.openOrders,
+    eventLog: snapshot.eventLog,
+  })
+  useAccountStore.getState().setAccountState({
+    account: snapshot.account,
+    position: snapshot.position,
+  })
+  useSignalStore.getState().setSignalState({
+    signals: snapshot.signals,
+    systemStatus: snapshot.systemStatus,
+  })
+}
+
+export function resetHyperliquidStores() {
+  useMarketStore.setState({ topBar: null, market: null, chartMarkers: [] })
+  useOrderBookStore.setState({ orderBook: null })
+  useTradesStore.setState({ recentTrades: [], openOrders: [], eventLog: [] })
+  useAccountStore.setState({ account: null, position: null })
+  useSignalStore.setState({ signals: null, systemStatus: null })
+  useSessionStore.setState({
+    selectedSymbol: 'BTC',
+    selectedTimeframe: '5m',
+    mobilePanel: 'chart',
+    connection: 'idle',
+    lastSyncAt: null,
+  })
+}

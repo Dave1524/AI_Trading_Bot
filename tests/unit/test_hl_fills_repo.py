@@ -1,0 +1,347 @@
+"""Unit tests for HL fills SQLite persistence (hl-fills-sqlite-persistence brief)."""
+from __future__ import annotations
+
+import time
+from unittest.mock import MagicMock
+
+import fakeredis
+import pytest
+
+from config.schema import RedisConfig
+from redis_layer.client import RedisClient
+from redis_layer.operations import RedisOperations
+from storage import hl_fills_repo
+from storage.database import DatabaseManager
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mem_db() -> DatabaseManager:
+    """In-memory DatabaseManager with hl_fills table initialized."""
+    db = DatabaseManager(":memory:")
+    hl_fills_repo.initialize(db)
+    return db
+
+
+def _make_fill(
+    trade_id: str = "trade_001",
+    symbol: str = "BTC",
+    side: str = "LONG",
+    filled_ts: float | None = None,
+    setup_id: str = "trend_continuation",
+) -> dict:
+    return {
+        "trade_id": trade_id,
+        "symbol": symbol,
+        "side": side,
+        "size": "0.1",
+        "fill_px": "50000.0",
+        "slippage_bps": "5.0",
+        "setup_id": setup_id,
+        "confidence": "0.7",
+        "exchange_ts": str(int(time.time() * 1000)),
+        "filled_ts": str(filled_ts if filled_ts is not None else time.time()),
+        "capital_usd": "10000.0",
+    }
+
+
+def _make_redis_ops() -> RedisOperations:
+    fake_server = fakeredis.FakeServer()
+    client = RedisClient(RedisConfig())
+    client._client = fakeredis.FakeRedis(server=fake_server, decode_responses=True)
+    client._connected = True
+    return RedisOperations(client)
+
+
+_DEFAULT_RISK_CONFIG = {
+    "daily_loss_cap_pct": 0.03,
+    "max_position_pct": 0.05,
+    "max_total_exposure_pct": 0.20,
+    "cooldown_sec": 300,
+    "max_consecutive_rejects": 5,
+    "max_slippage_breaches_in_window": 3,
+    "slippage_window": 10,
+    "max_ws_disconnects_in_window": 3,
+    "ws_disconnect_window_sec": 60,
+}
+
+
+# ---------------------------------------------------------------------------
+# Table initialization
+# ---------------------------------------------------------------------------
+
+
+def test_initialize_creates_table() -> None:
+    db = DatabaseManager(":memory:")
+    hl_fills_repo.initialize(db)
+    cursor = db.execute("PRAGMA table_info(hl_fills)")
+    cols = {row[1] for row in cursor.fetchall()}
+    assert "id" in cols
+    assert "trade_id" in cols
+    assert "ts" in cols
+    assert "symbol" in cols
+    assert "side" in cols
+    assert "size" in cols
+    assert "fill_px" in cols
+    assert "slippage_bps" in cols
+    assert "setup_id" in cols
+    assert "confidence" in cols
+    assert "exchange_ts" in cols
+    assert "capital_usd" in cols
+    assert "pnl_usd" in cols
+    assert "created_at" in cols
+
+
+def test_initialize_is_idempotent() -> None:
+    """Calling initialize() twice must not raise."""
+    db = DatabaseManager(":memory:")
+    hl_fills_repo.initialize(db)
+    hl_fills_repo.initialize(db)  # should not raise
+
+
+# ---------------------------------------------------------------------------
+# Insert and get
+# ---------------------------------------------------------------------------
+
+
+def test_insert_and_get(mem_db: DatabaseManager) -> None:
+    fill = _make_fill()
+    hl_fills_repo.insert_hl_fill(mem_db, fill)
+    mem_db.commit()
+
+    rows = hl_fills_repo.get_hl_fills(mem_db)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["trade_id"] == fill["trade_id"]
+    assert row["symbol"] == fill["symbol"]
+    assert row["side"] == fill["side"]
+    assert row["fill_px"] == pytest.approx(50000.0)
+    assert row["slippage_bps"] == pytest.approx(5.0)
+    assert row["setup_id"] == fill["setup_id"]
+    assert row["confidence"] == pytest.approx(0.7)
+    assert row["capital_usd"] == pytest.approx(10000.0)
+    assert row["pnl_usd"] is None  # NULL at insert time
+
+
+def test_insert_idempotent(mem_db: DatabaseManager) -> None:
+    """INSERT OR IGNORE — same trade_id results in exactly one row."""
+    fill = _make_fill()
+    hl_fills_repo.insert_hl_fill(mem_db, fill)
+    hl_fills_repo.insert_hl_fill(mem_db, fill)
+    mem_db.commit()
+
+    rows = hl_fills_repo.get_hl_fills(mem_db)
+    assert len(rows) == 1
+
+
+# ---------------------------------------------------------------------------
+# since_ts filter
+# ---------------------------------------------------------------------------
+
+
+def test_get_since_ts_filter(mem_db: DatabaseManager) -> None:
+    now = time.time()
+    old_ts = now - 200.0   # 200 s ago
+    new_ts = now           # now
+
+    hl_fills_repo.insert_hl_fill(mem_db, _make_fill(trade_id="old", filled_ts=old_ts))
+    hl_fills_repo.insert_hl_fill(mem_db, _make_fill(trade_id="new", filled_ts=new_ts))
+    mem_db.commit()
+
+    # cutoff at 100 s ago (ms) — only "new" should pass
+    cutoff_ms = int((now - 100.0) * 1000)
+    rows = hl_fills_repo.get_hl_fills(mem_db, since_ts=cutoff_ms)
+    assert len(rows) == 1
+    assert rows[0]["trade_id"] == "new"
+
+
+# ---------------------------------------------------------------------------
+# limit
+# ---------------------------------------------------------------------------
+
+
+def test_get_limit(mem_db: DatabaseManager) -> None:
+    for i in range(5):
+        hl_fills_repo.insert_hl_fill(mem_db, _make_fill(trade_id=f"trade_{i:03d}"))
+    mem_db.commit()
+
+    rows = hl_fills_repo.get_hl_fills(mem_db, limit=2)
+    assert len(rows) == 2
+
+
+# ---------------------------------------------------------------------------
+# by_symbol grouping
+# ---------------------------------------------------------------------------
+
+
+def test_by_symbol_grouping(mem_db: DatabaseManager) -> None:
+    for i in range(3):
+        hl_fills_repo.insert_hl_fill(mem_db, _make_fill(trade_id=f"btc_{i}", symbol="BTC"))
+    for i in range(2):
+        hl_fills_repo.insert_hl_fill(mem_db, _make_fill(trade_id=f"eth_{i}", symbol="ETH"))
+    mem_db.commit()
+
+    rows = hl_fills_repo.get_hl_fills_by_symbol(mem_db)
+    symbols = {r["symbol"] for r in rows}
+    assert symbols == {"BTC", "ETH"}
+
+    btc_row = next(r for r in rows if r["symbol"] == "BTC")
+    assert btc_row["fills"] == 3
+
+
+# ---------------------------------------------------------------------------
+# by_setup grouping
+# ---------------------------------------------------------------------------
+
+
+def test_by_setup_grouping(mem_db: DatabaseManager) -> None:
+    for i in range(2):
+        hl_fills_repo.insert_hl_fill(
+            mem_db, _make_fill(trade_id=f"trend_{i}", setup_id="trend_continuation")
+        )
+    for i in range(3):
+        hl_fills_repo.insert_hl_fill(
+            mem_db, _make_fill(trade_id=f"mean_{i}", setup_id="mean_reversion")
+        )
+    mem_db.commit()
+
+    rows = hl_fills_repo.get_hl_fills_by_setup(mem_db)
+    setups = {r["setup_id"] for r in rows}
+    assert setups == {"trend_continuation", "mean_reversion"}
+
+    mr_row = next(r for r in rows if r["setup_id"] == "mean_reversion")
+    assert mr_row["fills"] == 3
+
+
+# ---------------------------------------------------------------------------
+# Performance summary structure
+# ---------------------------------------------------------------------------
+
+
+def test_performance_summary_structure(mem_db: DatabaseManager) -> None:
+    summary = hl_fills_repo.get_hl_performance_summary(mem_db)
+    assert "total_fills" in summary
+    assert "avg_slippage_bps" in summary
+    assert "total_pnl_usd" in summary
+    assert "by_symbol" in summary
+    assert "by_setup" in summary
+    # Empty table → zero fills
+    assert summary["total_fills"] == 0
+
+
+# ---------------------------------------------------------------------------
+# OMS integration: writes to SQLite
+# ---------------------------------------------------------------------------
+
+
+def test_oms_writes_to_sqlite(mem_db: DatabaseManager) -> None:
+    """OMS constructed with db= must persist fills to hl_fills."""
+    from domain.types import Side
+    from execution.oms import OrderManagementSystem
+    from execution.paper_sim import PaperSim
+    from risk.hl_circuit_breakers import HLCircuitBreaker
+    from risk.hl_kill_switch import HLKillSwitch
+    from risk.hl_limits import HLRiskLimits
+    from strategy.base import Signal
+
+    redis_ops = _make_redis_ops()
+
+    paper_sim = MagicMock(spec=PaperSim)
+    paper_result = MagicMock()
+    paper_result.filled = True
+    paper_result.filled_size = 0.1
+    paper_result.avg_px = 50000.0
+    paper_result.slippage_bps = 5.0
+    paper_result.reject_reason = None
+    paper_sim.fill.return_value = paper_result
+
+    oms = OrderManagementSystem(
+        paper_sim=paper_sim,
+        risk_limits=HLRiskLimits(_DEFAULT_RISK_CONFIG),
+        kill_switch=HLKillSwitch(redis_ops),
+        circuit_breaker=HLCircuitBreaker(redis_ops, _DEFAULT_RISK_CONFIG),
+        redis_ops=redis_ops,
+        capital_usd=10_000.0,
+        db=mem_db,
+    )
+
+    # size_usd = 0.001 * 50005 = ~50 < max_position_pct (5% of 10k = 500)
+    signal = Signal(
+        symbol="BTC",
+        side=Side.LONG,
+        size=0.001,
+        confidence=0.7,
+        setup_id="trend_continuation",
+        exchange_ts=int(time.time() * 1000),
+    )
+    l2 = {"bids": [[50000.0, 1.0]], "asks": [[50010.0, 1.0]]}
+
+    result = oms.submit(signal, l2_snapshot=l2, oracle_px=50005.0)
+    assert result.filled
+
+    rows = hl_fills_repo.get_hl_fills(mem_db)
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "BTC"
+    assert rows[0]["side"] == "LONG"
+
+
+# ---------------------------------------------------------------------------
+# OMS integration: SQLite error must not crash submit()
+# ---------------------------------------------------------------------------
+
+
+def test_oms_sqlite_error_doesnt_crash() -> None:
+    """A broken DB must not prevent OMS from returning a FillResult."""
+    from domain.types import Side
+    from execution.oms import FillResult, OrderManagementSystem
+    from execution.paper_sim import PaperSim
+    from risk.hl_circuit_breakers import HLCircuitBreaker
+    from risk.hl_kill_switch import HLKillSwitch
+    from risk.hl_limits import HLRiskLimits
+    from strategy.base import Signal
+
+    redis_ops = _make_redis_ops()
+
+    paper_sim = MagicMock(spec=PaperSim)
+    paper_result = MagicMock()
+    paper_result.filled = True
+    paper_result.filled_size = 0.1
+    paper_result.avg_px = 50000.0
+    paper_result.slippage_bps = 5.0
+    paper_result.reject_reason = None
+    paper_sim.fill.return_value = paper_result
+
+    # Broken DB — every call raises
+    broken_db = MagicMock(spec=DatabaseManager)
+    broken_db.execute.side_effect = Exception("disk is full")
+    broken_db.commit.side_effect = Exception("disk is full")
+
+    oms = OrderManagementSystem(
+        paper_sim=paper_sim,
+        risk_limits=HLRiskLimits(_DEFAULT_RISK_CONFIG),
+        kill_switch=HLKillSwitch(redis_ops),
+        circuit_breaker=HLCircuitBreaker(redis_ops, _DEFAULT_RISK_CONFIG),
+        redis_ops=redis_ops,
+        capital_usd=10_000.0,
+        db=broken_db,
+    )
+
+    # size_usd = 0.001 * 50005 = ~50 < max_position_pct (5% of 10k = 500)
+    signal = Signal(
+        symbol="BTC",
+        side=Side.LONG,
+        size=0.001,
+        confidence=0.7,
+        setup_id="trend_continuation",
+        exchange_ts=int(time.time() * 1000),
+    )
+    l2 = {"bids": [[50000.0, 1.0]], "asks": [[50010.0, 1.0]]}
+
+    result = oms.submit(signal, l2_snapshot=l2, oracle_px=50005.0)
+    # fill must succeed — SQLite failure is swallowed
+    assert isinstance(result, FillResult)
+    assert result.filled

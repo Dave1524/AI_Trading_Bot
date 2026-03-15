@@ -64,10 +64,11 @@ def test_unknown_symbol_raises_key_error(hl_meta):
 
 # --- load_meta behaviour ---
 
-def test_load_meta_calls_post_exactly_once(mock_resp):
+def test_load_meta_calls_post_twice(mock_resp):
+    # load_meta now makes two calls: one for "meta" and one for "allMids"
     with patch("venues.hyperliquid.meta.requests.post", return_value=mock_resp) as mock_post:
         load_meta("https://api.hyperliquid.xyz/info")
-    assert mock_post.call_count == 1
+    assert mock_post.call_count == 2
 
 
 def test_load_meta_raises_on_request_exception():
@@ -98,7 +99,13 @@ def test_load_meta_raises_on_http_error():
 
 # --- HLConfig ---
 
-def test_load_hl_config_testnet_defaults_false():
+def test_load_hl_config_testnet_is_false():
+    """Config has testnet=False (mainnet) to ensure candle/activeAssetCtx data is available.
+
+    Was previously testnet=True; changed because testnet does not deliver candle
+    or activeAssetCtx streams reliably. Paper mode is enforced at the agent level,
+    not via testnet routing.
+    """
     cfg = load_hl_config("config/hyperliquid.yaml")
     assert cfg.testnet is False
 

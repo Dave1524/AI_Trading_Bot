@@ -202,15 +202,25 @@ class ClobWsClient:
             if raw.strip() == "PONG":
                 return
             data = json.loads(raw)
-            event_type = data.get("event_type")
-            if event_type == "best_bid_ask":
-                self._handle_best_bid_ask(data)
-            elif event_type == "book":
-                self._handle_book(data)
-            elif event_type == "price_change":
-                self._handle_price_change(data)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+            # Polymarket WS sometimes sends a list of events in a single frame
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict):
+                        self._dispatch(item)
+                return
+            if isinstance(data, dict):
+                self._dispatch(data)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as e:
             logger.debug("[CLOB-WS] Parse error: %s", e)
+
+    def _dispatch(self, data: dict) -> None:
+        event_type = data.get("event_type")
+        if event_type == "best_bid_ask":
+            self._handle_best_bid_ask(data)
+        elif event_type == "book":
+            self._handle_book(data)
+        elif event_type == "price_change":
+            self._handle_price_change(data)
 
     def _handle_best_bid_ask(self, data: dict) -> None:
         asset_id = data.get("asset_id")

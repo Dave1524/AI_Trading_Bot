@@ -6,3 +6,5 @@ testnet_api: "https://api.hyperliquid-testnet.xyz/info"
 symbols:
   - BTC
   - ETH
+testnet: false
+

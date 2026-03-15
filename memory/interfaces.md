@@ -758,3 +758,204 @@ HealthChecker(ws_client, redis_ops: RedisOperations, kill_switch: HLKillSwitch)
 
 ## monitoring/__init__.py  [HL-PR-10/2026-03-09]
 Re-exports: HealthChecker, LatencyTracker, MetricsEmitter
+
+---
+
+## risk/hl_limits.py  [HL-PR-09/2026-03-10]
+@dataclass(frozen=True) RiskDecision(approved: bool, reason: str)
+
+HLRiskLimits(config: dict)
+  # Config keys: daily_loss_cap_pct (default 0.03), max_position_pct (default 0.05),
+  #              max_total_exposure_pct (default 0.20)
+  .check_daily_loss(realized_pnl_usd: float, capital_usd: float) → RiskDecision
+    # approved=False + reason="daily_loss_cap" if realized_pnl <= -(daily_loss_cap_pct * capital)
+  .check_position_size(size_usd: float, capital_usd: float) → RiskDecision
+    # approved=False + reason="position_too_large" if size_usd > max_position_pct * capital
+  .check_exposure(open_positions: list, new_size_usd: float, capital_usd: float) → RiskDecision
+    # approved=False + reason="exposure_limit" if total > max_total_exposure_pct * capital
+  NOTE: all methods are fail-safe — never raise; default approved=True on unexpected error
+
+---
+
+## risk/hl_kill_switch.py  [HL-PR-09/2026-03-10]
+HLKillSwitch(redis_ops: RedisOperations)
+  .activate(reason: str) → None    # string_set(hl:kill_switch, "1"); string_set(hl:kill_switch_reason, reason)
+  .deactivate() → None              # string_set(hl:kill_switch, "0")
+  .is_active() → bool               # string_get(hl:kill_switch) == "1"; default False on error
+  .get_reason() → str | None        # string_get(hl:kill_switch_reason)
+
+---
+
+## risk/hl_circuit_breakers.py  [HL-PR-09/2026-03-10]
+HLCircuitBreaker(redis_ops: RedisOperations, config: dict)
+  # Config keys: cooldown_sec (default 300), max_consecutive_rejects (default 5),
+  #              max_slippage_breaches_in_window (default 3)
+  # State stored in Redis hash hl:circuit_breaker:state; persists across restarts
+  .is_tripped() → bool              # True if trip_reason set and not yet cooled down
+  .record_reject() → None           # increments consecutive_rejects; trips if >= max
+  .record_success() → None          # resets consecutive_rejects to 0
+  .record_slippage_breach() → None  # appends timestamp to slippage_history; trips if >= max in window
+  .record_ws_disconnect() → None    # appends timestamp to ws_disconnect_times; trips if >= 3 in 60s
+  .reset() → None                   # clears all state fields in Redis hash
+  NOTE: all methods fail-safe; auto-reset after cooldown_sec on is_tripped() check
+
+---
+
+## risk/hl_sizing.py  [HL-PR-09/2026-03-10]
+compute_size(signal: Signal, capital_usd: float, atr: float | None, config: dict) → float
+  # Signal protocol: requires .price: float
+  # Formula: raw_size = (risk_pct * capital) / (k_atr * atr * price); capped at capital * max_position_pct
+  # Returns 0.0 if atr is None/<=0, price<=0, or on any error
+  # Config keys: risk_pct (default 0.01), k_atr (default 2.0), max_position_pct (default 0.05)
+
+---
+
+## redis_layer/keys.py additions  [HL-PR-09/2026-03-10]
+hl_kill_switch() → str              # hl:kill_switch ("1"=active, "0"=inactive)
+hl_kill_switch_reason() → str       # hl:kill_switch_reason (human-readable string)
+hl_circuit_breaker_state() → str    # hl:circuit_breaker:state (hash with state fields)
+
+---
+
+## agents/hl_agent.py  [HL-PR-16/2026-03-10]
+HLTradingAgent(config: HLConfig, meta: HLMeta, redis_ops: RedisOperations,
+               risk_config: dict, strategy_config: dict,
+               capital_usd: float = 10_000.0, paper_mode: bool = True)
+  # Raises NotImplementedError immediately if paper_mode=False
+  # Builds: HLKillSwitch, HLCircuitBreaker, HLRiskLimits, PaperSim, OrderManagementSystem,
+  #         OnlineFeatureEngine, per-symbol strategy instances (Trend+MeanRev+Breakout),
+  #         HLWebSocketClient, MetricsEmitter, LatencyTracker, HealthChecker
+  .run() → None  (async)
+    # Subscribes WS to l2Book + candle per symbol; starts reconnect loop + health_loop task
+    # Loops until kill_switch.is_active() or CancelledError/KeyboardInterrupt
+    # Cleanup: health_task.cancel(); ws.disconnect()
+  ._on_message(raw_event, snapshot: bool = False) → None
+    # WS callback: feature_engine.on_event() → _on_bar_close if Candle(M1)
+    # Records e2e latency via LatencyTracker.record("e2e", ms)
+  ._on_bar_close(symbol: str) → None
+    # feature_engine.get_snapshot(symbol) → each strategy.on_bar(features)
+    # For non-None signals: compute_size() overrides Signal.size (0.0 during ATR warmup)
+    # publish_signal() → OMS.submit() → metrics.increment(fills/rejects)
+    # If reject_reason=="circuit_breaker": kill_switch.activate("circuit_breaker_tripped")
+  ._health_loop() → None  (async)
+    # HealthChecker.check() every 60s; logs WARNING if ws_connected=False or data_fresh=False
+
+## scripts/run_hl.py  [HL-PR-16/2026-03-10]
+CLI entry point: python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config PATH] [--capital USD]
+  # Loads HLConfig, bootstraps HLMeta, creates RedisClient + HLTradingAgent, runs asyncio.run(agent.run())
+  # Default: testnet=True, capital=10_000.0
+
+---
+
+## monitoring/alerts.py  [HL-PR-18/2026-03-10]
+@dataclass AlertThresholds(daily_loss_pct_warn=0.015, daily_loss_pct_critical=0.025, ws_disconnect_count_warn=3)
+
+HLAlertSender (ABC)
+  .send(level: str, event: str, message: str, context: dict) → None  [abstract; never raises]
+
+HLLogAlertSender(HLAlertSender)  — always active; logs at WARNING
+HLWebhookAlertSender(HLAlertSender)  — fires POST to HL_ALERT_WEBHOOK_URL if set; fail-safe
+
+AlertManager(thresholds: AlertThresholds | None = None)
+  # Auto-adds HLWebhookAlertSender if HL_ALERT_WEBHOOK_URL env var set at construction time
+  .alert_daily_loss(pct: float, capital: float) → None   # "warning" if < daily_loss_pct_critical, else "critical"
+  .alert_circuit_breaker(reason: str) → None             # level="critical"
+  .alert_kill_switch(reason: str) → None                 # level="critical"
+  .alert_ws_disconnects(count: int) → None               # level="warning"
+  .alert_data_stale(age_sec: float) → None               # level="critical"
+
+---
+
+## execution/oms.py  [HL-PR-18/2026-03-10 — updated]
+OrderManagementSystem.__init__ gains:
+  alert_manager: AlertManager | None = None  (optional last param)
+  # When set: calls alert_manager.alert_kill_switch() on Gate 1 trip
+  #           calls alert_manager.alert_circuit_breaker() on Gate 5 trip
+
+---
+
+## venues/hyperliquid/exchange_client.py  [HL-PR-17/2026-03-10]
+HLExchangeClient(config: HLConfig, private_key: str, nonce_allocator: NonceAllocator, meta: HLMeta)
+  # Raises ValueError if config.testnet=False and HYPERLIQUID_ALLOW_MAINNET not set
+  .place_order(symbol, side: Side, size, price, order_type="Limit", reduce_only=False, cloid=None) → OrderAck
+  .cancel_order(symbol: str, order_id: str) → bool
+  .cancel_all(symbol: str | None = None) → int
+  NOTE: testnet-only; private_key from env HYPERLIQUID_PRIVATE_KEY; eth-account dep required
+
+## execution/nonce.py  [HL-PR-17/2026-03-10]
+NonceAllocator(redis_ops: RedisOperations)
+  REDIS_KEY = "hl:nonce:counter"
+  .next() → int   # atomic INCR; monotonically increasing; bootstrapped to max(counter, now_ms)
+
+## execution/retry.py  [HL-PR-17/2026-03-10]
+RetryOrchestrator(max_retries=3, base_delay_sec=0.5, kill_switch=None)
+  .run(fn: Callable, *args, **kwargs) → Any
+    # RetryableError → retry up to max_retries with base*2^attempt backoff
+    # RejectError → re-raise immediately (0 retries)
+    # RiskStopError → kill_switch.activate(reason) + re-raise (0 retries)
+
+## venues/hyperliquid/meta.py  [HL-PR-17/2026-03-10 — updated]
+load_meta(api_base: str) → HLMeta
+  # Now makes 2 POST calls: "meta" (universe) + "allMids" (price tick inference)
+  # tick_size inferred via _infer_tick_size(mid_price): ≥10k→0.1, ≥100→0.01, else 0.001
+_infer_tick_size(mid_price: float) → float
+
+---
+
+## venues/hyperliquid/ws_client.py  [Fix/2026-03-15 — updated]
+HLWebSocketClient.subscribe(topic: str, coin: str, interval: str | None = None) → None
+  # interval required for "candle" subs (e.g. "1m"); omit for trades/l2Book/bbo
+  # Without interval, HL WS silently drops candle subs → no candle data → strategies never run
+HLWebSocketClient._dispatch_message(raw: dict) → None
+  # Now handles list result from normalize_message: iterates and calls callback once per event
+
+---
+
+## venues/hyperliquid/normalize.py  [Fix/2026-03-15 — updated]
+normalize_message(raw: dict) → list[Trade] | L2Book | Candle | OI | None
+  # trades channel now returns list[Trade] (all items in batch, not just data[0])
+  # all other channels unchanged: single event or None
+
+---
+
+## monitoring/health.py  [Fix/2026-03-15 — updated]
+HealthChecker.check() → dict
+  # Now also writes hl:ws:connected = "1"|"0" to Redis after computing ws_connected
+  # Previously only returned in-memory dict; /monitor hl was always reading nil
+
+## agents/hl_agent.py  [Fix/2026-03-15 — updated]
+HLTradingAgent.run() → None
+  # Now subscribes to "activeAssetCtx" for each symbol (added after l2Book/trades/candle)
+  # Required to receive oracle_px, mark_px, open_interest, funding_rate via OI domain events
+HLTradingAgent._on_message(raw_event, snapshot: bool = False) → None
+  # snapshot=True: feature_engine receives event (seeds initial state); StreamWriter.write() SKIPPED
+  # snapshot=False: both feature_engine and StreamWriter called (normal live data path)
+  # Previously ignored snapshot flag → reconnect snapshot replays flooded trade stream
+
+## features/online.py  [Fix/2026-03-15 — updated]
+OnlineFeatureEngine._on_l2book(event: L2Book) → None
+  # Now calls _write_snapshot(symbol) after updating self._micro
+  # Previously: microstructure only persisted on bar close or OI event
+  # Now: spread_bps/l2_imbalance always fresh in hl:features:{symbol}:latest on every book update
+
+---
+
+## storage/hl_fills_repo.py  [2026-03-15]
+initialize(db: DatabaseManager) → None
+  # Creates hl_fills table + indexes idempotently; safe on every startup
+insert_hl_fill(db: DatabaseManager, fill_dict: dict) → None
+  # INSERT OR IGNORE; keys: trade_id, symbol, side, size, fill_px, slippage_bps,
+  # setup_id, confidence, exchange_ts, filled_ts (→ts), capital_usd
+  # Does NOT commit — caller is responsible
+get_hl_fills(db: DatabaseManager, since_ts: int | None = None, limit: int = 100) → list[dict]
+  # SELECT * ORDER BY ts DESC LIMIT limit; optional WHERE ts >= since_ts
+get_hl_fills_by_symbol(db: DatabaseManager, since_ts: int | None = None) → list[dict]
+  # GROUP BY symbol → {symbol, fills, avg_slip, pnl}
+get_hl_fills_by_setup(db: DatabaseManager, since_ts: int | None = None) → list[dict]
+  # GROUP BY setup_id → {setup_id, fills, avg_slip, pnl}
+get_hl_performance_summary(db: DatabaseManager, since_ts: int | None = None) → dict
+  # {total_fills, avg_slippage_bps, total_pnl_usd, by_symbol, by_setup}
+
+## dashboard_api/routes/hyperliquid.py  [2026-03-15 — additions]
+GET /api/hl/fills?since_ts=<int>&limit=<int>  → list[dict]
+GET /api/hl/fills/summary?since_ts=<int>       → dict

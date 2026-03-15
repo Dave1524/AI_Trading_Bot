@@ -199,7 +199,9 @@ def test_normalize_trade_returns_trade():
         "channel": "trades",
         "data": [{"coin": "BTC", "side": "B", "px": "50000.0", "sz": "0.01", "time": 1700000000000, "tid": 12345}],
     }
-    event = normalize_message(raw)
+    events = normalize_message(raw)
+    assert isinstance(events, list)
+    event = events[0]
     assert isinstance(event, Trade)
     assert event.market == "BTC"
     assert event.price == 50000.0
@@ -214,9 +216,9 @@ def test_normalize_trade_sell_side():
         "channel": "trades",
         "data": [{"coin": "ETH", "side": "A", "px": "2500.0", "sz": "0.1", "time": 1700000001000, "tid": 99}],
     }
-    event = normalize_message(raw)
-    assert isinstance(event, Trade)
-    assert event.side == Side.SHORT
+    events = normalize_message(raw)
+    assert isinstance(events, list)
+    assert events[0].side == Side.SHORT
 
 
 def test_normalize_trade_empty_list_returns_none():
@@ -289,3 +291,24 @@ def test_normalize_active_asset_ctx_returns_oi():
     assert isinstance(event, OI)
     assert event.market == "BTC"
     assert event.open_interest == pytest.approx(12345.67)
+
+
+# ---------------------------------------------------------------------------
+# Regression: Bug 1 — subscribe() must accept and forward interval for candles
+# ---------------------------------------------------------------------------
+
+
+def test_fix_subscribe_candle_includes_interval(config):
+    """Candle subscription must include 'interval' field so HL WS doesn't silently drop it."""
+    client = HLWebSocketClient(config, lambda e, snapshot=False: None)
+    client.subscribe("candle", "BTC", interval="1m")
+    sub = client._subscriptions[0]
+    assert sub == {"type": "candle", "coin": "BTC", "interval": "1m"}
+
+
+def test_fix_subscribe_non_candle_no_interval(config):
+    """Non-candle subscriptions must NOT include 'interval' field."""
+    client = HLWebSocketClient(config, lambda e, snapshot=False: None)
+    client.subscribe("trades", "BTC")
+    sub = client._subscriptions[0]
+    assert "interval" not in sub
