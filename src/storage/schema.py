@@ -185,20 +185,24 @@ ALL_INDEXES = (
 
 HL_FILLS_TABLE = """
 CREATE TABLE IF NOT EXISTS hl_fills (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    trade_id     TEXT UNIQUE NOT NULL,
-    ts           INTEGER NOT NULL,
-    symbol       TEXT NOT NULL,
-    side         TEXT NOT NULL,
-    size         REAL NOT NULL,
-    fill_px      REAL NOT NULL,
-    slippage_bps REAL NOT NULL DEFAULT 0.0,
-    setup_id     TEXT NOT NULL,
-    confidence   REAL NOT NULL,
-    exchange_ts  INTEGER NOT NULL,
-    capital_usd  REAL NOT NULL,
-    pnl_usd      REAL,
-    created_at   REAL NOT NULL
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id              TEXT UNIQUE NOT NULL,
+    ts                    INTEGER NOT NULL,
+    symbol                TEXT NOT NULL,
+    side                  TEXT NOT NULL,
+    size                  REAL NOT NULL,
+    fill_px               REAL NOT NULL,
+    slippage_bps          REAL NOT NULL DEFAULT 0.0,
+    setup_id              TEXT NOT NULL,
+    confidence            REAL NOT NULL,
+    exchange_ts           INTEGER NOT NULL,
+    capital_usd           REAL NOT NULL,
+    pnl_usd               REAL,
+    created_at            REAL NOT NULL,
+    pre_trade_context     TEXT,
+    pre_trade_score       REAL,
+    pre_trade_blocked     INTEGER DEFAULT 0,
+    pre_trade_block_reason TEXT
 );
 """
 
@@ -206,6 +210,14 @@ HL_FILLS_INDEXES: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_hl_fills_ts ON hl_fills(ts);",
     "CREATE INDEX IF NOT EXISTS idx_hl_fills_symbol ON hl_fills(symbol);",
     "CREATE INDEX IF NOT EXISTS idx_hl_fills_setup_id ON hl_fills(setup_id);",
+]
+
+# Migrations for existing hl_fills tables (run when column missing)
+HL_FILLS_MIGRATIONS: list[tuple[str, str]] = [
+    ("pre_trade_context", "ALTER TABLE hl_fills ADD COLUMN pre_trade_context TEXT"),
+    ("pre_trade_score", "ALTER TABLE hl_fills ADD COLUMN pre_trade_score REAL"),
+    ("pre_trade_blocked", "ALTER TABLE hl_fills ADD COLUMN pre_trade_blocked INTEGER DEFAULT 0"),
+    ("pre_trade_block_reason", "ALTER TABLE hl_fills ADD COLUMN pre_trade_block_reason TEXT"),
 ]
 
 # ── Migrations (idempotent ALTER TABLE statements) ──────────────────

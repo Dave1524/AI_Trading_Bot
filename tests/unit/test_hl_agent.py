@@ -376,3 +376,77 @@ class TestActiveAssetCtxSubscription:
         assert "activeAssetCtx" in topics, (
             f"Missing activeAssetCtx subscription — oracle/OI/funding will never arrive. Got: {topics}"
         )
+
+
+# ---------------------------------------------------------------------------
+# BUG-2 regression: SystemClock must be wired in _on_message
+# ---------------------------------------------------------------------------
+
+
+class TestSystemClockWired:
+    def test_fix_clock_attribute_exists_on_agent(self):
+        """HLTradingAgent must expose a _clock attribute (SystemClock).
+
+        Regression for BUG-2: SystemClock was never instantiated in the agent,
+        meaning system:data_stale was never updated on exchange clock skew.
+        """
+        redis_ops = _make_redis_ops()
+        agent = _make_agent(redis_ops)
+        assert hasattr(agent, "_clock"), (
+            "HLTradingAgent must have a _clock (SystemClock) attribute"
+        )
+
+    def test_fix_on_message_sets_data_stale_on_large_skew(self):
+        """_on_message must call SystemClock.update_from_exchange so that
+        system:data_stale is written when clock skew exceeds the threshold.
+
+        Regression for BUG-2: nothing called SystemClock → staleness gate silent.
+        """
+        from domain.events import L2Book
+
+        redis_ops = _make_redis_ops()
+        agent = _make_agent(redis_ops)
+
+        # Feed an event with an ancient exchange_ts (epoch=1ms) → skew >> 500ms
+        ancient_l2 = L2Book(
+            exchange_ts=1,  # 1 ms since epoch — current offset ≈ 1.7 trillion ms
+            market="BTC",
+            bids=[[50_000.0, 1.0]],
+            asks=[[50_001.0, 1.0]],
+        )
+        agent._on_message(ancient_l2, snapshot=False)
+
+        stale = redis_ops._r.get("system:data_stale")
+        assert stale == "1", (
+            "system:data_stale must be '1' when clock skew is detected; "
+            "SystemClock not wired in _on_message"
+        )
+
+
+# ---------------------------------------------------------------------------
+# BUG-3 regression: run_hl.py --testnet must default to False
+# ---------------------------------------------------------------------------
+
+
+class TestRunHlTestnetDefault:
+    def test_fix_run_hl_testnet_default_false(self):
+        """run_hl.py --testnet must default to False so YAML config is respected.
+
+        Regression for BUG-3: default=True forces testnet even when YAML has
+        testnet: false, making it impossible to run mainnet from CLI.
+        """
+        import re
+        import pathlib
+
+        src = pathlib.Path(__file__).parents[2] / "scripts" / "run_hl.py"
+        text = src.read_text()
+        m = re.search(
+            r'add_argument\(\s*["\']--testnet["\'].*?default\s*=\s*(\w+)',
+            text,
+            re.DOTALL,
+        )
+        assert m is not None, "--testnet argument not found in scripts/run_hl.py"
+        assert m.group(1) == "False", (
+            f"--testnet must default to False (found: default={m.group(1)}); "
+            "BUG-3: YAML testnet: false is ignored when CLI always overrides to True"
+        )

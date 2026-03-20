@@ -1,0 +1,201 @@
+"""PreTradeContext and playbook dataclasses for the 9-question framework.
+
+Serialization to/from dict for Redis and JSON. HL track only.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+# Placeholder / default values for "missing" framework fields (Phase 1)
+DEFAULT_NARRATIVE = "unknown"
+DEFAULT_TRIGGER = "strategy_on_bar"
+DEFAULT_KEY_LEVEL = 0.0
+DEFAULT_STOP_LOSS = 0.0
+# FTA zone (low, high); (0, 0) means not set
+DEFAULT_FTA_ZONE: tuple[float, float] = (0.0, 0.0)
+
+
+@dataclass
+class EntryPlaybook:
+    """Entry rules: size, confirmation, scale-in (minimal for Phase 1)."""
+
+    size_pct: float = 0.0
+    confirmations: int = 1
+    scale_in: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "size_pct": self.size_pct,
+            "confirmations": self.confirmations,
+            "scale_in": self.scale_in,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any] | None) -> EntryPlaybook:
+        if not d:
+            return cls()
+        return cls(
+            size_pct=float(d.get("size_pct", 0.0)),
+            confirmations=int(d.get("confirmations", 1)),
+            scale_in=bool(d.get("scale_in", False)),
+        )
+
+
+@dataclass
+class ExitPlaybook:
+    """Exit rules: targets, partials, invalidation (minimal for Phase 1)."""
+
+    targets: list[float] = field(default_factory=list)
+    partials: list[float] = field(default_factory=list)
+    invalidation_price: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "targets": list(self.targets),
+            "partials": list(self.partials),
+            "invalidation_price": self.invalidation_price,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any] | None) -> ExitPlaybook:
+        if not d:
+            return cls()
+        return cls(
+            targets=[float(x) for x in d.get("targets") or []],
+            partials=[float(x) for x in d.get("partials") or []],
+            invalidation_price=float(d.get("invalidation_price", 0.0)),
+        )
+
+
+@dataclass
+class PreTradeContext:
+    """Structured decision object: all 9 framework fields + metadata.
+
+    Populated before order placement; persisted on HL trade records.
+    """
+
+    # Framework fields (9 questions)
+    narrative: str
+    bias: Literal["bullish", "bearish", "neutral"]
+    key_level: float
+    setup_type: str
+    trigger: str
+    fta_zone: tuple[float, float]
+    stop_loss: float
+    entry_rules: EntryPlaybook
+    exit_rules: ExitPlaybook
+
+    # Metadata
+    symbol: str
+    timeframe: str
+    confidence_score: float
+    generated_at: str  # ISO datetime
+    agent_sources: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "narrative": self.narrative,
+            "bias": self.bias,
+            "key_level": self.key_level,
+            "setup_type": self.setup_type,
+            "trigger": self.trigger,
+            "fta_zone": list(self.fta_zone),
+            "stop_loss": self.stop_loss,
+            "entry_rules": self.entry_rules.to_dict(),
+            "exit_rules": self.exit_rules.to_dict(),
+            "symbol": self.symbol,
+            "timeframe": self.timeframe,
+            "confidence_score": self.confidence_score,
+            "generated_at": self.generated_at,
+            "agent_sources": dict(self.agent_sources),
+        }
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> PreTradeContext:
+        fta = d.get("fta_zone")
+        if isinstance(fta, (list, tuple)) and len(fta) >= 2:
+            fta_tuple = (float(fta[0]), float(fta[1]))
+        else:
+            fta_tuple = DEFAULT_FTA_ZONE
+        return cls(
+            narrative=str(d.get("narrative", DEFAULT_NARRATIVE)),
+            bias=_parse_bias(d.get("bias", "neutral")),
+            key_level=float(d.get("key_level", DEFAULT_KEY_LEVEL)),
+            setup_type=str(d.get("setup_type", "")),
+            trigger=str(d.get("trigger", DEFAULT_TRIGGER)),
+            fta_zone=fta_tuple,
+            stop_loss=float(d.get("stop_loss", DEFAULT_STOP_LOSS)),
+            entry_rules=EntryPlaybook.from_dict(d.get("entry_rules")),
+            exit_rules=ExitPlaybook.from_dict(d.get("exit_rules")),
+            symbol=str(d.get("symbol", "")),
+            timeframe=str(d.get("timeframe", "1m")),
+            confidence_score=float(d.get("confidence_score", 0.0)),
+            generated_at=str(d.get("generated_at", "")),
+            agent_sources=dict(d.get("agent_sources") or {}),
+        )
+
+    @classmethod
+    def from_json(cls, s: str) -> PreTradeContext:
+        return cls.from_dict(json.loads(s))
+
+
+def _parse_bias(v: Any) -> Literal["bullish", "bearish", "neutral"]:
+    if isinstance(v, str) and v.lower() in ("bullish", "bearish", "neutral"):
+        return v.lower()
+    return "neutral"
+
+
+def build_context_from_signal(
+    symbol: str,
+    setup_id: str,
+    side: str,
+    confidence: float,
+    exchange_ts: int,
+    features: dict[str, Any] | None = None,
+) -> PreTradeContext:
+    """Build a PreTradeContext from a Signal and optional features (Phase 1 defaults)."""
+    features = features or {}
+    # Bias from side: LONG -> bullish, SHORT -> bearish
+    bias: Literal["bullish", "bearish", "neutral"] = (
+        "bullish" if side.upper() == "LONG" else "bearish" if side.upper() == "SHORT" else "neutral"
+    )
+    # Key level: optional from features (e.g. oracle_px or recent high/low)
+    key_level = float(
+        features.get("oracle_px") or features.get("mark_px") or DEFAULT_KEY_LEVEL
+    )
+    # Trigger: placeholder until strategies emit explicit trigger strings
+    trigger = DEFAULT_TRIGGER
+    # Stop loss: 0 = not set (Phase 1)
+    stop_loss = DEFAULT_STOP_LOSS
+    # FTA: not set in Phase 1
+    fta_zone = DEFAULT_FTA_ZONE
+    # Entry/exit: minimal playbooks
+    entry_rules = EntryPlaybook(size_pct=0.0, confirmations=1, scale_in=False)
+    exit_rules = ExitPlaybook(targets=[], partials=[], invalidation_price=0.0)
+
+    generated_at = datetime.now(timezone.utc).isoformat()
+    agent_sources = {"setup": setup_id, "trigger": "strategy"}
+
+    return PreTradeContext(
+        narrative=DEFAULT_NARRATIVE,
+        bias=bias,
+        key_level=key_level,
+        setup_type=setup_id,
+        trigger=trigger,
+        fta_zone=fta_zone,
+        stop_loss=stop_loss,
+        entry_rules=entry_rules,
+        exit_rules=exit_rules,
+        symbol=symbol,
+        timeframe="1m",
+        confidence_score=confidence,
+        generated_at=generated_at,
+        agent_sources=agent_sources,
+    )

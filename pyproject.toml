@@ -37,3 +37,18 @@ source = ["src"]
 
 [tool.coverage.report]
 fail_under = 80
+
+[tool.ruff]
+src = ["src", "tests"]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "F",      # pyflakes — undefined names, unused imports, redefined
+    "E9",     # syntax errors
+]
+ignore = [
+    "F401",   # unused imports — too noisy during development
+    "F811",   # redefined unused — fixture pattern in tests
+]

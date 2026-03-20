@@ -50,12 +50,15 @@ _DEFAULT_STRATEGY_CONFIG = {
     "spread_cap_bps": 15.0,
     "imbalance_threshold": 0.05,
     "adx_range_max": 20.0,
+    # Pre-trade framework (Phase 2): min filled fields 1-9, blocking=False = LOG-ONLY
+    "pre_trade_min_fields": 5,
+    "pre_trade_blocking": False,
 }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Hyperliquid trading agent")
-    parser.add_argument("--testnet", action="store_true", default=True, help="Use testnet endpoints")
+    parser.add_argument("--testnet", action="store_true", default=False, help="Force testnet endpoints (overrides YAML)")
     parser.add_argument("--symbols", nargs="+", default=None, help="Override tracked symbols")
     parser.add_argument("--config", default="config/hyperliquid.yaml", help="Config YAML path")
     parser.add_argument("--capital", type=float, default=10_000.0, help="Capital in USD")

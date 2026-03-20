@@ -1,4 +1,14 @@
-"""Hyperliquid dashboard routes — normalized terminal contracts and manual paper ticket flow."""
+"""Hyperliquid dashboard routes — normalized terminal contracts and manual paper ticket flow.
+
+Data feeds are aligned with the official Hyperliquid API:
+  https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
+
+- Mark / Oracle / order book / VWAP: REST Info endpoint
+  - allMids (Retrieve mids for all coins) — fallback display price when l2Book unavailable
+  - l2Book (L2 book snapshot) — order book + mid; preferred so terminal matches app.hyperliquid.xyz
+- Candles: REST candleSnapshot (req: coin, interval, startTime, endTime); response t,o,h,l,c,v
+- Config: config/hyperliquid.yaml → mainnet_api (https://api.hyperliquid.xyz/info), testnet flag
+"""
 
 from __future__ import annotations
 
@@ -6,6 +16,7 @@ import asyncio
 import json
 import time
 import uuid
+from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
@@ -55,11 +66,25 @@ class HLOrderRequest(BaseModel):
     limitPrice: float | None = Field(default=None, gt=0)
 
 
+def _hl_config_paths() -> list[Path]:
+    """Paths to try for hyperliquid.yaml (cwd-relative and project-root from this file)."""
+    here = Path(__file__).resolve()
+    # dashboard_api/routes/hyperliquid.py -> project root = here.parent.parent.parent
+    project_root = here.parent.parent.parent
+    return [
+        Path("config/hyperliquid.yaml"),
+        project_root / "config" / "hyperliquid.yaml",
+    ]
+
+
 def _load_hl_config_safe() -> HLConfig | None:
-    try:
-        return load_hl_config("config/hyperliquid.yaml")
-    except Exception:
-        return None
+    for path in _hl_config_paths():
+        try:
+            if path.exists():
+                return load_hl_config(str(path))
+        except Exception:
+            continue
+    return None
 
 
 def _get_redis_ops() -> RedisOperations | None:
@@ -162,6 +187,7 @@ def _load_candles(symbol: str, timeframe: str, limit: int, ops: RedisOperations 
 
 
 def _fetch_remote_candles(symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
+    """Fetch candles from Info API candleSnapshot. Docs: Candle snapshot (type=candleSnapshot, req: coin, interval, startTime, endTime). Response: list of {t,o,h,l,c,v,s,i,n,T}."""
     cfg = _load_hl_config_safe()
     if cfg is None:
         return []
@@ -185,6 +211,7 @@ def _fetch_remote_candles(symbol: str, timeframe: str, limit: int) -> list[dict[
                     "endTime": end_time,
                 },
             },
+            headers=_HL_INFO_HEADERS,
             timeout=10,
         )
         response.raise_for_status()
@@ -221,7 +248,88 @@ def _fetch_remote_candles(symbol: str, timeframe: str, limit: int) -> list[dict[
     return candles[-limit:]
 
 
+# Request headers required by Hyperliquid Info API (Content-Type: application/json)
+_HL_INFO_HEADERS = {"Content-Type": "application/json"}
+
+
+def _fetch_remote_mid(symbol: str) -> float | None:
+    """Fetch mid from Info API allMids. Docs: Retrieve mids for all coins (type=allMids)."""
+    cfg = _load_hl_config_safe()
+    if cfg is None:
+        return None
+    try:
+        response = requests.post(
+            cfg.api_url,
+            json={"type": "allMids"},
+            headers=_HL_INFO_HEADERS,
+            timeout=5,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        return None
+    if isinstance(data, dict) and symbol in data:
+        return _safe_float(data[symbol])
+    return None
+
+
+def _fetch_remote_order_book(symbol: str) -> dict[str, Any] | None:
+    """Fetch L2 from Info API l2Book. Docs: L2 book snapshot (type=l2Book, coin). Response: levels[0]=bids, levels[1]=asks, px/sz/n."""
+    cfg = _load_hl_config_safe()
+    if cfg is None:
+        return None
+    try:
+        response = requests.post(
+            cfg.api_url,
+            json={"type": "l2Book", "coin": symbol},
+            headers=_HL_INFO_HEADERS,
+            timeout=5,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    levels = data.get("levels") or [[], []]
+    # Hyperliquid REST: levels[0]=bids, levels[1]=asks; each item { "px": str, "sz": str, "n": int }
+    def from_rest(side: list) -> list[list[float]]:
+        out: list[list[float]] = []
+        for item in (side or [])[:12]:
+            if isinstance(item, dict):
+                px = _safe_float(item.get("px"))
+                sz = _safe_float(item.get("sz"))
+                if px is not None and sz is not None:
+                    out.append([px, sz])
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                px, sz = _safe_float(item[0]), _safe_float(item[1])
+                if px is not None and sz is not None:
+                    out.append([px, sz])
+        return out
+    bids = from_rest(levels[0] if isinstance(levels, (list, tuple)) and len(levels) > 0 else [])
+    asks = from_rest(levels[1] if isinstance(levels, (list, tuple)) and len(levels) > 1 else [])
+    best_bid = bids[0][0] if bids else None
+    best_ask = asks[0][0] if asks else None
+    spread = (best_ask - best_bid) if best_bid is not None and best_ask is not None else None
+    spread_bps = ((spread / best_bid) * 10_000) if spread is not None and best_bid else None
+
+    def _normalize_side(lev: list[list[float]]) -> list[dict[str, float]]:
+        return [{"price": p, "size": s, "total": s} for p, s in lev]
+
+    return {
+        "bids": _normalize_side(bids),
+        "asks": _normalize_side(asks),
+        "spread": spread,
+        "spreadBps": spread_bps,
+        "lastUpdated": _safe_int(data.get("time")) or int(time.time() * 1000),
+    }
+
+
 def _load_order_book(ops: RedisOperations | None, symbol: str) -> dict[str, Any]:
+    # Prefer REST so order book and price match the exchange (e.g. app.hyperliquid.xyz)
+    rest_book = _fetch_remote_order_book(symbol)
+    if rest_book is not None:
+        return rest_book
     entries = _stream_entries(ops, hl_stream(symbol, "l2book"), count=1)
     if not entries:
         return {"bids": [], "asks": [], "spread": None, "spreadBps": None, "lastUpdated": None}
@@ -428,8 +536,14 @@ def _system_status(ops: RedisOperations | None, feature_snapshot: dict[str, Any]
     }
 
 
-def _top_bar(symbol: str, feature_snapshot: dict[str, Any], candles_1m: list[dict[str, Any]], system_status: dict[str, Any]) -> dict[str, Any]:
-    price = _safe_float(feature_snapshot.get("mark_px"))
+def _top_bar(
+    symbol: str,
+    feature_snapshot: dict[str, Any],
+    candles_1m: list[dict[str, Any]],
+    system_status: dict[str, Any],
+    display_price: float | None = None,
+) -> dict[str, Any]:
+    price = display_price if display_price is not None else _safe_float(feature_snapshot.get("mark_px"))
     if price is None and candles_1m:
         price = candles_1m[-1]["close"]
     high_24h = max((candle["high"] for candle in candles_1m), default=None)
@@ -580,9 +694,18 @@ def _build_snapshot(symbol: str) -> dict[str, Any]:
     feature_snapshot = _latest_feature_snapshot(ops, symbol)
     system_status = _system_status(ops, feature_snapshot)
     order_book = _load_order_book(ops, symbol)
+    # Use REST-derived price so display matches exchange (e.g. app.hyperliquid.xyz).
+    # Prefer: REST order book mid > REST allMids > oracle_px > mark_px (oracle correct when WS mark wrong).
+    rest_mid: float | None = None
+    if order_book.get("bids") and order_book.get("asks"):
+        rest_mid = (order_book["bids"][0]["price"] + order_book["asks"][0]["price"]) / 2.0
+    rest_mid_fallback = _fetch_remote_mid(symbol) if rest_mid is None else None
+    oracle_px = _safe_float(feature_snapshot.get("oracle_px"))
+    mark_px = _safe_float(feature_snapshot.get("mark_px"))
+    display_price = rest_mid if rest_mid is not None else rest_mid_fallback or oracle_px or mark_px
     trades = _load_trade_logs(ops, symbol)
     recent_trades = _load_recent_trades(ops, symbol)
-    position = _current_position(symbol, _safe_float(feature_snapshot.get("mark_px")), trades)
+    position = _current_position(symbol, display_price or mark_px, trades)
     signals = _latest_signal(ops, symbol, feature_snapshot)
     manual_orders = _manual_orders(symbol)
     open_orders = [order for order in manual_orders if order["status"] in {"open", "pending"}]
@@ -593,16 +716,16 @@ def _build_snapshot(symbol: str) -> dict[str, Any]:
         "symbol": symbol,
         "symbols": _load_symbols(),
         "timeframes": list(_DEFAULT_TIMEFRAMES),
-        "topBar": _top_bar(symbol, feature_snapshot, candles_1m, system_status),
+        "topBar": _top_bar(symbol, feature_snapshot, candles_1m, system_status, display_price=display_price),
         "market": {
             "symbol": symbol,
-            "lastPrice": _safe_float(feature_snapshot.get("mark_px")) or (candles_1m[-1]["close"] if candles_1m else None),
-            "spreadBps": _safe_float(feature_snapshot.get("spread_bps")),
+            "lastPrice": display_price or (candles_1m[-1]["close"] if candles_1m else None),
+            "spreadBps": order_book.get("spreadBps") if order_book.get("spread") is not None else _safe_float(feature_snapshot.get("spread_bps")),
             "l2Imbalance": _safe_float(feature_snapshot.get("l2_imbalance")),
-            "vwap1m": _safe_float(feature_snapshot.get("vwap_1m")),
+            "vwap1m": display_price if display_price is not None else _safe_float(feature_snapshot.get("vwap_1m")),
             "ema20": _safe_float(feature_snapshot.get("ema20_1m")),
             "ema50": _safe_float(feature_snapshot.get("ema21_1m")),
-            "updatedTs": _safe_int(feature_snapshot.get("updated_ts_ms")),
+            "updatedTs": order_book.get("lastUpdated") if rest_mid is not None else _safe_int(feature_snapshot.get("updated_ts_ms")),
         },
         "orderBook": order_book,
         "recentTrades": recent_trades,
@@ -711,6 +834,26 @@ def cancel_hl_order(order_id: str) -> dict[str, Any]:
         order["updatedAt"] = int(time.time() * 1000)
         _MANUAL_ORDERS[order_id] = order
         return order
+
+
+@router.get("/hl/status")
+def get_hl_status(symbol: str | None = Query(default=None)) -> dict[str, Any]:
+    """System status: halted/active, circuit breaker, feed latency."""
+    ops = _get_redis_ops()
+    sym = _ensure_symbol(symbol) if symbol else _load_symbols()[0]
+    feature_snapshot = _latest_feature_snapshot(ops, sym)
+    return _system_status(ops, feature_snapshot)
+
+
+@router.get("/hl/meta")
+def get_hl_meta() -> dict[str, Any]:
+    """Asset metadata: tracked symbols, supported timeframes, config."""
+    return {
+        "symbols": _load_symbols(),
+        "timeframes": list(_DEFAULT_TIMEFRAMES),
+        "paperMode": True,
+        "liveModeEnabled": False,
+    }
 
 
 _hl_db_instance: DatabaseManager | None = None

@@ -127,6 +127,8 @@ def test_hl_bootstrap_normalizes_snapshot(fake_redis_server):
     with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
     ):
         client = TestClient(app)
         response = client.get("/api/hl/bootstrap?symbol=BTC")
@@ -200,6 +202,38 @@ def test_hl_market_candles_falls_back_to_remote_snapshot(fake_redis_server):
     assert data["candles"][-1]["close"] == 65360.0
 
 
+def test_hl_status_returns_200(fake_redis_server):
+    """Regression: GET /hl/status must return 200 with automationStatus field."""
+    ops = _make_ops(fake_redis_server)
+    _seed_hl_data(ops)
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/status")
+
+    assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
+    data = response.json()
+    assert "automationStatus" in data, f"Missing 'automationStatus' in response: {data}"
+
+
+def test_hl_meta_returns_symbols(fake_redis_server):
+    """Regression: GET /hl/meta must return 200 with symbols, timeframes fields."""
+    ops = _make_ops(fake_redis_server)
+
+    with patch("dashboard_api.routes.hyperliquid._load_symbols", return_value=["BTC", "ETH"]):
+        client = TestClient(app)
+        response = client.get("/api/hl/meta")
+
+    assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
+    data = response.json()
+    assert "symbols" in data, f"Missing 'symbols' in response: {data}"
+    assert "BTC" in data["symbols"]
+    assert "timeframes" in data
+
+
 def test_hl_manual_order_fills_in_paper_mode(fake_redis_server):
     ops = _make_ops(fake_redis_server)
     _seed_hl_data(ops)
@@ -207,6 +241,8 @@ def test_hl_manual_order_fills_in_paper_mode(fake_redis_server):
     with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
     ):
         client = TestClient(app)
         response = client.post(

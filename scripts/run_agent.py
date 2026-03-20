@@ -87,7 +87,11 @@ def _create_agent(name: str, config, redis_client):
         return NarrativeDetectionAgent(config, redis_client)
     if name == "learner":
         from agents.learner_agent import MetaLearnerAgent
-        return MetaLearnerAgent(config, redis_client)
+        storage_db = None
+        if getattr(config.storage, "enabled", True):
+            storage_db = DatabaseManager(config.storage.sqlite_path)
+            storage_db.initialize()
+        return MetaLearnerAgent(config, redis_client, storage_db=storage_db)
     if name == "strategist":
         from agents.strategist_agent import StrategistAgent
         return StrategistAgent(config, redis_client)

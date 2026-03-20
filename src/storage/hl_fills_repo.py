@@ -10,7 +10,11 @@ import logging
 import time
 
 from storage.database import DatabaseManager
-from storage.schema import HL_FILLS_INDEXES, HL_FILLS_TABLE
+from storage.schema import (
+    HL_FILLS_INDEXES,
+    HL_FILLS_MIGRATIONS,
+    HL_FILLS_TABLE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +24,18 @@ def initialize(db: DatabaseManager) -> None:
     db.execute(HL_FILLS_TABLE)
     for idx in HL_FILLS_INDEXES:
         db.execute(idx)
+    _run_hl_fills_migrations(db)
     db.commit()
+
+
+def _run_hl_fills_migrations(db: DatabaseManager) -> None:
+    """Add pre-trade columns to existing hl_fills tables if missing."""
+    cursor = db.execute("PRAGMA table_info(hl_fills)")
+    existing = {row[1] for row in cursor.fetchall()}
+    for col_name, alter_sql in HL_FILLS_MIGRATIONS:
+        if col_name not in existing:
+            db.execute(alter_sql)
+            logger.info("Migration: added column '%s' to hl_fills table", col_name)
 
 
 def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
@@ -31,17 +46,24 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
     fill_dict keys (matching OMS hl:trade_log hash fields):
         trade_id, symbol, side, size, fill_px, slippage_bps, setup_id,
         confidence, exchange_ts, filled_ts (→ ts as unix ms), capital_usd
+        Optional: pre_trade_context (JSON str), pre_trade_score, pre_trade_blocked, pre_trade_block_reason
     """
     filled_ts_raw = float(fill_dict.get("filled_ts", 0))
     # filled_ts from OMS is unix seconds (float); convert to integer milliseconds
     ts = int(filled_ts_raw * 1000) if filled_ts_raw < 1e12 else int(filled_ts_raw)
 
+    pre_trade_context = fill_dict.get("pre_trade_context")
+    pre_trade_score = fill_dict.get("pre_trade_score")
+    pre_trade_blocked = 1 if fill_dict.get("pre_trade_blocked") in (True, "1", 1) else 0
+    pre_trade_block_reason = fill_dict.get("pre_trade_block_reason") or None
+
     db.execute(
         """
         INSERT OR IGNORE INTO hl_fills
             (trade_id, ts, symbol, side, size, fill_px, slippage_bps,
-             setup_id, confidence, exchange_ts, capital_usd, pnl_usd, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+             setup_id, confidence, exchange_ts, capital_usd, pnl_usd, created_at,
+             pre_trade_context, pre_trade_score, pre_trade_blocked, pre_trade_block_reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
         """,
         (
             fill_dict["trade_id"],
@@ -56,6 +78,10 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
             int(float(fill_dict["exchange_ts"])),
             float(fill_dict["capital_usd"]),
             time.time(),
+            pre_trade_context,
+            float(pre_trade_score) if pre_trade_score is not None else None,
+            pre_trade_blocked,
+            pre_trade_block_reason,
         ),
     )
 

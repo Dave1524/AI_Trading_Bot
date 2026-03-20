@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-integration test-slow test-all test-phase5-uat test-hl test-hl-net coverage lint clean run-local start tui logs migrate
+.PHONY: test test-unit test-integration test-slow test-all test-phase5-uat test-hl test-hl-net coverage lint lint-fix clean run-local start tui logs migrate preflight
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
@@ -48,6 +48,18 @@ test-phase5-uat:
 
 coverage:
 	$(PYTHON) -m pytest tests/ --cov=src --cov-report=term-missing --cov-fail-under=80
+
+# Fast lint — catches undefined names, syntax errors, import issues (~1s)
+lint:
+	$(PYTHON) -m ruff check src/ tests/ --no-fix -q
+
+# Lint with auto-fix
+lint-fix:
+	$(PYTHON) -m ruff check src/ tests/ --fix
+
+# Preflight — verify env before starting work
+preflight:
+	@bash scripts/preflight.sh
 
 # Run all agents locally (requires Redis + venv + .env). Ctrl+C to stop.
 run-local:

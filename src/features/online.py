@@ -45,6 +45,8 @@ class OnlineFeatureEngine:
         self._ta_vals: dict[str, dict] = {}
         self._micro: dict[str, dict] = {}
         self._macro: dict[str, dict] = {}
+        # Last known non-empty L2 snapshot per symbol for paper execution at bar-close
+        self._last_l2_snapshot: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -109,6 +111,20 @@ class OnlineFeatureEngine:
         if symbol in self._macro:
             snapshot.update(self._macro[symbol])
         return snapshot
+
+    def get_l2_snapshot(self, symbol: str) -> dict | None:
+        """Return current L2 book for paper execution: {\"bids\": [[px, sz], ...], \"asks\": ...}.
+
+        Returns the last known non-empty snapshot if the current book is empty (e.g. between
+        L2Book messages at bar-close time or during reconnect gaps).  Returns None only when
+        no L2Book has ever been received for this symbol.
+        """
+        book = self._book.get(symbol)
+        if book is not None and book.bids and book.asks:
+            snapshot = {"bids": list(book.bids), "asks": list(book.asks)}
+            self._last_l2_snapshot[symbol] = snapshot
+            return snapshot
+        return self._last_l2_snapshot.get(symbol)
 
     # ------------------------------------------------------------------
     # Internal handlers

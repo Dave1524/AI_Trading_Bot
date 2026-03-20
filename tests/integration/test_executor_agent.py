@@ -19,7 +19,7 @@ from redis_layer.keys import trade_log as trade_log_key
 from tests.conftest import redis_client, default_config
 
 
-def _seed_ta_signal(redis_ops: RedisOperations, market_id: str, confidence: float = 0.70, ev_bps: float = 10.0) -> None:
+def _seed_ta_signal(redis_ops: RedisOperations, market_id: str, confidence: float = 0.70, ev_bps: float = 250.0) -> None:
     signal = StrategySignal(
         market_state=MarketState.RANGE,
         setup_id="wyckoff_spring",
@@ -79,7 +79,7 @@ class TestExecutorIntegration:
     def test_executor_reads_redis_writes_trade_log(self, redis_client, default_config, redis_ops):
         default_config.data_pipeline.market_ids = ["m1"]
         redis_ops.string_set(system_data_stale(), "0")
-        _seed_ta_signal(redis_ops, "m1", confidence=0.70, ev_bps=10.0)
+        _seed_ta_signal(redis_ops, "m1", confidence=0.70, ev_bps=250.0)
         _seed_risk_approved(redis_ops, max_size_pct=0.003)
         _seed_weights(redis_ops)
         _seed_odds(redis_ops, "m1", mid=0.67)
@@ -160,7 +160,7 @@ class TestExecutorIntegration:
         assert default_config.executor.paper_mode is True
         default_config.data_pipeline.market_ids = ["m1"]
         redis_ops.string_set(system_data_stale(), "0")
-        _seed_ta_signal(redis_ops, "m1", confidence=0.70, ev_bps=10.0)
+        _seed_ta_signal(redis_ops, "m1", confidence=0.70, ev_bps=250.0)
         _seed_risk_approved(redis_ops)
         _seed_weights(redis_ops)
         _seed_odds(redis_ops, "m1", mid=0.67)

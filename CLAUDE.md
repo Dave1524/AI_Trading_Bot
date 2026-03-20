@@ -130,6 +130,55 @@ git branch -d <branch-name>
 
 **Critical rule: commit all in-progress work on master before creating a new worktree.** A worktree starts from HEAD, so any uncommitted changes in the main directory will be absent — causing import errors or test failures in the worktree. Use `wip: <description>` commit messages for incomplete work rather than leaving it uncommitted.
 
+## Contract Quick-Reference (source of truth for enums, constructors, pitfalls)
+
+Before writing code that uses these types, check the actual definitions — do not guess.
+
+### HL Domain (src/domain/types.py)
+```python
+class Side(str, Enum):   LONG = "LONG"   SHORT = "SHORT"  # NOT BUY/SELL
+class Timeframe(str, Enum):   M1 = "M1"   M5 = "M5"   M15 = "M15"
+```
+
+### HL Risk (src/risk/hl_limits.py)
+```python
+HLRiskLimits(config: dict)  # NOT kwargs — pass a dict
+# Config keys: daily_loss_cap_pct=0.03, max_position_pct=0.05, max_total_exposure_pct=0.20
+# Methods return RiskDecision(approved: bool, reason: str) — never raise
+```
+
+### HL Sizing (src/risk/hl_sizing.py)
+```python
+compute_size(signal, capital_usd, atr, config: dict) → float
+# signal must have .price attribute; config keys: risk_pct=0.01, k_atr=2.0, max_position_pct=0.05
+```
+
+### HL OMS (src/execution/oms.py)
+```python
+OrderManagementSystem(paper_sim, risk_limits, kill_switch, circuit_breaker, redis_ops, capital_usd=10_000.0, alert_manager=None)
+.submit(signal, l2_snapshot, oracle_px, mid_px, pre_trade_context=None, pre_trade_score=None) → FillResult
+```
+
+### Polymarket Contracts (src/contracts/__init__.py)
+```python
+class MarketState(Enum): RANGE, TRENDING, VOLATILE, UNKNOWN
+class OrderIntent(Enum): MAKER_LIMIT, TAKER_MARKET
+class TradeOutcome(Enum): WIN, LOSS, SCRATCH, PENDING
+class ExitReasonCode(Enum): PROFIT_TARGET, STOP_LOSS, TIME_EXPIRY, INVALIDATION, MANUAL
+```
+
+### Common Pitfalls
+- `Side.LONG`/`Side.SHORT` — NOT `Side.BUY`/`Side.SELL` (the enum does not have BUY/SELL values)
+- `HLRiskLimits(config_dict)` — NOT `HLRiskLimits(daily_loss_cap_pct=0.03, ...)`
+- `Candle.trades` is `int` (count), not list; `L2Book.bids/asks` are `list[list[float]]`
+- All HL `exchange_ts` are `int` milliseconds, not float seconds
+- `compute_size()` returns `0.0` when ATR is None (warmup) — this is expected, not a bug
+
+### Validation
+- Run `make lint` for fast syntax/import check (~1s)
+- Run `make test-hl` for HL-only tests
+- Run `make test` for full unit + integration
+
 ## Development Rules
 
 - Always reference the Architecture Specs in `Docs/Architecture_Specs/` (SPEC-000–008) and Strategy Specs in `Docs/Strategy_Specs/` (STRAT-001–005) when implementing features
@@ -170,6 +219,9 @@ git branch -d <branch-name>
 - `Docs/DOC-010-Snag_List.md` - Outstanding items, tech debt, deviations (check at session start)
 - `Docs/UAT/DOC-011-Phase1-UAT.md`, `DOC-012-Phase1-UAT-Log.md` - Phase 1 UAT runbook and log
 - `Docs/HL-Architecture.md` - Hyperliquid sprint component architecture and pipeline
+- `Docs/Trading-Tracks-Reality-Check.md` - Polymarket vs Hyperliquid: what runs where, which keys, how to monitor ("which track am I on?")
+- `Docs/Unified-Agents-Roadmap.md` - **Target:** one set of agents (TA, Risk, Executor), config to enable Poly and/or HL; roadmap and config approach so we don't build a second system.
+- `Docs/PR-Unified-Agents-01-Config-and-Abstractions.md` - **Initial PR:** Phase 1 — config (`trading.venues`) and venue adapter interfaces; no agent behavior change.
 
 ## Source Paths
 
@@ -239,7 +291,20 @@ from venues.hyperliquid.info_client import HLInfoClient
 
 ## Session Workflow
 
-### Feature development (3 commands, 3 sessions)
+### Feature development — single command (preferred)
+
+| Command | Session type | What it does |
+|---------|-------------|--------------|
+| `/ship <spec-id or description>` | Full pipeline | plan → lint gate → implement → test gate → finish → lint gate |
+
+**Flow:**
+```
+/ship SPEC-008            →  brief + code + tests + docs, all in one session
+```
+
+`/ship` chains plan→implement→finish with automatic quality gates (lint + full test suite) between each phase. It stops immediately on any gate failure, telling you exactly where it stopped and how to resume.
+
+### Feature development — individual commands (when you need just one step)
 
 Always `/clear` between plan and implement.
 

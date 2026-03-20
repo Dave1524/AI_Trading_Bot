@@ -74,9 +74,9 @@ def sample_strategy_signal():
         direction="YES",
         probability=0.65,
         confidence=0.70,
-        expected_edge_bps=150.0,
+        expected_edge_bps=300.0,
         expected_cost_bps=50.0,
-        ev_after_costs_bps=100.0,
+        ev_after_costs_bps=250.0,
         expected_fill_prob=0.85,
         time_horizon_sec=300,
         invalidations=InvalidationRules(

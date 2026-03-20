@@ -27,6 +27,8 @@ from storage import hl_fills_repo
 from storage.database import DatabaseManager
 from strategy.base import Signal
 
+from pre_trade.context import PreTradeContext
+
 logger = logging.getLogger(__name__)
 
 
@@ -78,6 +80,8 @@ class OrderManagementSystem:
         l2_snapshot: dict | None = None,
         oracle_px: float | None = None,
         mid_px: float | None = None,
+        pre_trade_context: PreTradeContext | None = None,
+        pre_trade_score: float | None = None,
     ) -> FillResult:
         """Submit a signal through the gate chain and attempt a paper fill."""
         try:
@@ -141,7 +145,14 @@ class OrderManagementSystem:
 
                 # Write trade log to Redis
                 trade_id = f"hl_{signal.symbol}_{int(time.time() * 1000)}"
-                self._write_trade_log(trade_id, signal, paper_result, slippage_bps)
+                self._write_trade_log(
+                    trade_id,
+                    signal,
+                    paper_result,
+                    slippage_bps,
+                    pre_trade_context=pre_trade_context,
+                    pre_trade_score=pre_trade_score,
+                )
 
                 self._cb.record_successful_order()
                 self._cb.record_slippage_breach(slippage_bps > 50.0)
@@ -167,6 +178,8 @@ class OrderManagementSystem:
         signal: Signal,
         paper_result: object,
         slippage_bps: float,
+        pre_trade_context: PreTradeContext | None = None,
+        pre_trade_score: float | None = None,
     ) -> None:
         try:
             filled_ts = str(time.time())
@@ -184,6 +197,13 @@ class OrderManagementSystem:
                 "filled_ts": filled_ts,
                 "capital_usd": str(self._capital_usd),
             }
+            if pre_trade_context is not None:
+                fill_dict["pre_trade_context"] = pre_trade_context.to_json()
+            if pre_trade_score is not None:
+                fill_dict["pre_trade_score"] = str(pre_trade_score)
+            fill_dict["pre_trade_blocked"] = "0"
+            fill_dict["pre_trade_block_reason"] = ""
+
             self._ops.hash_set(hl_trade_log(trade_id), fill_dict)
             if self._db is not None:
                 hl_fills_repo.insert_hl_fill(self._db, fill_dict)

@@ -6,6 +6,13 @@
 
 ---
 
+## Architecture — Unified agents / venue config (2026-03-15)
+
+✗ **Agents (TA, Risk, Executor) were designed as the core decision layer but ended up Polymarket-only; HL became a second system (run_hl.py).** Plans/PRs did not state the requirement: "one set of agents, config to switch venue (Poly and/or HL)."
+➜ **Going forward:** New venues or data sources must extend the **same** agents via adapters + config (e.g. `trading.venues: [polymarket | hyperliquid]`). See `Docs/Unified-Agents-Roadmap.md` and DOC-010 #39. Any PR that adds a "second" pipeline must either implement the abstraction or explicitly defer and link to the roadmap.
+
+---
+
 ## HL-PR-15 — Doc Cleanup (2026-03-10)
 
 No new lessons — implementation matched brief.
@@ -421,3 +428,37 @@ No new lessons — docs-only PR, no code changes. Implementation matched brief e
 ✓ **`AttributeError` from `.get()` on a list is not caught by `(JSONDecodeError, KeyError, TypeError, ValueError)`**: it silently escapes and terminates the coroutine. When adding new message-handling code, always consider what types `json.loads()` can return (dict, list, str, int, None) and ensure the except clause covers `AttributeError` as a fallback.
 
 ✓ **Reconnect delay reset on connection open masks infinite-crash loops**: the delay is reset to `reconnect_base_delay` when the WS connects (line 117), before any messages are processed. If the crash happens on the first message, the backoff never engages and the client spins at 1 s forever. More robust: reset the delay only after the first successful message is processed. (Tracked in DOC-010.)
+
+---
+
+## Fix: ev_below_buffer integration test seeds (2026-03-15)
+
+✓ **When raising a production config threshold, audit all test seed helpers — not just conftest**: `min_edge_buffer_bps` lived in `config/defaults.yaml` and was raised to 200.0 to enforce a real edge requirement. But the seed helpers in each integration test file had their own inline EV values (10–100 bps). Only `tests/conftest.py` is the "shared" fixtures file; integration tests often replicate signal construction locally. Always grep for `ev_after_costs_bps` and `ev_bps` across all test files when changing a threshold config value.
+
+✓ **A regression test that asserts OLD broken values against a threshold is permanently failing**: `test_fix_ev_buffer_conftest_fixtures_above_production_threshold` was written asserting `OLD_VALUE >= threshold` — which is the inverse of the bug condition and will never be True. Regression tests for "value too low" bugs should assert the NEW fixed value satisfies the condition, not verify the old value was insufficient.
+
+---
+
+## Fix: Five system warnings — SQLite gap, missing HL routes, frozen learner, narrative SLA, e2e format (2026-03-15)
+
+✓ **Persisted Redis counters survive restarts and break relative-delta resume checks**: `last_update_trade_count` in `learner:health` was set to 221 in a previous long session. After restart the 7-day window has only 25 trades. The check `len(logs) - last_update >= n_required` gives -196 ≥ 20 → permanently False. Pattern to remember: any "delta since last event" check must defend against counter regression (restart, sliding window, data expiry). Fix: when `current < last_update`, fall back to `current >= n_required` (absolute stable-trade check).
+
+✓ **Docker WORKDIR mismatch silently routes SQLite writes to an unmounted path**: `executor_agent` had no `COMPOSE_CWD: /workspace` env var. The container WORKDIR is `/app`, so `"data/polyscalper.db"` resolves to `/app/data/polyscalper.db` — NOT on the shared `sqlite_data:/workspace/data` volume. The fix is symmetric: every agent that writes SQLite must have `COMPOSE_CWD: /workspace` (matches dashboard_api which already had it). Check all agent services whenever adding a new SQLite writer.
+
+✓ **New API routes must be explicitly registered — existence in the file is not enough**: `/hl/status` and `/hl/meta` were described in the e2e runbook but never added to the router. The fix was 12 lines reusing existing helpers. Always cross-check the e2e runbook's expected endpoints against `router.routes` when adding a new route file.
+
+✓ **async SLA vs critical-path SLA are distinct — monitoring scripts must use the right threshold**: `max_analysis_latency_ms=5000` is the narrative agent's own async budget. The system critical path SLA is 500ms. Reporting narrative calls as "SLA breaches" against 500ms is misleading. Document which SLA each metric is measured against at the config level.
+
+---
+
+## Fix: HL Diagnosis — BUG-1/2/3 (2026-03-19)
+
+✓ **`get_l2_snapshot()` must cache the last valid snapshot — book can be empty at bar-close time**: L2Book messages and candle closes are independent WS events. On reconnect, the exchange sends an empty L2Book before the next snapshot. Any code that reads the order book at bar-close time (rather than in `_on_l2book`) must fall back to a cached snapshot, otherwise OMS Gate 6 rejects every fill with `no_market_data`. Pattern: cache on every successful read; return cache on empty/missing.
+
+✓ **"Never raises" gate chains still trip circuit breakers on every OMS call if a predecessor returns None**: Gate 6 (`l2_snapshot is None`) increments `circuit_breaker.record_reject()` on each rejection. If bar-close fires frequently without L2Book data, the consecutive-reject counter hits the threshold and activates the kill switch. Always trace what happens to `record_reject()` counts under silent-failure conditions.
+
+✓ **Wiring a new component means instantiation AND call-site**: `SystemClock` existed and was tested, but it was never instantiated in `HLTradingAgent` and never called in `_on_message`. The pattern: whenever a new stateful component is added to the system, explicitly verify both that it is instantiated in the entry-point `__init__` and that its update methods are called in the hot path. A component that's only tested in isolation provides no value at runtime.
+
+✓ **`argparse` `action="store_true"` + `default=True` is effectively a read-only flag**: With `default=True`, there is no way to set the flag to `False` from the CLI (you can only add `store_false` as a separate flag). The pattern for optional boolean overrides: default to `False` (opt-in), document `--testnet` as "override to testnet regardless of YAML". Trust the YAML for environment-specific defaults; use CLI flags only for explicit overrides.
+
+✓ **Verify `domain/types.py` before assuming Side.BUY/SELL**: `CLAUDE.md` warns to use `Side.BUY`/`Side.SELL` for the Hyperliquid *exchange client* — this refers to order placement only. The domain event `Side` enum in `domain/types.py` defines only `LONG`/`SHORT` (the direction of a perpetual position). `normalize.py` correctly uses `Side.LONG`/`Side.SHORT` for domain `Trade` events. The CLAUDE.md convention applies to `exchange_client.py` where "B"→BUY/"S"→SELL for order instructions.

@@ -61,6 +61,8 @@ services:
       AGENT: executor
       REDIS_URL: redis://redis:6379/0
       MODE: paper
+      COMPOSE_CWD: /workspace
+      PYTHONPATH: /workspace/src
     depends_on:
       - redis
       - data_pipeline
@@ -90,6 +92,8 @@ services:
       AGENT: learner
       REDIS_URL: redis://redis:6379/0
       MODE: paper
+      COMPOSE_CWD: /workspace
+      PYTHONPATH: /workspace/src
     depends_on:
       - redis
     volumes:

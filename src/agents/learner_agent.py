@@ -232,7 +232,12 @@ class MetaLearnerAgent(BaseAgent):
         """Return True if N stable trades passed to resume after circuit breaker."""
         n_required = self._learning.circuit_breaker_stable_trades_to_resume
         last_update = health.get("last_update_trade_count", 0)
-        return len(logs) - last_update >= n_required
+        current_count = len(logs)
+        # Trade count regressed (restart or 7-day window slide): allow resume if we
+        # have at least N stable trades in the current window.
+        if current_count < last_update:
+            return current_count >= n_required
+        return current_count - last_update >= n_required
 
     def _revert_weights(self, current: LearnerWeights) -> None:
         """Revert to previous history entry or cold start."""

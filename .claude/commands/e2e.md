@@ -69,7 +69,7 @@ curl -sf http://localhost:8000/api/metrics | python3 -m json.tool
 
 **Trade data endpoints:**
 ```bash
-curl -sf http://localhost:8000/api/trade-log | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'trades: {len(d) if isinstance(d,list) else \"error\"}')"
+curl -sf http://localhost:8000/api/trade-log | python3 -c "import sys,json; d=json.load(sys.stdin); items=d.get('items',[]) if isinstance(d,dict) else d; print(f'trades: {len(items)} total={d.get(\"total\",\"?\")}' if isinstance(d,dict) else f'trades: {len(d)}')"
 curl -sf http://localhost:8000/api/positions | python3 -m json.tool
 curl -sf http://localhost:8000/api/trade-log/latest-events | python3 -m json.tool
 ```

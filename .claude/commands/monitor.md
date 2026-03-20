@@ -127,17 +127,21 @@ redis-cli HGETALL "risk:portfolio" 2>/dev/null
 redis-cli HGETALL "learner:weights:current" 2>/dev/null
 ```
 
-#### 4b. HL signals (if HL track)
+#### 4b. HL signals (skip if $ARGUMENTS is "poly")
+HL uses Redis Stream `hl:signals:{symbol}` (not hash `hl:signal:ta:*`). Check presence and length:
 ```bash
-redis-cli KEYS "hl:signal:*" 2>/dev/null | head -10
+redis-cli KEYS "hl:signals:*" 2>/dev/null | head -10
+for k in $(redis-cli KEYS "hl:signals:*" 2>/dev/null); do echo -n "$k: "; redis-cli XLEN "$k" 2>/dev/null; done
+redis-cli HGETALL "hl:monitoring:metrics" 2>/dev/null
 ```
+Note: HL agent does not write `system:health:*`; it is run via `python scripts/run_hl.py` (not in docker-compose). See `Docs/Trading-Tracks-Reality-Check.md`.
 
 ### 5. Trade activity (skip if $ARGUMENTS is "health" or "pipeline")
 
 ```bash
-# Count total trades
+# Polymarket: trade:log:*
 trade_count=$(redis-cli KEYS "trade:log:*" 2>/dev/null | wc -l)
-echo "Total trades in Redis: ${trade_count}"
+echo "Polymarket trades in Redis: ${trade_count}"
 
 # Most recent trade
 latest=$(redis-cli KEYS "trade:log:*" 2>/dev/null | sort -t: -k3 -rn | head -1)
@@ -172,6 +176,19 @@ elif isinstance(pos, list):
 else:
     print(f'  {pos}')
 " 2>/dev/null || echo "  API unavailable"
+
+# Hyperliquid: hl:trade_log:* (when scope is full or hl)
+hl_trade_count=$(redis-cli KEYS "hl:trade_log:*" 2>/dev/null | wc -l)
+echo "Hyperliquid trades in Redis: ${hl_trade_count}"
+curl -sf http://localhost:8000/api/hl/fills?limit=3 2>/dev/null | python3 -c "
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    items = data.get('items', data) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    for t in (items or [])[:3]:
+        print('  HL fill:', t.get('symbol','?'), t.get('side','?'), t.get('size','?'), t.get('pnl_usd','?'))
+except Exception: pass
+" 2>/dev/null || true
 ```
 
 ### 6. Latency check (skip if $ARGUMENTS is "trades")
@@ -219,6 +236,7 @@ This is a quick sanity check, not a full `/e2e` audit. Report only FAIL items.
 ```
 # System Monitor — [date] [time]
 Scope: [full | poly | hl | trades | health | pipeline]
+When scope is full: both Polymarket and Hyperliquid are checked. Which track you are "trading" depends on what you run: Docker = Poly; run_hl.py = HL. See Docs/Trading-Tracks-Reality-Check.md.
 
 ## Connectivity
 - Redis:     [UP/DOWN]
@@ -238,6 +256,7 @@ Scope: [full | poly | hl | trades | health | pipeline]
 
 Bot state: [running/stopped/starting]
 Data stale: [no/YES — TRADING HALTED]
+(HL agent does not write system:health:*; run via scripts/run_hl.py. When scope full/hl, infer HL liveness from HL streams and hl:monitoring:metrics.)
 
 ## Data Pipeline
 - Polymarket: [N markets tracked, data age: Xs]
@@ -245,14 +264,12 @@ Data stale: [no/YES — TRADING HALTED]
 - HL WS: [connected/disconnected]
 
 ## Signals & Decisions (last cycle)
-- TA signals: [N active]
-- Risk state: [approved/vetoed — reason]
-- Learner weights: [ta=X, narrative=Y, ...]
+- Polymarket: TA signals [N], Risk state [approved/vetoed], Learner weights [ta=X, narrative=Y, ...]
+- HL: hl:signals:{symbol} stream lengths [per symbol]; hl:monitoring:metrics (signals_total, fills_total, rejects_total)
 
 ## Trade Activity
-- Total trades: [N]
-- Last trade: [timestamp, side, market, PnL]
-- Open positions: [N] ([list if any])
+- Polymarket: total trade:log:* [N]; last trade [timestamp, side, market, PnL]; open positions [N]
+- HL: total hl:trade_log:* [N]; recent HL fills (API /api/hl/fills) if any
 
 ## Latency (critical path)
 | Stage | p50 | p95 | SLA |

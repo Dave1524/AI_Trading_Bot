@@ -600,3 +600,50 @@ def test_candle_agg_simultaneous_5m_and_15m_boundary():
     assert "5m" in timeframes, "5m bar must be emitted at ts=900_000"
     assert "15m" in timeframes, "15m bar must be emitted at ts=900_000"
     assert "1m" in timeframes, "1m bar always emitted"
+
+
+# ---------------------------------------------------------------------------
+# BUG-1 regression: get_l2_snapshot must return cached snapshot when book empty
+# ---------------------------------------------------------------------------
+
+
+class TestGetL2SnapshotCached:
+    def test_fix_get_l2_snapshot_returns_cached_when_book_becomes_empty(self):
+        """get_l2_snapshot must return last valid snapshot when book is cleared.
+
+        Regression for BUG-1: OMS gate 6 rejects all fills with no_market_data
+        when bar-close fires between L2Book messages and the book becomes empty
+        (e.g. after reconnect gap sending an empty L2 update).
+        """
+        ops = make_redis_ops()
+        engine = OnlineFeatureEngine(ops)
+
+        # Feed a valid L2Book → book is populated
+        l2 = L2Book(
+            exchange_ts=1_000_000,
+            market="BTC",
+            bids=[[49_990.0, 1.0]],
+            asks=[[50_010.0, 1.0]],
+        )
+        engine.on_event(l2)
+
+        snap = engine.get_l2_snapshot("BTC")
+        assert snap is not None, "snapshot should be available after L2Book event"
+
+        # Feed an empty L2Book (simulates reconnect gap clearing the book)
+        engine.on_event(L2Book(
+            exchange_ts=1_001_000,
+            market="BTC",
+            bids=[],
+            asks=[],
+        ))
+
+        # BUG: currently returns None because book.bids/asks are empty
+        # FIXED: should return the last cached non-empty snapshot
+        snap_cached = engine.get_l2_snapshot("BTC")
+        assert snap_cached is not None, (
+            "get_l2_snapshot must return cached snapshot when book is empty "
+            "(fixes OMS no_market_data rejection on every bar close)"
+        )
+        assert snap_cached["bids"] == [[49_990.0, 1.0]]
+        assert snap_cached["asks"] == [[50_010.0, 1.0]]

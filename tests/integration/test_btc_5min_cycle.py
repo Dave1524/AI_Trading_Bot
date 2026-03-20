@@ -57,8 +57,8 @@ def _setup_trading_state(redis_ops, market_id):
     signal = StrategySignal(
         market_state=MarketState.RANGE, setup_id="wyckoff_spring",
         direction="YES", probability=0.65, confidence=0.70,
-        expected_edge_bps=150.0, expected_cost_bps=50.0,
-        ev_after_costs_bps=100.0, expected_fill_prob=0.85,
+        expected_edge_bps=300.0, expected_cost_bps=50.0,
+        ev_after_costs_bps=250.0, expected_fill_prob=0.85,
         time_horizon_sec=300,
         invalidations=InvalidationRules(price_below=0.45, price_above=0.75, time_expiry_sec=600),
         order_intent=OrderIntent.MAKER_LIMIT, tags=["wyckoff_spring"],

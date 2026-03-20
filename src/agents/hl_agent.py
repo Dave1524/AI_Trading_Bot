@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from domain import Candle
+from domain.clock import SystemClock
 from domain.types import Timeframe
 from execution.oms import OrderManagementSystem
 from execution.paper_sim import PaperSim
@@ -24,6 +25,7 @@ from redis_layer.operations import RedisOperations
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
+from pre_trade import PreTradeContextValidator, build_context_from_signal
 from risk.hl_sizing import compute_size
 from strategy import (
     BreakoutStrategy,
@@ -107,6 +109,17 @@ class HLTradingAgent:
         # WebSocket client (callback = self._on_message)
         self._ws = HLWebSocketClient(config, self._on_message)
 
+        # Pre-trade framework gate (Phase 2)
+        self._pre_trade_validator = PreTradeContextValidator(
+            min_completeness_fields=int(
+                strategy_config.get("pre_trade_min_fields", 5)
+            ),
+            blocking=bool(strategy_config.get("pre_trade_blocking", False)),
+        )
+
+        # Exchange clock (EMA offset tracking + staleness gate)
+        self._clock = SystemClock(redis_ops)
+
         # Monitoring
         self._metrics = MetricsEmitter(redis_ops)
         self._latency = LatencyTracker(redis_ops)
@@ -158,6 +171,14 @@ class HLTradingAgent:
                 self._stream_writer.write(raw_event)
             self._feature_engine.on_event(raw_event)
 
+            # Update exchange clock and check for skew (writes system:data_stale if skewed)
+            _ts = getattr(raw_event, "exchange_ts", None)
+            if _ts is None and isinstance(raw_event, list) and raw_event:
+                _ts = getattr(raw_event[0], "exchange_ts", None)
+            if _ts is not None:
+                self._clock.update_from_exchange(_ts)
+                self._clock.skew_ok()
+
             # Dispatch bar-close processing only for M1 candles
             if isinstance(raw_event, Candle) and raw_event.timeframe == Timeframe.M1:
                 self._on_bar_close(raw_event.market)
@@ -200,15 +221,45 @@ class HLTradingAgent:
                 # Publish to Redis stream
                 publish_signal(self._redis_ops, signal)
 
-                # Submit to OMS (no L2 snapshot at bar-close → OMS gate 6 rejects with no_market_data)
+                # Pre-trade framework: build context and validate (Phase 1 + 2)
+                pre_trade_ctx = build_context_from_signal(
+                    symbol=symbol,
+                    setup_id=signal.setup_id,
+                    side=signal.side.value,
+                    confidence=signal.confidence,
+                    exchange_ts=signal.exchange_ts,
+                    features=features,
+                )
+                passed, pre_trade_score, block_reason = self._pre_trade_validator.validate(
+                    pre_trade_ctx
+                )
+                if not passed:
+                    logger.info(
+                        "Pre-trade gate blocked (symbol=%s setup=%s): %s",
+                        symbol,
+                        signal.setup_id,
+                        block_reason,
+                    )
+                    self._metrics.increment("rejects_total")
+                    continue
+
+                if block_reason:
+                    logger.debug(
+                        "Pre-trade LOG-ONLY: %s (symbol=%s)", block_reason, symbol
+                    )
+
+                # Submit to OMS; use feature engine's current L2 so paper sim can fill
                 oracle_px = features.get("oracle_px")
                 mid_px = features.get("mark_px") or oracle_px
+                l2_snapshot = self._feature_engine.get_l2_snapshot(symbol)
 
                 result = self._oms.submit(
                     signal,
-                    l2_snapshot=None,
+                    l2_snapshot=l2_snapshot,
                     oracle_px=oracle_px,
                     mid_px=mid_px,
+                    pre_trade_context=pre_trade_ctx,
+                    pre_trade_score=pre_trade_score,
                 )
 
                 if result.filled:

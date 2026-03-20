@@ -866,11 +866,32 @@ AlertManager(thresholds: AlertThresholds | None = None)
 
 ---
 
+## pre_trade/  [HL Pre-Trade Framework 2026-03-15]
+HL track only; 9-question pre-trade checklist upstream of OMS.
+
+**pre_trade/context.py**
+  PreTradeContext  — dataclass: narrative, bias, key_level, setup_type, trigger, fta_zone, stop_loss, entry_rules, exit_rules, symbol, timeframe, confidence_score, generated_at, agent_sources
+  EntryPlaybook     — size_pct, confirmations, scale_in; to_dict() / from_dict()
+  ExitPlaybook      — targets, partials, invalidation_price; to_dict() / from_dict()
+  build_context_from_signal(symbol, setup_id, side, confidence, exchange_ts, features=None) → PreTradeContext
+  PreTradeContext.to_dict(), .to_json(), .from_dict(), .from_json()
+
+**pre_trade/framework_gate.py**
+  PreTradeContextValidator(min_completeness_fields=5, blocking=False)
+    .validate(ctx: PreTradeContext) → tuple[bool, float, str | None]  # (passed, score, block_reason)
+  completeness_count(ctx) → int   # 1–9 non-placeholder fields
+  completeness_score(ctx) → float  # count/9.0
+
+---
+
 ## execution/oms.py  [HL-PR-18/2026-03-10 — updated]
 OrderManagementSystem.__init__ gains:
   alert_manager: AlertManager | None = None  (optional last param)
   # When set: calls alert_manager.alert_kill_switch() on Gate 1 trip
   #           calls alert_manager.alert_circuit_breaker() on Gate 5 trip
+
+OrderManagementSystem.submit(signal, l2_snapshot=..., oracle_px=..., mid_px=..., pre_trade_context: PreTradeContext | None = None, pre_trade_score: float | None = None) → FillResult
+  # When pre_trade_context provided, written to hl:trade_log hash and hl_fills (pre_trade_context, pre_trade_score, pre_trade_blocked, pre_trade_block_reason)
 
 ---
 
@@ -931,6 +952,11 @@ HLTradingAgent._on_message(raw_event, snapshot: bool = False) → None
   # snapshot=True: feature_engine receives event (seeds initial state); StreamWriter.write() SKIPPED
   # snapshot=False: both feature_engine and StreamWriter called (normal live data path)
   # Previously ignored snapshot flag → reconnect snapshot replays flooded trade stream
+HLTradingAgent._on_bar_close(symbol) → None  [Pre-Trade Framework 2026-03-15]
+  # After signal: build PreTradeContext via build_context_from_signal(); PreTradeContextValidator.validate()
+  # If blocking and not passed: skip OMS.submit, log, increment rejects_total
+  # If passed: OMS.submit(..., pre_trade_context=ctx, pre_trade_score=score)
+  # strategy_config: pre_trade_min_fields (default 5), pre_trade_blocking (default False = LOG-ONLY)
 
 ## features/online.py  [Fix/2026-03-15 — updated]
 OnlineFeatureEngine._on_l2book(event: L2Book) → None
@@ -942,10 +968,11 @@ OnlineFeatureEngine._on_l2book(event: L2Book) → None
 
 ## storage/hl_fills_repo.py  [2026-03-15]
 initialize(db: DatabaseManager) → None
-  # Creates hl_fills table + indexes idempotently; safe on every startup
+  # Creates hl_fills table + indexes + HL_FILLS_MIGRATIONS (pre_trade columns); safe on every startup
 insert_hl_fill(db: DatabaseManager, fill_dict: dict) → None
   # INSERT OR IGNORE; keys: trade_id, symbol, side, size, fill_px, slippage_bps,
   # setup_id, confidence, exchange_ts, filled_ts (→ts), capital_usd
+  # Optional: pre_trade_context (JSON str), pre_trade_score, pre_trade_blocked, pre_trade_block_reason
   # Does NOT commit — caller is responsible
 get_hl_fills(db: DatabaseManager, since_ts: int | None = None, limit: int = 100) → list[dict]
   # SELECT * ORDER BY ts DESC LIMIT limit; optional WHERE ts >= since_ts
@@ -959,3 +986,33 @@ get_hl_performance_summary(db: DatabaseManager, since_ts: int | None = None) →
 ## dashboard_api/routes/hyperliquid.py  [2026-03-15 — additions]
 GET /api/hl/fills?since_ts=<int>&limit=<int>  → list[dict]
 GET /api/hl/fills/summary?since_ts=<int>       → dict
+
+## dashboard_api/routes/hyperliquid.py  [2026-03-15 — additions: /hl/status, /hl/meta]
+GET /api/hl/status?symbol=<str>  → dict  [2026-03-15]
+  # automationStatus, halted, feedLatencyMs, circuitBreaker fields
+  # Reuses _system_status() + _latest_feature_snapshot() helpers
+GET /api/hl/meta  → dict  [2026-03-15]
+  # {symbols: list[str], timeframes: list[str], paperMode: bool, liveModeEnabled: bool}
+  # Reuses _load_symbols() + _DEFAULT_TIMEFRAMES
+
+## features/online.py  [Fix/2026-03-19 — BUG-1 cache fix]
+OnlineFeatureEngine.get_l2_snapshot(symbol: str) → dict | None
+  # UPDATED BEHAVIOUR: now returns last cached non-empty snapshot when current book is
+  # empty (e.g. between L2Book messages at bar-close, or after reconnect with empty book).
+  # Returns None only when NO L2Book has ever been received for this symbol.
+  # Internally: writes to self._last_l2_snapshot[symbol] when book has valid bids+asks;
+  # falls back to self._last_l2_snapshot.get(symbol) when book is empty/missing.
+  # Prior behaviour: returned None any time book.bids or book.asks was empty → all OMS fills
+  # rejected as no_market_data.
+
+## agents/hl_agent.py  [Fix/2026-03-19 — BUG-2 SystemClock wired]
+HLTradingAgent.__init__: now builds self._clock = SystemClock(redis_ops)
+  # SystemClock is called in _on_message for every domain event with exchange_ts.
+  # _on_message now: update_from_exchange(exchange_ts) + skew_ok() after feature engine call.
+  # skew_ok() writes system:data_stale="1" to Redis when |offset| > 500ms.
+  # list[Trade] handled: uses raw_event[0].exchange_ts if event is a list.
+
+## scripts/run_hl.py  [Fix/2026-03-19 — BUG-3 testnet default]
+CLI --testnet: default changed from True → False
+  # Previously: --testnet defaulted to True, always overriding YAML's testnet: false.
+  # Now: --testnet is an opt-in flag; YAML config's testnet field is respected by default.

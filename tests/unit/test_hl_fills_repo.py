@@ -94,6 +94,10 @@ def test_initialize_creates_table() -> None:
     assert "capital_usd" in cols
     assert "pnl_usd" in cols
     assert "created_at" in cols
+    assert "pre_trade_context" in cols
+    assert "pre_trade_score" in cols
+    assert "pre_trade_blocked" in cols
+    assert "pre_trade_block_reason" in cols
 
 
 def test_initialize_is_idempotent() -> None:
@@ -136,6 +140,24 @@ def test_insert_idempotent(mem_db: DatabaseManager) -> None:
 
     rows = hl_fills_repo.get_hl_fills(mem_db)
     assert len(rows) == 1
+
+
+def test_insert_with_pre_trade_fields(mem_db: DatabaseManager) -> None:
+    """Pre-trade framework fields are persisted when provided."""
+    fill = _make_fill(trade_id="pt_001")
+    fill["pre_trade_context"] = '{"narrative":"unknown","bias":"bullish","setup_type":"hl_trend"}'
+    fill["pre_trade_score"] = 0.44
+    fill["pre_trade_blocked"] = 0
+    fill["pre_trade_block_reason"] = ""
+
+    hl_fills_repo.insert_hl_fill(mem_db, fill)
+    mem_db.commit()
+
+    rows = hl_fills_repo.get_hl_fills(mem_db)
+    assert len(rows) == 1
+    assert "hl_trend" in (rows[0].get("pre_trade_context") or "")
+    assert rows[0].get("pre_trade_score") == pytest.approx(0.44)
+    assert rows[0].get("pre_trade_blocked") == 0
 
 
 # ---------------------------------------------------------------------------

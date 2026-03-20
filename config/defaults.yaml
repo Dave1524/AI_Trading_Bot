@@ -126,7 +126,7 @@ ta_agent:
 
 narrative_agent:
   loop_interval_sec: 30                    # async loop every 30s (FR-02)
-  max_analysis_latency_ms: 5000            # skip/neutral if over (NFR-01)
+  max_analysis_latency_ms: 5000            # async SLA (not critical-path 500ms); neutral fallback if exceeded (NFR-01)
   default_fusion_weight: 0.0               # weight 0 until validated (FR-03)
   sentiment_max_tokens: 150                # small LLM calls for cost cap
   sentiment_temperature: 0.3               # low creativity for classification

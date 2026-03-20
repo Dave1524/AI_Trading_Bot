@@ -69,9 +69,9 @@ def _setup_redis_state(redis_ops, market_id="test_market"):
         direction="YES",
         probability=0.65,
         confidence=0.70,
-        expected_edge_bps=150.0,
+        expected_edge_bps=300.0,
         expected_cost_bps=50.0,
-        ev_after_costs_bps=100.0,
+        ev_after_costs_bps=250.0,
         expected_fill_prob=0.85,
         time_horizon_sec=300,
         invalidations=InvalidationRules(price_below=0.45, price_above=0.75, time_expiry_sec=600),
@@ -143,3 +143,26 @@ class TestDualWrite:
         # Redis should still have the trade
         redis_keys = redis_ops.keys_scan("trade:log:*", count=100)
         assert len(redis_keys) >= 1
+
+    def test_learner_weight_history_written_to_sqlite_when_storage_db_provided(
+        self, redis_client, db
+    ):
+        """Regression: MetaLearnerAgent must write weight history to SQLite when storage_db is passed.
+
+        Before fix: run_agent.py never passed storage_db → _append_history skipped SQLite write.
+        After fix: storage_db is passed → INSERT into learner_weight_history succeeds.
+        """
+        from agents.learner_agent import MetaLearnerAgent
+        from contracts import LearnerWeights
+
+        config = GlobalConfig()
+        agent = MetaLearnerAgent(config, redis_client, storage_db=db)
+
+        weights = LearnerWeights(ta=1.05, narrative=0.01, learner=0.02)
+        agent._append_history(weights, trigger="test_regression")
+
+        rows = db.execute(
+            "SELECT ts, weights_json, trigger FROM learner_weight_history"
+        ).fetchall()
+        assert len(rows) == 1, f"Expected 1 row in learner_weight_history, got {len(rows)}"
+        assert rows[0][2] == "test_regression"

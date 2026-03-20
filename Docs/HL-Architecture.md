@@ -114,6 +114,24 @@ All HL keys use the `hl:` namespace to avoid collision with Polymarket keys.
 
 ---
 
+## 5.1 Data feeds and portal alignment
+
+The **Hyperliquid Terminal** UI (Mark, Oracle, order book, VWAP, candles) is wired to the [official Hyperliquid Info API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint) so displayed values match [app.hyperliquid.xyz](https://app.hyperliquid.xyz):
+
+| Display | Source | Info endpoint |
+|--------|--------|----------------|
+| Order book (bids/asks) | REST preferred | `POST /info` — `type: "l2Book"`, `coin: symbol`; response `levels[0]=bids`, `levels[1]=asks` (`px`, `sz`, `n`) |
+| Mark / last price / VWAP tile | REST | Mid from l2Book, or `type: "allMids"` fallback; else oracle/mark from Redis |
+| Candles (chart) | REST | `type: "candleSnapshot"`, `req: { coin, interval, startTime, endTime }`; response `t`, `o`, `h`, `l`, `c`, `v` |
+
+- **Config:** `config/hyperliquid.yaml` → `mainnet_api: "https://api.hyperliquid.xyz/info"` (or testnet); `testnet` flag selects endpoint.
+- **Headers:** All Info requests use `Content-Type: application/json` per the docs.
+- **Fallback:** If REST fails (e.g. config not found), order book and price fall back to Redis (WebSocket pipeline); display then prefers `oracle_px` over `mark_px` when available so numbers stay close to the portal.
+
+Implementation: `src/dashboard_api/routes/hyperliquid.py` (see module docstring and `_fetch_remote_order_book`, `_fetch_remote_mid`, `_fetch_remote_candles`).
+
+---
+
 ## 6. Track Boundary
 
 The HL track shares infrastructure but is strictly separated from Polymarket agents:
