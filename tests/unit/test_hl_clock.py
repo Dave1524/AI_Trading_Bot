@@ -107,6 +107,31 @@ def test_skew_ok_does_not_set_data_stale_on_true():
     assert val != "1"
 
 
+def test_fix_trading_halted_data_stale_skew_recovery_clears_redis():
+    """After skew trips system:data_stale=1, recovery must clear to 0 (armed-by-skew only)."""
+    ops = _make_redis_ops()
+    clock = SystemClock(redis_ops=ops)
+    for _ in range(30):
+        clock.update_from_exchange(clock.now_ms() - 600)
+    assert clock.skew_ok(threshold_ms=500) is False
+    assert ops.string_get("system:data_stale") == "1"
+    for _ in range(30):
+        clock.update_from_exchange(clock.now_ms() - 200)
+    assert clock.skew_ok(threshold_ms=500) is True
+    assert ops.string_get("system:data_stale") == "0"
+
+
+def test_fix_trading_halted_data_stale_skew_does_not_clear_foreign_stale():
+    """If another component set stale=1, skew_ok(True) must not overwrite without prior skew trip."""
+    ops = _make_redis_ops()
+    ops.string_set("system:data_stale", "1")
+    clock = SystemClock(redis_ops=ops)
+    for _ in range(30):
+        clock.update_from_exchange(clock.now_ms() - 200)
+    assert clock.skew_ok(threshold_ms=500) is True
+    assert ops.string_get("system:data_stale") == "1"
+
+
 # ---------------------------------------------------------------------------
 # align
 # ---------------------------------------------------------------------------

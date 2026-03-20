@@ -32,6 +32,7 @@ class MarketDataCollector:
         self._last_event_ts: float = time.time()
         self._running: bool = False
         self._staleness_task: asyncio.Task | None = None
+        self._collector_stale_armed: bool = False
 
     async def start(self) -> None:
         """Start staleness monitor and connect WS client."""
@@ -52,6 +53,9 @@ class MarketDataCollector:
             return
 
         self._last_event_ts = time.time()
+        if self._collector_stale_armed:
+            self._redis_ops.string_set(system_data_stale(), "0")
+            self._collector_stale_armed = False
 
         event_dict: dict = event.to_dict()  # type: ignore[attr-defined]
         if snapshot:
@@ -69,6 +73,7 @@ class MarketDataCollector:
         """Set system:data_stale if no events received for >30s."""
         if time.time() - self._last_event_ts > _STALENESS_THRESHOLD_SEC:
             self._redis_ops.string_set(system_data_stale(), "1")
+            self._collector_stale_armed = True
 
     async def _staleness_loop(self) -> None:
         """Periodically check for event staleness."""

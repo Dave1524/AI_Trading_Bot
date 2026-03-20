@@ -119,6 +119,10 @@ export type HLSystemStatus = {
   paperMode: boolean
   liveModeEnabled: boolean
   stale: boolean
+  /** True when Polymarket pipeline set system:data_stale (informational for HL terminal) */
+  polyDataStale?: boolean
+  /** Same as stale; HL feature snapshot age vs poly key */
+  hlFeedStale?: boolean
   halted: boolean
   warning: string | null
   killSwitchActive: boolean

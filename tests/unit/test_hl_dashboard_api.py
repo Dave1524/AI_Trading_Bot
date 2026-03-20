@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from unittest.mock import patch
 
 import fakeredis
@@ -36,7 +37,7 @@ def _seed_hl_data(ops: RedisOperations) -> None:
                 "vwap_1m": 65190.0,
                 "ema20_1m": 65180.0,
                 "ema21_1m": 65170.0,
-                "updated_ts_ms": 1_710_000_000_000,
+                "updated_ts_ms": int(time.time() * 1000),
             }
         ),
     )
@@ -217,6 +218,52 @@ def test_hl_status_returns_200(fake_redis_server):
     assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
     data = response.json()
     assert "automationStatus" in data, f"Missing 'automationStatus' in response: {data}"
+
+
+def test_hl_status_active_when_poly_stale_but_features_fresh(fake_redis_server):
+    """HL terminal must not show halted solely from Polymarket system:data_stale."""
+    ops = _make_ops(fake_redis_server)
+    _seed_hl_data(ops)
+    ops.string_set("system:data_stale", "1")
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["automationStatus"] == "active"
+    assert data["polyDataStale"] is True
+    assert data["hlFeedStale"] is False
+
+
+def test_fix_trading_halted_data_stale_hl_features_aged_out(fake_redis_server):
+    """Stale hl:features updated_ts_ms must halt HL status even if poly key is fresh."""
+    ops = _make_ops(fake_redis_server)
+    frozen_s = 1_800_000_000.0
+    old_ms = int(frozen_s * 1000) - 200_000
+    ops.string_set(
+        "hl:features:BTC:latest",
+        json.dumps({"symbol": "BTC", "mark_px": 100.0, "updated_ts_ms": old_ms}),
+    )
+    ops.string_set("system:data_stale", "0")
+    ops.string_set("hl:kill_switch", "0")
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s):
+        client = TestClient(app)
+        response = client.get("/api/hl/status")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["automationStatus"] == "halted"
+    assert data["hlFeedStale"] is True
+    assert data["polyDataStale"] is False
 
 
 def test_hl_meta_returns_symbols(fake_redis_server):

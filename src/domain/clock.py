@@ -6,7 +6,6 @@ HL-PR-11: Timestamps + Clock Module (Exchange Time Alignment)
 import logging
 import threading
 import time
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +24,8 @@ class SystemClock:
         self._redis_ops = redis_ops
         self._offset_ms: float = 0.0
         self._lock = threading.Lock()
+        # True after this clock wrote system:data_stale=1 due to skew; cleared on skew_ok recovery
+        self._skew_set_stale: bool = False
 
     # ------------------------------------------------------------------
     # Public API
@@ -56,6 +57,10 @@ class SystemClock:
         Side effects when False:
         - Logs a WARNING.
         - Writes ``system:data_stale = "1"`` to Redis if ``redis_ops`` was provided.
+
+        When skew returns to OK after this instance had set stale for skew, writes
+        ``system:data_stale = "0"`` so the halt flag is not stuck (does not clear
+        stale set only by other components).
         """
         offset = self.exchange_offset_ms()
         if abs(offset) > threshold_ms:
@@ -66,5 +71,9 @@ class SystemClock:
             )
             if self._redis_ops is not None:
                 self._redis_ops.string_set("system:data_stale", "1")
+                self._skew_set_stale = True
             return False
+        if self._redis_ops is not None and self._skew_set_stale:
+            self._redis_ops.string_set("system:data_stale", "0")
+            self._skew_set_stale = False
         return True

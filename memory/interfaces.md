@@ -1016,3 +1016,19 @@ HLTradingAgent.__init__: now builds self._clock = SystemClock(redis_ops)
 CLI --testnet: default changed from True → False
   # Previously: --testnet defaulted to True, always overriding YAML's testnet: false.
   # Now: --testnet is an opt-in flag; YAML config's testnet field is respected by default.
+
+## config/schema.py + config/loader.py  [2026-03-20 — PR-Unified-Agents-01]
+TradingConfig(venues: list[str])  # default ["polymarket"]
+GlobalConfig.trading: TradingConfig
+load_config: POLYSCALPER_TRADING_VENUES env → trading.venues (comma-separated, strip tokens)
+
+## adapters/  [2026-03-20 — PR-Unified-Agents-01]
+MarketListSource (Protocol): get_active_ids() → list[str]
+SignalSource (Protocol): get_signals() → list[UnifiedSignal]
+RiskSource (Protocol): get_risk_state() → RiskDecision  # adapters.types.RiskDecision, not risk.hl_limits
+ExecutionAdapter (Protocol):
+  submit_order(order: UnifiedOrder) → OrderResult
+  cancel_order(order_id: str) → bool
+  get_positions() → list[UnifiedPosition]
+UnifiedSignal, UnifiedPosition, UnifiedOrder, OrderResult — frozen dataclasses
+RiskDecision (approved: bool, reason: str, max_size: float) — frozen; unified scope only

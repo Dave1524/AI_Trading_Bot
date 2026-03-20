@@ -94,7 +94,7 @@ See `Docs/HL-Architecture.md` for full component detail.
 - **Redis message-driven:** All agent communication via Redis pub/sub events (`cycle:data_ready`, `cycle:ta_ready`, `cycle:risk_ready`)
 - **Failure-safe defaults:** Any failure -> HALT (no trades)
 - **Cold start weights:** TA=1.0, Narrative=0, Learner=0 until first learning window
-- **Configuration:** Use canonical parameter names from SPEC-000 (never hardcode values)
+- **Configuration:** Use canonical parameter names from SPEC-000 (never hardcode values); multi-venue routing uses `TradingConfig` (`trading.venues`, default `["polymarket"]`, env `POLYSCALPER_TRADING_VENUES`).
 - **Paper mode first:** Full pipeline runs without placing real orders; 500+ simulated trades required before live
 
 ## Critical Parameters (defaults from SPEC-000)
@@ -228,7 +228,8 @@ class ExitReasonCode(Enum): PROFIT_TARGET, STOP_LOSS, TIME_EXPIRY, INVALIDATION,
 ### Polymarket (SPEC-000)
 
 - `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log, risk_portfolio, hypothesis, narrative_signal, success_metrics)
-- `src/config/` — Config schema + loader (YAML + env overrides)
+- `src/config/` — Config schema + loader (YAML + env overrides); includes `TradingConfig` / `trading.venues` (unified agents Phase 1)
+- `src/adapters/` — Unified venue adapter `Protocol`s (`MarketListSource`, `SignalSource`, `RiskSource`, `ExecutionAdapter`) and frozen types (`UnifiedSignal`, `UnifiedPosition`, `UnifiedOrder`, `OrderResult`; `adapters.types.RiskDecision` is not `risk.hl_limits.RiskDecision`)
 - `src/redis_layer/` — Redis client, operations, pub/sub, key templates (NOTE: named `redis_layer` not `redis` to avoid pip package collision)
 - `src/agents/base.py` — BaseAgent abstract class (lifecycle, heartbeat, latency guard, safe state)
 - `src/agents/ta_agent.py` — TechnicalAnalystAgent (SPEC-002); `ta_indicators.py`, `ta_contrarian.py`, `ta_signal_builder.py` — TA modules
@@ -273,7 +274,8 @@ When importing across packages with `PYTHONPATH=src`, use absolute imports:
 **Polymarket:**
 ```python
 from contracts import StrategySignal, MarketState
-from config import load_config, GlobalConfig
+from config import load_config, GlobalConfig, TradingConfig
+from adapters.interfaces import ExecutionAdapter, MarketListSource, SignalSource, RiskSource
 from redis_layer import RedisClient, RedisOperations
 from agents import BaseAgent
 from utils.time import now_timestamp, elapsed_ms
@@ -287,6 +289,11 @@ from domain.clock import SystemClock
 from venues.hyperliquid.config import HLConfig, load_hl_config
 from venues.hyperliquid.meta import HLMeta, load_meta
 from venues.hyperliquid.info_client import HLInfoClient
+```
+
+**Unified adapters (neutral — no `contracts` / no `venues.hyperliquid` in this package):**
+```python
+from adapters import UnifiedSignal, ExecutionAdapter  # or `from adapters.interfaces import …` / `from adapters.types import …`
 ```
 
 ## Session Workflow
@@ -312,6 +319,7 @@ Always `/clear` between plan and implement.
 |---------|-------------|-------|--------|
 | `/plan-feature <spec-id>` | Planning | interfaces.md + spec + relevant source | `.claude/briefs/current.md` |
 | `/implement` | Implementation | brief + listed source files + conftest | code + tests |
+| `/review [brief-path]` | Review (read-only) | brief + implementation + tests | nothing (verdict printed) |
 | `/finish` | Wrap-up | brief + project docs | interfaces.md, DOC-004, DOC-009, DOC-010 |
 
 **Flow:**
@@ -319,8 +327,12 @@ Always `/clear` between plan and implement.
 /plan-feature SPEC-008   →  brief written
 /clear
 /implement               →  code + tests + make test passes
+/review                  →  (optional) verdict: PASS / NEEDS WORK
 /finish                  →  docs updated, brief archived
 ```
+
+`/review` is optional — use it when another tool (Cursor, Copilot) did the implementation,
+or when you want a quality gate before `/finish`. Supports `--strict` for pre-merge reviews.
 
 ### Bug fixing (2 commands)
 

@@ -62,6 +62,11 @@ logging:
   log_level: "INFO"
   log_format: "json"                   # json (prod) or console (dev)
 
+# Unified multi-venue (Phase 1): schema only; POLYSCALPER_TRADING_VENUES=polymarket,hyperliquid
+trading:
+  venues:
+    - polymarket
+
 data_pipeline:
   gamma_api_base_url: "https://gamma-api.polymarket.com"
   clob_api_base_url: "https://clob.polymarket.com"   # PR F: CLOB odds (Gamma fallback)

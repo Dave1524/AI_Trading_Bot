@@ -1,13 +1,16 @@
 """Config loader — YAML defaults + POLYSCALPER_* env overrides."""
 
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import yaml
 from dotenv import load_dotenv
 
 from .schema import (
     GlobalConfig,
+    TradingConfig,
     RiskConfig,
     LiquidityConfig,
     LearningConfig,
@@ -28,8 +31,15 @@ from .schema import (
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
 
-# Maps env var suffix -> (section, field, type)
-_ENV_OVERRIDES: dict[str, tuple[str, str, type]] = {
+_KNOWN_TRADING_VENUES = frozenset({"polymarket", "hyperliquid"})
+
+
+def _parse_trading_venues_env(raw: str) -> list[str]:
+    return [s.strip() for s in raw.split(",") if s.strip()]
+
+
+# Maps env var suffix -> (section, field, cast). Cast is a type constructor or str -> value callable.
+_ENV_OVERRIDES: dict[str, tuple[str, str, type | Callable[[str], Any]]] = {
     "MAX_POSITION_PCT": ("risk", "max_position_pct", float),
     "MAX_POSITION_PCT_HARD_CAP": ("risk", "max_position_pct_hard_cap", float),
     "DAILY_LOSS_CAP_PCT": ("risk", "daily_loss_cap_pct", float),
@@ -61,9 +71,11 @@ _ENV_OVERRIDES: dict[str, tuple[str, str, type]] = {
     "GAS_USD_PER_TRADE": ("cost_model", "gas_usd_per_trade", float),
     "PAYOFF_FRACTION": ("cost_model", "payoff_fraction", float),
     "PAPER_DEV_MIN_TICKET_USD": ("executor", "paper_dev_min_ticket_usd", float),
+    "TRADING_VENUES": ("trading", "venues", _parse_trading_venues_env),
 }
 
 _SECTION_CLASSES = {
+    "trading": TradingConfig,
     "risk": RiskConfig,
     "liquidity": LiquidityConfig,
     "learning": LearningConfig,
@@ -83,8 +95,22 @@ _SECTION_CLASSES = {
 }
 
 
+def _normalize_trading_venues(venues: list[str]) -> list[str]:
+    if not venues:
+        raise ValueError("trading.venues must be non-empty")
+    out: list[str] = []
+    for v in venues:
+        if v not in _KNOWN_TRADING_VENUES:
+            allowed = ", ".join(sorted(_KNOWN_TRADING_VENUES))
+            raise ValueError(f"Unknown trading venue: {v!r}; allowed: {allowed}")
+        if v not in out:
+            out.append(v)
+    return out
+
+
 def _validate_config(config: GlobalConfig) -> None:
     """Validate config values. Raises ValueError on invalid values."""
+    config.trading.venues = _normalize_trading_venues(list(config.trading.venues))
     if not (0 < config.risk.max_position_pct <= 1):
         raise ValueError(f"max_position_pct must be in (0, 1], got {config.risk.max_position_pct}")
     if config.risk.max_position_pct > config.risk.max_position_pct_hard_cap:

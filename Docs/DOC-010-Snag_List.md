@@ -6,7 +6,7 @@ Tracks outstanding items, tech debt, and deviations across all specs. Review at 
 
 | # | Severity | Spec | Item | Notes |
 |---|----------|------|------|-------|
-| 39 | **HIGH** | Architecture | TA, Risk, Executor are Polymarket-only; HL is a separate system (run_hl.py). Target: **unified agents** — same TA/Risk/Executor, config to enable Poly and/or HL. Not a second codebase. | See `Docs/Unified-Agents-Roadmap.md`. Config review needed: e.g. `trading.venues: [polymarket \| hyperliquid]` to switch on/off. Future PRs for new venues must extend same agents via adapters, not add new agent sets. |
+| 39 | **HIGH** | Architecture | TA, Risk, Executor are Polymarket-only; HL is a separate system (run_hl.py). Target: **unified agents** — same TA/Risk/Executor, config to enable Poly and/or HL. Not a second codebase. | See `Docs/Unified-Agents-Roadmap.md` and `Docs/PR-Unified-Agents-01-Config-and-Abstractions.md`. **Phase 1 (2026-03-20):** `trading.venues` + `POLYSCALPER_TRADING_VENUES` + `src/adapters/` Protocols/types landed — foundation only; **this snag stays open until Phase 5** (agents still not unified). |
 | 28 | **LOW** | SPEC-004/008 | Dashboard could add \"blocked reason\" (lifecycle, zero size, risk veto) when signal exists but trade blocked. | Partially addressed: executor cycle_interval_sec=60 in paper mode catches lifecycle=trading; max_position display fixed (was showing 0.00% for 0.47% due to fraction vs %). |
 
 ## Resolved

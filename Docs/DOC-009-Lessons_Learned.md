@@ -462,3 +462,11 @@ No new lessons — docs-only PR, no code changes. Implementation matched brief e
 ✓ **`argparse` `action="store_true"` + `default=True` is effectively a read-only flag**: With `default=True`, there is no way to set the flag to `False` from the CLI (you can only add `store_false` as a separate flag). The pattern for optional boolean overrides: default to `False` (opt-in), document `--testnet` as "override to testnet regardless of YAML". Trust the YAML for environment-specific defaults; use CLI flags only for explicit overrides.
 
 ✓ **Verify `domain/types.py` before assuming Side.BUY/SELL**: `CLAUDE.md` warns to use `Side.BUY`/`Side.SELL` for the Hyperliquid *exchange client* — this refers to order placement only. The domain event `Side` enum in `domain/types.py` defines only `LONG`/`SHORT` (the direction of a perpetual position). `normalize.py` correctly uses `Side.LONG`/`Side.SHORT` for domain `Trade` events. The CLAUDE.md convention applies to `exchange_client.py` where "B"→BUY/"S"→SELL for order instructions.
+
+---
+
+### [2026-03-20] — PR-Unified-Agents-01 (trading.venues + adapters)
+
+- **Env override typing:** `_ENV_OVERRIDES` values can be a `type` (`float`, `int`, `str`) or a `Callable[[str], Any]` for structured fields — e.g. `POLYSCALPER_TRADING_VENUES` → list via comma-split + strip; keep validation (allowed set, non-empty, dedupe) in `_validate_config` so the loader stays thin.
+- **Track boundary:** `src/adapters/` must stay free of `contracts` and `venues.hyperliquid`; unified `RiskDecision` lives in `adapters.types` and is intentionally not the HL dataclass of the same name — disambiguate in docs and imports.
+- **`@runtime_checkable` Protocols:** For `isinstance()` checks, implementors need method names and compatible signatures only; a minimal stub class is enough for unit tests.

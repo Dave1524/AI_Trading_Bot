@@ -247,6 +247,13 @@ class StrategistConfig:
 
 
 @dataclass
+class TradingConfig:
+    """Unified multi-venue routing (Phase 1: schema only; agents unchanged)."""
+
+    venues: list[str] = field(default_factory=lambda: ["polymarket"])
+
+
+@dataclass
 class RedisConfig:
     host: str = "localhost"
     port: int = 6379
@@ -260,6 +267,7 @@ class RedisConfig:
 
 @dataclass
 class GlobalConfig:
+    trading: TradingConfig = field(default_factory=TradingConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
     liquidity: LiquidityConfig = field(default_factory=LiquidityConfig)
     learning: LearningConfig = field(default_factory=LearningConfig)

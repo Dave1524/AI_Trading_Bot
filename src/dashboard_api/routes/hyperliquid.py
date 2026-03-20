@@ -46,6 +46,9 @@ router = APIRouter()
 
 _DEFAULT_SYMBOLS = ["BTC", "ETH"]
 _DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h"]
+# HL terminal status uses feature snapshot freshness, not system:data_stale (Polymarket pipeline).
+# Redis persists across container restarts; poly staleness was incorrectly halting the HL UI.
+HL_FEATURE_STALE_MS = 120_000
 _TIMEFRAME_TO_MS = {
     "1m": 60_000,
     "5m": 5 * 60_000,
@@ -152,6 +155,14 @@ def _latest_feature_snapshot(ops: RedisOperations | None, symbol: str) -> dict[s
         return _safe_json(ops.string_get(hl_features(symbol)))
     except Exception:
         return {}
+
+
+def _hl_feed_stale(feature_snapshot: dict[str, Any], now_ms: int) -> bool:
+    """True if HL feature snapshot is missing or older than HL_FEATURE_STALE_MS."""
+    updated = _safe_int(feature_snapshot.get("updated_ts_ms"))
+    if updated is None:
+        return True
+    return (now_ms - updated) > HL_FEATURE_STALE_MS
 
 
 def _load_candles(symbol: str, timeframe: str, limit: int, ops: RedisOperations | None = None) -> list[dict[str, Any]]:
@@ -396,7 +407,7 @@ def _latest_signal(ops: RedisOperations | None, symbol: str, feature_snapshot: d
         "confidence": _safe_float(fields.get("confidence")),
         "signalAgeSec": ((now_ms - int(fields.get("exchange_ts"))) / 1000.0) if fields and fields.get("exchange_ts") else None,
         "feedLatencyMs": (now_ms - int(updated_ts)) if updated_ts is not None else None,
-        "riskState": "halted" if _is_halted(ops) else "ready",
+        "riskState": "halted" if _is_halted(ops, feature_snapshot) else "ready",
         "executionStatus": "monitoring",
         "regime": "trend" if _safe_float(feature_snapshot.get("adx_1m")) and (_safe_float(feature_snapshot.get("adx_1m")) or 0) > 25 else "range",
         "metrics": {
@@ -489,38 +500,46 @@ def _load_monitoring_metrics(ops: RedisOperations | None) -> dict[str, str]:
         return {}
 
 
-def _is_halted(ops: RedisOperations | None) -> bool:
+def _is_halted(ops: RedisOperations | None, feature_snapshot: dict[str, Any]) -> bool:
+    """HL automation halted: kill switch or HL feature feed stale (not Polymarket system:data_stale)."""
+    now_ms = int(time.time() * 1000)
+    if _hl_feed_stale(feature_snapshot, now_ms):
+        return True
     if ops is None:
         return False
     try:
-        return ops.string_get(system_data_stale()) == "1" or ops.string_get(hl_kill_switch()) == "1"
+        return ops.string_get(hl_kill_switch()) == "1"
     except Exception:
-        return False
+        return True
 
 
 def _system_status(ops: RedisOperations | None, feature_snapshot: dict[str, Any]) -> dict[str, Any]:
     metrics = _load_monitoring_metrics(ops)
-    stale = False
+    poly_stale = False
     kill_switch = False
     kill_reason = None
     circuit_breaker = {}
     if ops is not None:
         try:
-            stale = ops.string_get(system_data_stale()) == "1"
+            poly_stale = ops.string_get(system_data_stale()) == "1"
             kill_switch = ops.string_get(hl_kill_switch()) == "1"
             kill_reason = ops.string_get(hl_kill_switch_reason())
             circuit_breaker = ops.hash_get(hl_circuit_breaker_state())
         except Exception:
-            stale = True
+            poly_stale = True
     updated_ts = _safe_int(feature_snapshot.get("updated_ts_ms"))
     now_ms = int(time.time() * 1000)
+    hl_feed_stale = _hl_feed_stale(feature_snapshot, now_ms)
+    stale = hl_feed_stale
     return {
         "automationStatus": "halted" if stale or kill_switch else "active",
         "paperMode": True,
         "liveModeEnabled": False,
         "stale": stale,
+        "hlFeedStale": hl_feed_stale,
+        "polyDataStale": poly_stale,
         "halted": stale or kill_switch,
-        "warning": kill_reason or ("Data feed is stale" if stale else None),
+        "warning": kill_reason or ("Hyperliquid feature feed is stale" if stale else None),
         "killSwitchActive": kill_switch,
         "circuitBreaker": {
             "active": bool(circuit_breaker.get("tripped_at")),
