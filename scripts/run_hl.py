@@ -76,8 +76,16 @@ def main() -> None:
         default=False,
         help="Use standalone TA agent (implies --use-pipeline)",
     )
+    parser.add_argument(
+        "--fully-decomposed",
+        action="store_true",
+        default=False,
+        help="Run HLDataPipeline + HLTAAgent + HLRiskAgent + HLExecutorAgent; monolith is health shell only",
+    )
     args = parser.parse_args()
 
+    if args.fully_decomposed:
+        args.use_ta_agent = True
     if args.use_ta_agent:
         args.use_pipeline = True
 
@@ -151,6 +159,35 @@ def main() -> None:
     db = DatabaseManager("data/hl_trading.db")
     hl_fills_repo.initialize(db)
 
+    if args.fully_decomposed:
+        from agents.hl_executor_agent import HLExecutorAgent
+        from agents.hl_risk_agent import HLRiskAgent
+
+        risk_agent = HLRiskAgent(
+            config=global_cfg,
+            hl_config=cfg,
+            redis_client=redis_client,
+            risk_config=_DEFAULT_RISK_CONFIG,
+            strategy_config=_DEFAULT_STRATEGY_CONFIG,
+            capital_usd=args.capital,
+        )
+        threading.Thread(
+            target=risk_agent.start, daemon=True, name="hl-risk-agent"
+        ).start()
+        time.sleep(1)
+        executor_agent = HLExecutorAgent(
+            config=global_cfg,
+            hl_config=cfg,
+            redis_client=redis_client,
+            risk_config=_DEFAULT_RISK_CONFIG,
+            capital_usd=args.capital,
+            db=db,
+        )
+        threading.Thread(
+            target=executor_agent.start, daemon=True, name="hl-executor-agent"
+        ).start()
+        time.sleep(1)
+
     agent = HLTradingAgent(
         config=cfg,
         meta=meta,
@@ -162,6 +199,7 @@ def main() -> None:
         db=db,
         use_pipeline=args.use_pipeline,
         use_ta_agent=args.use_ta_agent,
+        use_risk_executor=args.fully_decomposed,
     )
 
     logger.info("Starting agent (testnet=%s, symbols=%s)", cfg.testnet, cfg.symbols)

@@ -22,8 +22,9 @@ from features.online import OnlineFeatureEngine
 from monitoring.health import HealthChecker
 from monitoring.latency import LatencyTracker
 from monitoring.metrics import MetricsEmitter
-from redis_layer.keys import hl_bar_close, hl_features, hl_signals
+from redis_layer.keys import hl_bar_close, hl_features, hl_kill_switch, hl_signals
 from redis_layer.operations import RedisOperations
+from redis_layer.stream_utils import exclusive_stream_start
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
@@ -45,6 +46,19 @@ from venues.hyperliquid.ws_client import HLWebSocketClient
 logger = logging.getLogger("polyscalper.agents.hl")
 
 HEALTH_LOG_INTERVAL_SEC = 60.0
+
+
+class _KillSwitchReader:
+    """Read-only view of hl:kill_switch for Mode D (no HLKillSwitch / OMS in monolith)."""
+
+    def __init__(self, redis_ops: RedisOperations) -> None:
+        self._redis_ops = redis_ops
+
+    def is_active(self) -> bool:
+        try:
+            return self._redis_ops.string_get(hl_kill_switch()) == "1"
+        except Exception:
+            return False
 
 
 class _PipelineTradingWsStub:
@@ -73,11 +87,14 @@ class HLTradingAgent:
         db: DatabaseManager | None = None,
         use_pipeline: bool = False,
         use_ta_agent: bool = False,
+        use_risk_executor: bool = False,
     ) -> None:
         if not paper_mode:
             raise NotImplementedError("Live trading mode not implemented — use paper_mode=True")
         if use_ta_agent and not use_pipeline:
             raise ValueError("use_ta_agent=True requires use_pipeline=True")
+        if use_risk_executor and not use_ta_agent:
+            raise ValueError("use_risk_executor=True requires use_ta_agent=True")
 
         self._config = config
         self._meta = meta
@@ -89,23 +106,28 @@ class HLTradingAgent:
         self._db = db
         self._use_pipeline = use_pipeline
         self._use_ta_agent = use_ta_agent
+        self._use_risk_executor = use_risk_executor
 
-        # Risk components (shared instances)
-        self._kill_switch = HLKillSwitch(redis_ops)
-        self._circuit_breaker = HLCircuitBreaker(redis_ops, risk_config)
-        self._risk_limits = HLRiskLimits(risk_config)
-
-        # Paper simulator and OMS
-        paper_sim = PaperSim()
-        self._oms = OrderManagementSystem(
-            paper_sim=paper_sim,
-            risk_limits=self._risk_limits,
-            kill_switch=self._kill_switch,
-            circuit_breaker=self._circuit_breaker,
-            redis_ops=redis_ops,
-            capital_usd=capital_usd,
-            db=db,
-        )
+        # Risk + execution (omitted in Mode D — standalone HL risk/executor agents)
+        if use_risk_executor:
+            self._kill_switch = _KillSwitchReader(redis_ops)
+            self._circuit_breaker = None
+            self._risk_limits = None
+            self._oms = None
+        else:
+            self._kill_switch = HLKillSwitch(redis_ops)
+            self._circuit_breaker = HLCircuitBreaker(redis_ops, risk_config)
+            self._risk_limits = HLRiskLimits(risk_config)
+            paper_sim = PaperSim()
+            self._oms = OrderManagementSystem(
+                paper_sim=paper_sim,
+                risk_limits=self._risk_limits,
+                kill_switch=self._kill_switch,
+                circuit_breaker=self._circuit_breaker,
+                redis_ops=redis_ops,
+                capital_usd=capital_usd,
+                db=db,
+            )
 
         # Stream writer / feature engine / WS / clock (Mode A only; pipeline owns them in Mode B)
         if use_pipeline:
@@ -128,9 +150,9 @@ class HLTradingAgent:
                     BreakoutStrategy(strategy_config),
                 ]
 
-        # Signal stream consumption tracking (Mode C only)
+        # Signal stream consumption tracking (Mode C monolith only — not Mode D)
         self._signal_last_ids: dict[str, str] = {}
-        if use_ta_agent:
+        if use_ta_agent and not use_risk_executor:
             for symbol in config.symbols:
                 self._signal_last_ids[symbol] = "0-0"
 
@@ -139,13 +161,16 @@ class HLTradingAgent:
             self._ws = HLWebSocketClient(config, self._on_message)
             _ws_for_health = self._ws
 
-        # Pre-trade framework gate (Phase 2)
-        self._pre_trade_validator = PreTradeContextValidator(
-            min_completeness_fields=int(
-                strategy_config.get("pre_trade_min_fields", 5)
-            ),
-            blocking=bool(strategy_config.get("pre_trade_blocking", False)),
-        )
+        # Pre-trade framework gate (Phase 2) — not used in Mode D
+        if use_risk_executor:
+            self._pre_trade_validator = None
+        else:
+            self._pre_trade_validator = PreTradeContextValidator(
+                min_completeness_fields=int(
+                    strategy_config.get("pre_trade_min_fields", 5)
+                ),
+                blocking=bool(strategy_config.get("pre_trade_blocking", False)),
+            )
 
         # Exchange clock (EMA offset tracking + staleness gate) — Mode A only
         if not use_pipeline:
@@ -159,17 +184,23 @@ class HLTradingAgent:
     async def run(self) -> None:
         """Main loop. Runs until cancelled or kill switch activates."""
         logger.info(
-            "HLTradingAgent starting (paper_mode=%s, use_pipeline=%s, use_ta_agent=%s, symbols=%s)",
+            "HLTradingAgent starting (paper_mode=%s, use_pipeline=%s, use_ta_agent=%s, "
+            "use_risk_executor=%s, symbols=%s)",
             self._paper_mode,
             self._use_pipeline,
             self._use_ta_agent,
+            self._use_risk_executor,
             self._config.symbols,
         )
 
         health_task = asyncio.create_task(self._health_loop())
 
         try:
-            if self._use_ta_agent:
+            if self._use_risk_executor:
+                while not self._kill_switch.is_active():
+                    await asyncio.sleep(1.0)
+                logger.warning("HLTradingAgent: kill switch activated — halting")
+            elif self._use_ta_agent:
                 while not self._kill_switch.is_active():
                     for symbol in self._config.symbols:
                         self._consume_signals_and_execute(symbol)
@@ -359,6 +390,7 @@ class HLTradingAgent:
                     self._metrics.increment("rejects_total")
                     # AC-6: circuit breaker trip → activate kill switch
                     if result.reject_reason == "circuit_breaker":
+                        assert isinstance(self._kill_switch, HLKillSwitch)
                         self._kill_switch.activate("circuit_breaker_tripped")
                         logger.warning(
                             "Kill switch activated by circuit breaker (symbol=%s)", symbol
@@ -374,12 +406,10 @@ class HLTradingAgent:
 
     def _consume_signals_and_execute(self, symbol: str) -> None:
         """Mode C: read new signals from stream, compute size, pre-trade + OMS."""
+        assert self._oms is not None
+        assert self._pre_trade_validator is not None
         last_id = self._signal_last_ids.get(symbol, "0-0")
-        if last_id != "0-0":
-            parts = last_id.split("-")
-            start = f"{parts[0]}-{int(parts[1]) + 1}" if len(parts) == 2 else last_id
-        else:
-            start = "0-0"
+        start = exclusive_stream_start(last_id)
 
         entries = self._redis_ops.stream_range(hl_signals(symbol), start=start, end="+")
         if not entries:
@@ -466,6 +496,7 @@ class HLTradingAgent:
                 else:
                     self._metrics.increment("rejects_total")
                     if result.reject_reason == "circuit_breaker":
+                        assert isinstance(self._kill_switch, HLKillSwitch)
                         self._kill_switch.activate("circuit_breaker_tripped")
                         logger.warning(
                             "Kill switch activated by circuit breaker (symbol=%s)", symbol

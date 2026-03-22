@@ -1,0 +1,205 @@
+"""HLRiskAgent — consumes TA signals, applies sizing + pre-trade + risk gates, publishes approved."""
+
+from __future__ import annotations
+
+import json
+import logging
+
+from adapters.types import UnifiedSignal
+from agents.base import BaseAgent
+from config.schema import GlobalConfig
+from domain.types import Side
+from monitoring.metrics import MetricsEmitter
+from pre_trade import PreTradeContextValidator, build_context_from_signal
+from redis_layer.client import RedisClient
+from redis_layer.keys import (
+    hl_executor_positions,
+    hl_executor_realized_pnl,
+    hl_features,
+    hl_risk_approved,
+)
+from risk.hl_kill_switch import HLKillSwitch
+from risk.hl_limits import HLRiskLimits
+from risk.hl_sizing import compute_size
+from strategy.base import Signal
+from venues.hyperliquid.adapters import HLSignalSource
+from venues.hyperliquid.config import HLConfig
+
+logger = logging.getLogger("polyscalper.agents.hl_risk")
+
+
+class HLRiskAgent(BaseAgent):
+    """Risk gate between HLTAAgent and HLExecutorAgent."""
+
+    def __init__(
+        self,
+        config: GlobalConfig,
+        hl_config: HLConfig,
+        redis_client: RedisClient,
+        risk_config: dict,
+        strategy_config: dict,
+        capital_usd: float = 10_000.0,
+    ) -> None:
+        super().__init__("hl_risk", config, redis_client)
+        self._hl_config = hl_config
+        self._risk_config = risk_config
+        self._strategy_config = strategy_config
+        self._capital_usd = capital_usd
+        self._kill_switch: HLKillSwitch | None = None
+        self._risk_limits: HLRiskLimits | None = None
+        self._pre_trade_validator: PreTradeContextValidator | None = None
+        self._signal_source: HLSignalSource | None = None
+        self._metrics: MetricsEmitter | None = None
+
+    def _get_cycle_interval_sec(self) -> float:
+        return 1.0
+
+    def _initialize(self) -> None:
+        self._kill_switch = HLKillSwitch(self.redis_ops)
+        self._risk_limits = HLRiskLimits(self._risk_config)
+        self._pre_trade_validator = PreTradeContextValidator(
+            min_completeness_fields=int(
+                self._strategy_config.get("pre_trade_min_fields", 5)
+            ),
+            blocking=bool(self._strategy_config.get("pre_trade_blocking", False)),
+        )
+        self._signal_source = HLSignalSource(
+            self.redis_ops, list(self._hl_config.symbols)
+        )
+        self._metrics = MetricsEmitter(self.redis_ops)
+        logger.info(
+            "[hl_risk] Initialized symbols=%s capital=%.2f",
+            self._hl_config.symbols,
+            self._capital_usd,
+        )
+
+    def run_cycle(self) -> None:
+        assert self._kill_switch is not None
+        assert self._signal_source is not None
+        assert self._metrics is not None
+        assert self._risk_limits is not None
+        assert self._pre_trade_validator is not None
+
+        if self._kill_switch.is_active():
+            return
+
+        for unified in self._signal_source.get_signals():
+            self._process_signal(unified)
+
+    def _process_signal(self, unified: UnifiedSignal) -> None:
+        """Process one UnifiedSignal from HLSignalSource (already consumed from hl:signals)."""
+        assert self._metrics is not None
+        assert self._risk_limits is not None
+        assert self._pre_trade_validator is not None
+
+        symbol = unified.symbol
+        raw = self.redis_ops.string_get(hl_features(symbol))
+        if not raw:
+            logger.debug("[hl_risk] No features for %s — skipping sized signal", symbol)
+            return
+
+        features = json.loads(raw)
+        atr = features.get("atr_1m")
+        ref_px = (
+            float(unified.price)
+            if unified.price and unified.price > 0
+            else float(features.get("mark_px") or features.get("oracle_px") or 1.0)
+        )
+
+        try:
+            side = Side(unified.direction)
+        except ValueError:
+            side = Side.LONG
+
+        signal = Signal(
+            symbol=unified.symbol,
+            side=side,
+            size=0.0,
+            confidence=float(unified.confidence),
+            setup_id=unified.setup_id or "",
+            exchange_ts=int(unified.timestamp_ms),
+        )
+        signal.price = ref_px  # type: ignore[attr-defined]
+        signal.size = compute_size(signal, self._capital_usd, atr, self._risk_config)
+
+        self._metrics.increment("signals_total")
+
+        pre_trade_ctx = build_context_from_signal(
+            symbol=symbol,
+            setup_id=signal.setup_id,
+            side=signal.side.value,
+            confidence=signal.confidence,
+            exchange_ts=signal.exchange_ts,
+            features=features,
+        )
+        passed, pre_trade_score, block_reason = self._pre_trade_validator.validate(
+            pre_trade_ctx
+        )
+        if not passed:
+            logger.info(
+                "[hl_risk] Pre-trade blocked symbol=%s setup=%s: %s",
+                symbol,
+                signal.setup_id,
+                block_reason,
+            )
+            self._metrics.increment("rejects_total")
+            return
+
+        if block_reason:
+            logger.debug(
+                "[hl_risk] Pre-trade LOG-ONLY: %s (symbol=%s)", block_reason, symbol
+            )
+
+        realized_raw = self.redis_ops.string_get(hl_executor_realized_pnl())
+        realized_pnl = float(realized_raw) if realized_raw else 0.0
+        dl = self._risk_limits.check_daily_loss(realized_pnl, self._capital_usd)
+        if not dl.approved:
+            self._metrics.increment("rejects_total")
+            return
+
+        ref_for_usd = float(
+            features.get("mark_px") or features.get("oracle_px") or ref_px
+        )
+        size_usd = signal.size * ref_for_usd
+        ps = self._risk_limits.check_position_size(size_usd, self._capital_usd)
+        if not ps.approved:
+            self._metrics.increment("rejects_total")
+            return
+
+        pos_raw = self.redis_ops.string_get(hl_executor_positions()) or "{}"
+        try:
+            positions: dict = json.loads(pos_raw)
+        except json.JSONDecodeError:
+            positions = {}
+
+        open_sizes: list[float] = []
+        for pdata in positions.values():
+            if not isinstance(pdata, dict):
+                continue
+            sz = float(pdata.get("size", 0))
+            px = float(pdata.get("entry_px", ref_for_usd))
+            open_sizes.append(sz * px)
+
+        exp = self._risk_limits.check_exposure(open_sizes, size_usd, self._capital_usd)
+        if not exp.approved:
+            self._metrics.increment("rejects_total")
+            return
+
+        fields = {
+            "symbol": signal.symbol,
+            "side": signal.side.value,
+            "size": str(signal.size),
+            "confidence": str(signal.confidence),
+            "setup_id": signal.setup_id,
+            "exchange_ts": str(signal.exchange_ts),
+            "price": str(ref_px),
+            "pre_trade_score": str(pre_trade_score),
+            "pre_trade_context": pre_trade_ctx.to_json(),
+        }
+        self.redis_ops.stream_add(hl_risk_approved(symbol), fields, maxlen=1000)
+        logger.debug(
+            "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
+        )
+
+    def _cleanup(self) -> None:
+        pass

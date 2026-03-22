@@ -424,6 +424,78 @@ class TestSystemClockWired:
 
 
 # ---------------------------------------------------------------------------
+# Mode D: fully decomposed pipeline — monolith health shell only
+# ---------------------------------------------------------------------------
+
+
+class TestModeDRiskExecutor:
+    def test_use_risk_executor_requires_use_ta_agent(self):
+        from agents.hl_agent import HLTradingAgent
+        from venues.hyperliquid.config import HLConfig
+        from venues.hyperliquid.meta import HLMeta
+
+        redis_ops = _make_redis_ops()
+        risk_config, strategy_config = _make_default_configs()
+        config = HLConfig(
+            mainnet_api="http://mainnet",
+            testnet_api="http://testnet",
+            mainnet_ws="ws://mainnet",
+            testnet_ws="ws://testnet",
+            testnet=True,
+            symbols=["BTC"],
+        )
+        meta = HLMeta({})
+        with pytest.raises(ValueError, match="use_risk_executor"):
+            HLTradingAgent(
+                config=config,
+                meta=meta,
+                redis_ops=redis_ops,
+                risk_config=risk_config,
+                strategy_config=strategy_config,
+                use_pipeline=True,
+                use_ta_agent=False,
+                use_risk_executor=True,
+            )
+
+    def test_mode_d_skips_oms_and_risk_stack(self):
+        from agents.hl_agent import HLTradingAgent, _KillSwitchReader
+        from venues.hyperliquid.config import HLConfig
+        from venues.hyperliquid.meta import AssetConfig, HLMeta
+
+        redis_ops = _make_redis_ops()
+        risk_config, strategy_config = _make_default_configs()
+        config = HLConfig(
+            mainnet_api="http://mainnet",
+            testnet_api="http://testnet",
+            mainnet_ws="ws://mainnet",
+            testnet_ws="ws://testnet",
+            testnet=True,
+            symbols=["BTC"],
+        )
+        btc = AssetConfig(
+            symbol="BTC", asset_id=0, tick_size=0.01, lot_size=0.001, decimals=3, min_notional=10.0
+        )
+        meta = HLMeta({"BTC": btc})
+        agent = HLTradingAgent(
+            config=config,
+            meta=meta,
+            redis_ops=redis_ops,
+            risk_config=risk_config,
+            strategy_config=strategy_config,
+            capital_usd=10_000.0,
+            paper_mode=True,
+            use_pipeline=True,
+            use_ta_agent=True,
+            use_risk_executor=True,
+        )
+        assert agent._oms is None
+        assert agent._risk_limits is None
+        assert agent._circuit_breaker is None
+        assert agent._pre_trade_validator is None
+        assert isinstance(agent._kill_switch, _KillSwitchReader)
+
+
+# ---------------------------------------------------------------------------
 # BUG-3 regression: run_hl.py --testnet must default to False
 # ---------------------------------------------------------------------------
 

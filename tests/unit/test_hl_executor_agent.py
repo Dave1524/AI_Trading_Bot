@@ -1,0 +1,324 @@
+"""Unit tests for HLExecutorAgent and HL execution stream consumption."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+
+from agents.hl_executor_agent import HLExecutorAgent
+from config.loader import load_config
+from config.schema import RedisConfig
+from pre_trade import build_context_from_signal
+from redis_layer.client import RedisClient
+from redis_layer.keys import (
+    hl_circuit_breaker_state,
+    hl_executor_positions,
+    hl_executor_realized_pnl,
+    hl_features,
+    hl_kill_switch,
+    hl_monitoring_metrics,
+    hl_risk_approved,
+    hl_trade_log,
+    system_health,
+)
+from redis_layer.operations import RedisOperations
+from risk.hl_kill_switch import HLKillSwitch
+from venues.hyperliquid.config import HLConfig
+
+
+def _redis() -> tuple[RedisClient, RedisOperations]:
+    import fakeredis
+
+    server = fakeredis.FakeServer()
+    client = RedisClient(RedisConfig())
+    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    client._connected = True
+    return client, RedisOperations(client)
+
+
+def _hl_config(symbols: list[str] | None = None) -> HLConfig:
+    return HLConfig(
+        mainnet_api="http://mainnet",
+        testnet_api="http://testnet",
+        mainnet_ws="ws://mainnet",
+        testnet_ws="ws://testnet",
+        testnet=True,
+        symbols=symbols or ["BTC"],
+    )
+
+
+def _risk_config() -> dict:
+    return {
+        "daily_loss_cap_pct": 0.03,
+        "max_position_pct": 0.05,
+        "max_total_exposure_pct": 0.20,
+        "cooldown_sec": 300,
+        "max_consecutive_rejects": 5,
+        "max_slippage_breaches_in_window": 3,
+        "slippage_window": 10,
+        "max_ws_disconnects_in_window": 3,
+        "ws_disconnect_window_sec": 60,
+        "risk_pct": 0.01,
+        "k_atr": 2.0,
+    }
+
+
+def _feat() -> dict:
+    return {
+        "updated_ts_ms": 1_000_000,
+        "mark_px": 50_000.0,
+        "oracle_px": 50_000.0,
+        "atr_1m": 100.0,
+    }
+
+
+def _approved_payload(setup: str = "s1", ts: str = "1000", size: str = "0.01") -> dict[str, str]:
+    ctx = build_context_from_signal("BTC", setup, "LONG", 0.65, int(ts), _feat())
+    return {
+        "symbol": "BTC",
+        "side": "LONG",
+        "size": size,
+        "confidence": "0.65",
+        "setup_id": setup,
+        "exchange_ts": ts,
+        "price": "50000",
+        "pre_trade_score": "0.55",
+        "pre_trade_context": ctx.to_json(),
+    }
+
+
+@pytest.fixture
+def global_config():
+    return load_config()
+
+
+class TestHLExecutorAgent:
+    def test_lifecycle_heartbeat(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        agent._start_heartbeat()
+        time.sleep(0.25)
+        hb = ops.string_get(system_health("hl_executor"))
+        assert hb is not None
+        assert "hl_executor" in hb
+        agent._stop_heartbeat()
+
+    def test_consume_and_fill_writes_trade_log(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        keys = [k for k in ops._r.keys("hl:trade_log:*")]
+        assert len(keys) >= 1
+
+    def test_position_tracking_redis(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        raw = ops.string_get(hl_executor_positions())
+        assert raw
+        data = json.loads(raw)
+        assert "BTC" in data
+        assert float(data["BTC"]["size"]) > 0
+
+    def test_pnl_tracking_redis(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        pnl_raw = ops.string_get(hl_executor_realized_pnl())
+        assert pnl_raw is not None
+        float(pnl_raw)
+
+    def test_circuit_breaker_tripped_rejects(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        for _ in range(6):
+            agent._circuit_breaker.record_reject()
+        assert agent._circuit_breaker.is_tripped()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="2000"), maxlen=1000)
+        agent.run_cycle()
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+        assert HLKillSwitch(ops).is_active()
+
+    def test_kill_switch_skips_execution(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        HLKillSwitch(ops).activate("t")
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="3000"), maxlen=1000)
+        agent.run_cycle()
+        assert not [k for k in ops._r.keys("hl:trade_log:*")]
+
+    def test_trade_log_fields(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="4000"), maxlen=1000)
+        agent.run_cycle()
+        trade_keys = list(ops._r.keys("hl:trade_log:*"))
+        assert trade_keys
+        tid = trade_keys[0].split(":")[-1]
+        h = ops.hash_get(hl_trade_log(tid))
+        for field in (
+            "trade_id",
+            "symbol",
+            "side",
+            "size",
+            "fill_px",
+            "slippage_bps",
+            "setup_id",
+            "confidence",
+            "exchange_ts",
+            "filled_ts",
+            "capital_usd",
+            "pre_trade_score",
+            "pre_trade_context",
+        ):
+            assert field in h, f"missing {field}"
+
+    def test_sqlite_insert_called(self, global_config):
+        client, ops = _redis()
+        db = MagicMock()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+            db=db,
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="5000"), maxlen=1000)
+        with patch("agents.hl_executor_agent.hl_fills_repo.insert_hl_fill") as ins:
+            agent.run_cycle()
+            assert ins.called
+
+    def test_incremental_consumption(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        for i, ts in enumerate(("6001", "6002", "6003")):
+            ops.stream_add(
+                hl_risk_approved("BTC"),
+                _approved_payload(setup=f"e{i}", ts=ts, size="0.02"),
+                maxlen=1000,
+            )
+        agent.run_cycle()
+        n1 = len(list(ops._r.keys("hl:trade_log:*")))
+        assert n1 == 3
+        agent.run_cycle()
+        n2 = len(list(ops._r.keys("hl:trade_log:*")))
+        assert n2 == 3
+
+    def test_no_features_rejects(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        ops.delete(hl_circuit_breaker_state())
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="7000"), maxlen=1000)
+        agent.run_cycle()
+        assert not [k for k in ops._r.keys("hl:trade_log:*")]
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_cycle_interval_one_second(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+        )
+        assert agent._get_cycle_interval_sec() == 1.0
+
+
+def test_track_boundary_no_contracts_in_hl_executor_agent():
+    root = Path(__file__).resolve().parents[2] / "src" / "agents" / "hl_executor_agent.py"
+    tree = ast.parse(root.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module and node.module.split(".")[0] == "contracts":
+                pytest.fail("hl_executor_agent imports contracts")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "contracts":
+                    pytest.fail("hl_executor_agent imports contracts")

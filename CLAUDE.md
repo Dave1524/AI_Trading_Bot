@@ -77,7 +77,9 @@ See `Docs/HL-Architecture.md` for full component detail.
 - `config/hyperliquid.yaml` — mainnet/testnet endpoints + tracked symbols
 - `src/agents/hl_data_pipeline.py` — `HLDataPipelineAgent`: WS ingestion, `hl:stream:*`, `hl:features:*:latest`, staleness, `hl:bar_close:*` pub/sub
 - `src/agents/hl_ta_agent.py` — `HLTAAgent`: reads `hl:features:*:latest`, evaluates strategies, publishes `hl:signals:{symbol}` (1s cadence; `updated_ts_ms` change detection)
-- `src/venues/hyperliquid/adapters.py` — `HLMarketListSource` (`MarketListSource` Protocol)
+- `src/agents/hl_risk_agent.py` — `HLRiskAgent`: consumes `hl:signals:*` via `HLSignalSource`, sizing + pre-trade + `HLRiskLimits`, publishes `hl:risk_approved:{symbol}` (1s cadence)
+- `src/agents/hl_executor_agent.py` — `HLExecutorAgent`: consumes `hl:risk_approved:*`, `PaperSim` + `HLCircuitBreaker`, writes `hl:trade_log:*`, `hl:executor:positions`, `hl:executor:realized_pnl` (1s cadence)
+- `src/venues/hyperliquid/adapters.py` — `HLMarketListSource`, `HLSignalSource`, `HLRiskSource`, `HLExecutionAdapter` (unified `MarketListSource` / `SignalSource` / `RiskSource` / `ExecutionAdapter`)
 
 **HL conventions:**
 - Import domain types: `from domain import Trade, L2Book, Side, Timeframe`
@@ -233,7 +235,7 @@ class ExitReasonCode(Enum): PROFIT_TARGET, STOP_LOSS, TIME_EXPIRY, INVALIDATION,
 - `src/contracts/` — Shared data contracts (enums, cost_model, liquidity, signal, trade_log, risk_portfolio, hypothesis, narrative_signal, success_metrics)
 - `src/config/` — Config schema + loader (YAML + env overrides); includes `TradingConfig` / `trading.venues` (unified agents Phase 1)
 - `src/adapters/` — Unified venue adapter `Protocol`s (`MarketListSource`, `SignalSource`, `RiskSource`, `ExecutionAdapter`) and frozen types (`UnifiedSignal`, `UnifiedPosition`, `UnifiedOrder`, `OrderResult`; `adapters.types.RiskDecision` is not `risk.hl_limits.RiskDecision`)
-- `src/redis_layer/` — Redis client, operations, pub/sub, key templates (NOTE: named `redis_layer` not `redis` to avoid pip package collision)
+- `src/redis_layer/` — Redis client, operations, pub/sub, key templates (NOTE: named `redis_layer` not `redis` to avoid pip package collision); `stream_utils.exclusive_stream_start` for XRANGE cursor math
 - `src/agents/base.py` — BaseAgent abstract class (lifecycle, heartbeat, latency guard, safe state)
 - `src/agents/ta_agent.py` — TechnicalAnalystAgent (SPEC-002); `ta_indicators.py`, `ta_contrarian.py`, `ta_signal_builder.py` — TA modules
 - `src/agents/risk_agent.py` — RiskManagerAgent (SPEC-003)

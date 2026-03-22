@@ -187,6 +187,21 @@ def hl_signals(symbol: str) -> str:
     return f"hl:signals:{symbol}"
 
 
+def hl_risk_approved(symbol: str) -> str:
+    """Redis Stream: risk-approved signals (HLRiskAgent → HLExecutorAgent)."""
+    return f"hl:risk_approved:{symbol}"
+
+
+def hl_executor_realized_pnl() -> str:
+    """String: daily realized PnL in USD (written by HLExecutorAgent)."""
+    return "hl:executor:realized_pnl"
+
+
+def hl_executor_positions() -> str:
+    """String: JSON dict of open positions per symbol (written by HLExecutorAgent)."""
+    return "hl:executor:positions"
+
+
 def hl_trade_log(trade_id: str) -> str:
     """Hash: HL paper trade execution record (mirrors Polymarket trade:log field names)."""
     return f"hl:trade_log:{trade_id}"
@@ -237,6 +252,9 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:kill_switch:reason": "string",
     "hl:circuit_breaker:state": "hash",
     "hl:signals:{symbol}": "stream",
+    "hl:risk_approved:{symbol}": "stream",
+    "hl:executor:realized_pnl": "string",
+    "hl:executor:positions": "string",
     "hl:trade_log:{trade_id}": "hash",
     "hl:monitoring:metrics": "hash",
 }

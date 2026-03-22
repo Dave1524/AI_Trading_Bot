@@ -23,7 +23,8 @@ from redis_layer.client import RedisClient
 from redis_layer.keys import hl_features, hl_signals
 from redis_layer.operations import RedisOperations
 from strategy.base import Signal, publish_signal
-from venues.hyperliquid.adapters import HLSignalSource, _exclusive_start
+from redis_layer.stream_utils import exclusive_stream_start
+from venues.hyperliquid.adapters import HLSignalSource
 from venues.hyperliquid.config import HLConfig
 from venues.hyperliquid.meta import AssetConfig, HLMeta
 
@@ -401,11 +402,11 @@ class TestHLSignalSource:
         assert u.timestamp_ms == 999000
 
 
-class TestExclusiveStart:
-    def test_exclusive_start_helper(self):
-        assert _exclusive_start("0-0") == "0-0"
-        assert _exclusive_start("1700-0") == "1700-1"
-        assert _exclusive_start("1700-3") == "1700-4"
+class TestExclusiveStreamStart:
+    def test_exclusive_stream_start_helper(self):
+        assert exclusive_stream_start("0-0") == "0-0"
+        assert exclusive_stream_start("1700-0") == "1700-1"
+        assert exclusive_stream_start("1700-3") == "1700-4"
 
 
 # --- Mode C ---

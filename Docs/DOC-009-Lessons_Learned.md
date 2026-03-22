@@ -483,3 +483,9 @@ No new lessons — docs-only PR, no code changes. Implementation matched brief e
 - **MagicMock as a strategy object:** `MagicMock(return_value=x)` makes the mock itself callable with return value `x`, but `strategy.on_bar(features)` calls `.on_bar` on the instance — use `m = MagicMock(); m.on_bar.return_value = sig` (or a real `BaseStrategy` subclass). Otherwise `on_bar` returns another MagicMock and `publish_signal` sees MagicMock field values and Redis xadd fails.
 - **Patch where the name is bound:** To assert `compute_size` is not used from `HLTAAgent`, patch `risk.hl_sizing.compute_size` (or the import site used by the module under test), not a non-existent `agents.hl_ta_agent.compute_size`.
 - **Inclusive XRANGE + cursor:** After consuming stream entry `id`, the next read should start at sequence+1 on the same milliseconds part; helper `_exclusive_start` documents the `"0-0"` bootstrap case (read from beginning).
+
+### [2026-03-22] — PR-Unified-Agents-04 (HL risk + executor extraction)
+
+- **Public stream cursor helper:** Moving XRANGE “start after last id” math to `redis_layer/stream_utils.exclusive_stream_start` avoids agents importing a private helper from `adapters.py` and lets Mode C monolith, `HLSignalSource`, and `HLExecutorAgent` share one implementation.
+- **`ExecutionAdapter` constructor vs Protocol:** `HLExecutionAdapter` matches the Phase 1 brief with `__init__(redis_ops, symbols)` only; optional DB / custom risk config belong on `HLExecutorAgent`, not the thin adapter used for `isinstance(..., ExecutionAdapter)` and dashboard-style reads.
+- **Mode D kill switch type:** `HealthChecker` expects duck-typed `is_active()`; use a small `_KillSwitchReader` instead of `HLKillSwitch` when the monolith must not own trading-side switch state but still polls Redis for health and main-loop exit.

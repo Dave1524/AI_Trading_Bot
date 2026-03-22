@@ -66,11 +66,12 @@ Config review should lock: where `trading.venues` lives (schema), how per-venue 
 ## 6. Next Steps (When Prioritized)
 
 1. **PR-01 — Config + abstractions (initial PR):** Add `trading.venues` config and venue adapter interfaces (no agent behavior change). See **`Docs/PR-Unified-Agents-01-Config-and-Abstractions.md`**.
-2. **Config review:** Decide exact schema for `trading.venues` and per-venue overrides; document in DOC-004 or config schema (done in PR-01).
-3. **Adapter abstraction:** Define the minimal interface “TA needs from a venue” (market list, price/book, maybe candles) and “Executor needs” (place order, cancel, positions). Implement Poly adapter (wrap existing reads/writes) and HL adapter (read from `hl:stream:*` / `hl:signals:*`; write orders via HL client).
-4. **Unify signal path:** Either unify key names (e.g. `signal:ta:{venue}:{id}`) with one schema, or keep separate keys but have TA/Risk/Executor iterate both and tag by venue.
-5. **Single executor with venue routing:** Executor holds Polymarket adapter + Hyperliquid adapter; for each signal it checks `trading.venues` and routes to the right adapter. Risk state can be per-venue or unified; same idea.
-6. **Retire duplicate path:** Once unified path is stable, deprecate the standalone “HL-only” agent (run_hl.py as the only path) in favor of “run agents with `trading.venues: [hyperliquid]` (and optionally polymarket).”
+2. **HL Phase 4 — Risk + executor extraction (Hyperliquid sprint):** Standalone `HLRiskAgent` / `HLExecutorAgent`, `hl:risk_approved:*`, `HLRiskSource` / `HLExecutionAdapter`, and `run_hl.py --fully-decomposed`. See **`Docs/PR-Unified-Agents-04-HL-Risk-Executor-Extraction.md`**.
+3. **Config review:** Decide exact schema for `trading.venues` and per-venue overrides; document in DOC-004 or config schema (done in PR-01).
+4. **Adapter abstraction:** Define the minimal interface “TA needs from a venue” (market list, price/book, maybe candles) and “Executor needs” (place order, cancel, positions). Implement Poly adapter (wrap existing reads/writes) and HL adapter (read from `hl:stream:*` / `hl:signals:*`; write orders via HL client).
+5. **Unify signal path:** Either unify key names (e.g. `signal:ta:{venue}:{id}`) with one schema, or keep separate keys but have TA/Risk/Executor iterate both and tag by venue.
+6. **Single executor with venue routing:** Executor holds Polymarket adapter + Hyperliquid adapter; for each signal it checks `trading.venues` and routes to the right adapter. Risk state can be per-venue or unified; same idea.
+7. **Retire duplicate path:** Once unified path is stable, deprecate the standalone “HL-only” agent (run_hl.py as the only path) in favor of “run agents with `trading.venues: [hyperliquid]` (and optionally polymarket).”
 
 ---
 

@@ -1,0 +1,456 @@
+"""Unit tests for HLRiskAgent, HLRiskSource, and related HL risk stream keys."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+
+from adapters.interfaces import ExecutionAdapter, RiskSource
+from adapters.types import UnifiedOrder
+from agents.hl_risk_agent import HLRiskAgent
+from config.loader import load_config
+from config.schema import RedisConfig
+from domain.types import Side
+from redis_layer.client import RedisClient
+from redis_layer.keys import (
+    hl_executor_positions,
+    hl_executor_realized_pnl,
+    hl_features,
+    hl_kill_switch,
+    hl_monitoring_metrics,
+    hl_risk_approved,
+    hl_signals,
+    system_health,
+)
+from redis_layer.operations import RedisOperations
+from risk.hl_kill_switch import HLKillSwitch
+from strategy.base import Signal, publish_signal
+from venues.hyperliquid.adapters import HLExecutionAdapter, HLRiskSource
+from venues.hyperliquid.config import HLConfig
+from venues.hyperliquid.meta import AssetConfig, HLMeta
+
+
+def _redis() -> tuple[RedisClient, RedisOperations]:
+    import fakeredis
+
+    server = fakeredis.FakeServer()
+    client = RedisClient(RedisConfig())
+    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    client._connected = True
+    return client, RedisOperations(client)
+
+
+def _hl_config(symbols: list[str] | None = None) -> HLConfig:
+    return HLConfig(
+        mainnet_api="http://mainnet",
+        testnet_api="http://testnet",
+        mainnet_ws="ws://mainnet",
+        testnet_ws="ws://testnet",
+        testnet=True,
+        symbols=symbols or ["BTC"],
+    )
+
+
+def _meta() -> HLMeta:
+    btc = AssetConfig(
+        symbol="BTC",
+        asset_id=0,
+        tick_size=0.01,
+        lot_size=0.001,
+        decimals=3,
+        min_notional=10.0,
+    )
+    return HLMeta({"BTC": btc})
+
+
+def _risk_config(**overrides: float | int) -> dict:
+    base = {
+        "daily_loss_cap_pct": 0.03,
+        "max_position_pct": 0.05,
+        "max_total_exposure_pct": 0.20,
+        "cooldown_sec": 300,
+        "max_consecutive_rejects": 5,
+        "max_slippage_breaches_in_window": 3,
+        "slippage_window": 10,
+        "max_ws_disconnects_in_window": 3,
+        "ws_disconnect_window_sec": 60,
+        "risk_pct": 0.01,
+        "k_atr": 2.0,
+    }
+    base.update(overrides)
+    return base
+
+
+def _strategy_config(**overrides: object) -> dict:
+    base = {
+        "imbalance_min": 0.10,
+        "confidence": 0.65,
+        "default_size": 1.0,
+        "pre_trade_min_fields": 5,
+        "pre_trade_blocking": False,
+    }
+    base.update(overrides)
+    return base
+
+
+def _features(ts: int = 1_000_000, atr: float | None = 100.0, **extra: object) -> dict:
+    d = {
+        "updated_ts_ms": ts,
+        "mark_px": 50_000.0,
+        "oracle_px": 50_000.0,
+        "atr_1m": atr,
+    }
+    d.update(extra)
+    return d
+
+
+@pytest.fixture
+def global_config():
+    return load_config()
+
+
+class TestHLRiskAgent:
+    def test_lifecycle_heartbeat(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        agent._start_heartbeat()
+        time.sleep(0.25)
+        hb = ops.string_get(system_health("hl_risk"))
+        assert hb is not None
+        assert "hl_risk" in hb
+        agent._stop_heartbeat()
+
+    def test_signal_consumption_writes_risk_approved(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=111,
+            ),
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_sizing_includes_computed_size(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features(atr=200.0)), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=222,
+            ),
+        )
+        agent.run_cycle()
+        entries = ops._r.xrange(hl_risk_approved("BTC"))
+        assert entries
+        fields = entries[-1][1]
+        sz = float(fields.get("size", 0))
+        assert sz > 0
+
+    def test_pre_trade_blocking_rejects(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(pre_trade_min_fields=9, pre_trade_blocking=True),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=333,
+            ),
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_daily_loss_cap_rejects(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_executor_realized_pnl(), "-310", ttl=None)
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=444,
+            ),
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+
+    def test_position_size_gate(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features(atr=1.0)), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=555,
+            ),
+        )
+        with patch("agents.hl_risk_agent.compute_size", return_value=10.0):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+
+    def test_exposure_gate(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(max_total_exposure_pct=0.20),
+            _strategy_config(),
+        )
+        agent._initialize()
+        heavy = {"BTC": {"side": "LONG", "size": 100.0, "entry_px": 50_000.0}}
+        ops.string_set(hl_executor_positions(), json.dumps(heavy), ttl=None)
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=666,
+            ),
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+
+    def test_kill_switch_skips_processing(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        HLKillSwitch(ops).activate("test")
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=777,
+            ),
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        assert ops.stream_len(hl_signals("BTC")) >= 1
+
+    def test_multiple_symbols(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(["BTC", "ETH"]),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        for sym in ("BTC", "ETH"):
+            ops.string_set(hl_features(sym), json.dumps(_features(ts=1000 if sym == "BTC" else 2000)), ttl=None)
+            publish_signal(
+                ops,
+                Signal(
+                    symbol=sym,
+                    side=Side.LONG,
+                    size=1.0,
+                    confidence=0.65,
+                    setup_id="s1",
+                    exchange_ts=888 if sym == "BTC" else 889,
+                ),
+            )
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+        assert ops.stream_len(hl_risk_approved("ETH")) >= 1
+
+    def test_no_features_skips_without_crash(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=999,
+            ),
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+
+    def test_cycle_interval_one_second(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        assert agent._get_cycle_interval_sec() == 1.0
+
+
+class TestHLAdaptersRiskExecution:
+    def test_hl_risk_source_protocol(self):
+        _, ops = _redis()
+        src = HLRiskSource(ops, 10_000.0, _risk_config())
+        assert isinstance(src, RiskSource)
+
+    def test_hl_risk_source_kill_switch(self):
+        _, ops = _redis()
+        src = HLRiskSource(ops, 10_000.0, _risk_config())
+        d = src.get_risk_state()
+        assert d.approved is True
+        HLKillSwitch(ops).activate("t")
+        d2 = src.get_risk_state()
+        assert d2.approved is False
+        assert d2.reason == "kill_switch"
+
+    def test_hl_execution_adapter_protocol(self):
+        _, ops = _redis()
+        ad = HLExecutionAdapter(ops, ["BTC"])
+        assert isinstance(ad, ExecutionAdapter)
+
+    def test_hl_execution_adapter_get_positions(self):
+        _, ops = _redis()
+        ad = HLExecutionAdapter(ops, ["BTC"])
+        ops.string_set(
+            hl_executor_positions(),
+            json.dumps({"BTC": {"side": "LONG", "size": 0.1, "entry_px": 100.0}}),
+            ttl=None,
+        )
+        pos = ad.get_positions()
+        assert len(pos) == 1
+        assert pos[0].symbol == "BTC"
+        assert pos[0].size == 0.1
+
+    def test_hl_execution_adapter_cancel_order(self):
+        _, ops = _redis()
+        ad = HLExecutionAdapter(ops, ["BTC"])
+        assert ad.cancel_order("any") is True
+
+    def test_hl_execution_adapter_submit_order_fills(self):
+        _, ops = _redis()
+        ad = HLExecutionAdapter(ops, ["BTC"])
+        r = ad.submit_order(
+            UnifiedOrder(
+                venue="hyperliquid",
+                symbol="BTC",
+                direction="LONG",
+                size=0.01,
+                price=50_000.0,
+                order_type="market",
+                signal_id="sig1",
+            )
+        )
+        assert r.filled is True
+        assert r.fill_price is not None
+
+
+def test_track_boundary_no_contracts_in_hl_risk_agent():
+    root = Path(__file__).resolve().parents[2] / "src" / "agents" / "hl_risk_agent.py"
+    tree = ast.parse(root.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module and node.module.split(".")[0] == "contracts":
+                pytest.fail("hl_risk_agent imports contracts")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "contracts":
+                    pytest.fail("hl_risk_agent imports contracts")

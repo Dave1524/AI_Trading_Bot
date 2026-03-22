@@ -1065,10 +1065,14 @@ HLTAAgent(config: GlobalConfig, hl_config: HLConfig, redis_client: RedisClient, 
 ## strategy/base.py  [2026-03-22 — PR-Unified-Agents-03]
 publish_signal(redis_ops, signal) → None  # stream fields + "price" str(getattr(signal, "price", 0.0))
 
-## venues/hyperliquid/adapters.py  [2026-03-22 — PR-Unified-Agents-03]
+## redis_layer/stream_utils.py  [2026-03-22 — PR-Unified-Agents-04]
+exclusive_stream_start(stream_id: str) → str  # XRANGE lower bound strictly after last id; "0-0" reads from stream start
+
+## venues/hyperliquid/adapters.py  [2026-03-22 — PR-Unified-Agents-03 / 04]
 HLSignalSource(redis_ops: RedisOperations, symbols: list[str])
-  .get_signals() → list[UnifiedSignal]  # XRANGE hl:signals:{symbol} after per-symbol last id; isinstance(..., SignalSource) OK
-_exclusive_start(stream_id: str) → str  # XRANGE exclusive lower bound helper
+  .get_signals() → list[UnifiedSignal]  # XRANGE hl:signals:{symbol} via exclusive_stream_start per symbol
+HLRiskSource(redis_ops, capital_usd: float, risk_config: dict).get_risk_state() → adapters.types.RiskDecision
+HLExecutionAdapter(redis_ops, symbols: list[str])  # paper submit_order / cancel_order / get_positions from hl:executor:positions
 
 ## agents/hl_agent.py  [2026-03-22 — PR-Unified-Agents-03]
 HLTradingAgent(..., use_ta_agent: bool = False)  # requires use_pipeline=True; Mode C skips in-process strategies
@@ -1077,3 +1081,22 @@ HLTradingAgent(..., use_ta_agent: bool = False)  # requires use_pipeline=True; M
 
 ## scripts/run_hl.py  [2026-03-22 — PR-Unified-Agents-03]
 CLI --use-ta-agent → forces use_pipeline; HLTAAgent.start in daemon thread + sleep(2); HLTradingAgent(use_ta_agent=True)
+
+## redis_layer/keys.py  [2026-03-22 — PR-Unified-Agents-04]
+hl_risk_approved(symbol: str) → str  # stream hl:risk_approved:{symbol}
+hl_executor_realized_pnl() → str
+hl_executor_positions() → str
+
+## agents/hl_risk_agent.py  [2026-03-22 — PR-Unified-Agents-04]
+HLRiskAgent(config: GlobalConfig, hl_config: HLConfig, redis_client: RedisClient, risk_config: dict, strategy_config: dict, capital_usd=10_000.0)
+  extends BaseAgent(name="hl_risk"); _get_cycle_interval_sec() → 1.0; HLSignalSource → gates → stream hl:risk_approved:{symbol}
+
+## agents/hl_executor_agent.py  [2026-03-22 — PR-Unified-Agents-04]
+HLExecutorAgent(config: GlobalConfig, hl_config: HLConfig, redis_client: RedisClient, risk_config: dict, capital_usd=10_000.0, db=None)
+  extends BaseAgent(name="hl_executor"); _get_cycle_interval_sec() → 1.0; hl:risk_approved:* via exclusive_stream_start; PaperSim + HLCircuitBreaker + HLKillSwitch; hl:trade_log, hl_executor_positions(), hl_executor_realized_pnl()
+
+## agents/hl_agent.py  [2026-03-22 — PR-Unified-Agents-04]
+HLTradingAgent(..., use_risk_executor: bool = False)  # requires use_ta_agent=True; Mode D: no OMS/PaperSim/HLRiskLimits/HLCircuitBreaker/PreTradeContextValidator; _KillSwitchReader; run() idle until kill switch (fully decomposed shell)
+
+## scripts/run_hl.py  [2026-03-22 — PR-Unified-Agents-04]
+CLI --fully-decomposed → use_ta + pipeline; HLRiskAgent + HLExecutorAgent daemon threads + sleep; HLTradingAgent(use_risk_executor=True)
