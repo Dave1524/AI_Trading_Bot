@@ -90,6 +90,7 @@ const snapshot: HLSnapshotResponse = {
     circuitBreaker: { active: false, reason: null, consecutiveRejects: 0 },
     metrics: { signalsTotal: 2, fillsTotal: 1, rejectsTotal: 0, feedLatencyMs: 12 },
   },
+  terminalHints: [],
 }
 
 describe('hyperliquid stores', () => {
@@ -105,5 +106,22 @@ describe('hyperliquid stores', () => {
     expect(useTradesStore.getState().recentTrades).toHaveLength(1)
     expect(useAccountStore.getState().position?.side).toBe('long')
     expect(useSignalStore.getState().systemStatus?.automationStatus).toBe('active')
+    expect(useSignalStore.getState().terminalHints).toEqual([])
+  })
+
+  it('hydrates terminal hints when present', () => {
+    applyHyperliquidSnapshot({
+      ...snapshot,
+      terminalHints: [
+        {
+          kind: 'fills_on_other_symbols',
+          symbols: ['ETH'],
+          counts: { ETH: 12 },
+          message: 'Paper fills are logged for ETH — switch symbol above.',
+        },
+      ],
+    })
+    expect(useSignalStore.getState().terminalHints).toHaveLength(1)
+    expect(useSignalStore.getState().terminalHints[0]?.kind).toBe('fills_on_other_symbols')
   })
 })

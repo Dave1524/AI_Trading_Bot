@@ -76,7 +76,8 @@ If you run only Docker and never start `run_hl.py`, **no HL data is produced** �
 ### Hyperliquid
 
 - **No signals:** Strategies write to `hl:signals:{symbol}` only when they fire (regime + entry conditions). So "zero signals" often means no strategy has emitted yet (ADX/regime, volatility lockout, or warmup). See **Docs/HL-24h-Data-and-Signals.md**.
-- **No fills (paper):** In current code, OMS is called with `l2_snapshot=None` at bar-close, so the paper simulator always rejects → no `hl:trade_log:*` and no SQLite fills. Fix: pass a real L2 snapshot into `submit(..., l2_snapshot=...)` at bar-close. Also in **HL-24h-Data-and-Signals.md**.
+- **No fills (paper):** In current code, OMS is called with `l2_snapshot=None` at bar-close, so the paper simulator always rejects → no `hl:trade_log:*` and no SQLite fills. Fix: pass a real L2 snapshot into `submit(..., l2_snapshot=...)` at bar-close. Also in **Docs/HL-24h-Data-and-Signals.md**.
+- **Fills on one symbol, FLAT on another:** `hl:monitoring:metrics` counters are **global** across symbols, but `hl:trade_log:*` hashes are **per fill symbol**. The HL terminal position panel only reflects trade logs for the **selected** symbol — if the agent filled **ETH** but you are viewing **BTC**, you will see fills in totals yet FLAT locally. The terminal shows a **bootstrap hint** in that case; `/api/hl/fills` merges **SQLite + Redis** so the API matches Redis paper logs when the dashboard container has no shared `data/hl_trading.db`.
 
 ---
 

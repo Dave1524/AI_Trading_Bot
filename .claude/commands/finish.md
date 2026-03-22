@@ -114,7 +114,37 @@ lowercased with hyphens (e.g. "hl-pr-11-timestamps-clock").
 
 Always use `mv`. The source file must not remain after archiving.
 
-### 8. Print completion checklist
+### 8. Commit and push
+
+Stage all files changed by this feature (implementation + docs + archived brief) and commit.
+
+**Commit message format:**
+```
+feat: [feature name from brief heading]
+
+[1-2 sentence summary of what was implemented]
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+```
+
+Use `git add` with specific file paths — do NOT use `git add -A` or `git add .` to avoid
+accidentally staging unrelated changes or secrets. Stage:
+- All files listed under "Files to modify" and "Files to create" in the brief
+- The doc files updated in steps 3-6 (interfaces.md, DOC-004, DOC-009, optionally DOC-010)
+- The archived brief destination (not the old path — it was `mv`'d)
+- CLAUDE.md if it was updated
+
+After committing, push to the current branch:
+```bash
+git push origin HEAD
+```
+
+If the push fails because the branch doesn't have an upstream, use:
+```bash
+git push -u origin HEAD
+```
+
+### 9. Print completion checklist
 
 Extract the PR/feature name from the brief's `# Brief:` heading (e.g. "HL-PR-08 Baseline Strategies").
 
@@ -127,6 +157,7 @@ Extract the PR/feature name from the brief's `# Brief:` heading (e.g. "HL-PR-08 
 ✓ DOC-009 updated
 ✓ DOC-010 checked (or skipped — no snags flagged)
 ✓ Brief archived → .claude/briefs/archive/[filename]
+✓ Committed and pushed to [branch name]
 
 Ready for next feature. Run /plan-feature <spec-id> to start.
 ```

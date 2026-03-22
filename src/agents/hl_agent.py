@@ -8,19 +8,21 @@ Wires together:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
 
 from domain import Candle
 from domain.clock import SystemClock
-from domain.types import Timeframe
+from domain.types import Side, Timeframe
 from execution.oms import OrderManagementSystem
 from execution.paper_sim import PaperSim
 from features.online import OnlineFeatureEngine
 from monitoring.health import HealthChecker
 from monitoring.latency import LatencyTracker
 from monitoring.metrics import MetricsEmitter
+from redis_layer.keys import hl_bar_close, hl_features, hl_signals
 from redis_layer.operations import RedisOperations
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_kill_switch import HLKillSwitch
@@ -45,6 +47,14 @@ logger = logging.getLogger("polyscalper.agents.hl")
 HEALTH_LOG_INTERVAL_SEC = 60.0
 
 
+class _PipelineTradingWsStub:
+    """Mode B: trading agent does not own WS; HealthChecker still expects get_stats()."""
+
+    @staticmethod
+    def get_stats() -> dict:
+        return {"disconnect_count": 0, "subscription_count": 1}
+
+
 class HLTradingAgent:
     """Async trading agent for Hyperliquid perpetuals.
 
@@ -61,9 +71,13 @@ class HLTradingAgent:
         capital_usd: float = 10_000.0,
         paper_mode: bool = True,
         db: DatabaseManager | None = None,
+        use_pipeline: bool = False,
+        use_ta_agent: bool = False,
     ) -> None:
         if not paper_mode:
             raise NotImplementedError("Live trading mode not implemented — use paper_mode=True")
+        if use_ta_agent and not use_pipeline:
+            raise ValueError("use_ta_agent=True requires use_pipeline=True")
 
         self._config = config
         self._meta = meta
@@ -73,6 +87,8 @@ class HLTradingAgent:
         self._capital_usd = capital_usd
         self._paper_mode = paper_mode
         self._db = db
+        self._use_pipeline = use_pipeline
+        self._use_ta_agent = use_ta_agent
 
         # Risk components (shared instances)
         self._kill_switch = HLKillSwitch(redis_ops)
@@ -91,23 +107,37 @@ class HLTradingAgent:
             db=db,
         )
 
-        # Stream writer (WS events → Redis Streams)
-        self._stream_writer = StreamWriter(redis_ops)
+        # Stream writer / feature engine / WS / clock (Mode A only; pipeline owns them in Mode B)
+        if use_pipeline:
+            self._stream_writer = None
+            self._feature_engine = None
+            self._ws = None
+            self._clock = None
+            _ws_for_health: object = _PipelineTradingWsStub()
+        else:
+            self._stream_writer = StreamWriter(redis_ops)
+            self._feature_engine = OnlineFeatureEngine(redis_ops)
 
-        # Feature engine
-        self._feature_engine = OnlineFeatureEngine(redis_ops)
-
-        # Per-symbol strategy instances (one set per symbol — strategies are stateful)
+        # Per-symbol strategy instances — Mode C does not run strategies in monolith
         self._strategies: dict[str, list] = {}
-        for symbol in config.symbols:
-            self._strategies[symbol] = [
-                TrendContinuationStrategy(strategy_config),
-                MeanReversionStrategy(strategy_config),
-                BreakoutStrategy(strategy_config),
-            ]
+        if not use_ta_agent:
+            for symbol in config.symbols:
+                self._strategies[symbol] = [
+                    TrendContinuationStrategy(strategy_config),
+                    MeanReversionStrategy(strategy_config),
+                    BreakoutStrategy(strategy_config),
+                ]
 
-        # WebSocket client (callback = self._on_message)
-        self._ws = HLWebSocketClient(config, self._on_message)
+        # Signal stream consumption tracking (Mode C only)
+        self._signal_last_ids: dict[str, str] = {}
+        if use_ta_agent:
+            for symbol in config.symbols:
+                self._signal_last_ids[symbol] = "0-0"
+
+        # WebSocket client (callback = self._on_message) — Mode A only
+        if not use_pipeline:
+            self._ws = HLWebSocketClient(config, self._on_message)
+            _ws_for_health = self._ws
 
         # Pre-trade framework gate (Phase 2)
         self._pre_trade_validator = PreTradeContextValidator(
@@ -117,35 +147,71 @@ class HLTradingAgent:
             blocking=bool(strategy_config.get("pre_trade_blocking", False)),
         )
 
-        # Exchange clock (EMA offset tracking + staleness gate)
-        self._clock = SystemClock(redis_ops)
+        # Exchange clock (EMA offset tracking + staleness gate) — Mode A only
+        if not use_pipeline:
+            self._clock = SystemClock(redis_ops)
 
         # Monitoring
         self._metrics = MetricsEmitter(redis_ops)
         self._latency = LatencyTracker(redis_ops)
-        self._health = HealthChecker(self._ws, redis_ops, self._kill_switch)
+        self._health = HealthChecker(_ws_for_health, redis_ops, self._kill_switch)
 
     async def run(self) -> None:
         """Main loop. Runs until cancelled or kill switch activates."""
-        logger.info("HLTradingAgent starting (paper_mode=%s, symbols=%s)", self._paper_mode, self._config.symbols)
+        logger.info(
+            "HLTradingAgent starting (paper_mode=%s, use_pipeline=%s, use_ta_agent=%s, symbols=%s)",
+            self._paper_mode,
+            self._use_pipeline,
+            self._use_ta_agent,
+            self._config.symbols,
+        )
 
-        # Subscribe to feeds for each symbol
-        for symbol in self._config.symbols:
-            self._ws.subscribe("l2Book", symbol)
-            self._ws.subscribe("trades", symbol)
-            self._ws.subscribe("candle", symbol, interval="1m")
-            self._ws.subscribe("activeAssetCtx", symbol)
-
-        # Start WS reconnect loop in background
-        await self._ws.connect()
-
-        # Start health reporting loop
         health_task = asyncio.create_task(self._health_loop())
 
         try:
-            while not self._kill_switch.is_active():
-                await asyncio.sleep(1.0)
-            logger.warning("HLTradingAgent: kill switch activated — halting")
+            if self._use_ta_agent:
+                while not self._kill_switch.is_active():
+                    for symbol in self._config.symbols:
+                        self._consume_signals_and_execute(symbol)
+                    await asyncio.sleep(1.0)
+                logger.warning("HLTradingAgent: kill switch activated — halting")
+            elif self._use_pipeline:
+                pubsub = self._redis_ops._r.pubsub()
+                for symbol in self._config.symbols:
+                    pubsub.subscribe(hl_bar_close(symbol))
+                try:
+                    while not self._kill_switch.is_active():
+                        msg = await asyncio.to_thread(
+                            pubsub.get_message,
+                            ignore_subscribe_messages=True,
+                            timeout=1.0,
+                        )
+                        if msg and msg.get("type") == "message":
+                            ch = msg["channel"]
+                            if isinstance(ch, bytes):
+                                ch = ch.decode()
+                            symbol = ch.split(":")[-1]
+                            self._on_bar_close(symbol)
+                    logger.warning("HLTradingAgent: kill switch activated — halting")
+                finally:
+                    try:
+                        pubsub.close()
+                    except Exception:
+                        logger.debug("pubsub close failed", exc_info=True)
+            else:
+                assert self._ws is not None
+                for symbol in self._config.symbols:
+                    self._ws.subscribe("l2Book", symbol)
+                    self._ws.subscribe("trades", symbol)
+                    self._ws.subscribe("candle", symbol, interval="1m")
+                    self._ws.subscribe("activeAssetCtx", symbol)
+                await self._ws.connect()
+                try:
+                    while not self._kill_switch.is_active():
+                        await asyncio.sleep(1.0)
+                    logger.warning("HLTradingAgent: kill switch activated — halting")
+                finally:
+                    await self._ws.disconnect()
         except asyncio.CancelledError:
             logger.info("HLTradingAgent: CancelledError — shutting down")
         except KeyboardInterrupt:
@@ -156,7 +222,6 @@ class HLTradingAgent:
                 await health_task
             except asyncio.CancelledError:
                 pass
-            await self._ws.disconnect()
             logger.info("HLTradingAgent shutdown complete")
 
     def _on_message(self, raw_event: Any, snapshot: bool = False) -> None:
@@ -164,6 +229,10 @@ class HLTradingAgent:
 
         E2E latency is recorded from entry to completion of _on_bar_close.
         """
+        assert not self._use_pipeline
+        assert self._stream_writer is not None
+        assert self._feature_engine is not None
+        assert self._clock is not None
         start_ms = time.monotonic() * 1000
         try:
             self._health.record_event()
@@ -197,11 +266,29 @@ class HLTradingAgent:
           3. Submit to OMS; emit metrics.
           4. If circuit breaker tripped, activate kill switch.
         """
+        start_ms = time.monotonic() * 1000
+        try:
+            if self._use_pipeline:
+                self._health.record_event()
+            self._run_strategies_on_bar_close(symbol)
+        finally:
+            if self._use_pipeline:
+                elapsed_ms = time.monotonic() * 1000 - start_ms
+                self._latency.record("e2e", elapsed_ms)
+
+    def _run_strategies_on_bar_close(self, symbol: str) -> None:
         strategies = self._strategies.get(symbol, [])
         if not strategies:
             return
 
-        features = self._feature_engine.get_snapshot(symbol)
+        if self._use_pipeline:
+            raw = self._redis_ops.string_get(hl_features(symbol))
+            if not raw:
+                return
+            features = json.loads(raw)
+        else:
+            assert self._feature_engine is not None
+            features = self._feature_engine.get_snapshot(symbol)
         atr = features.get("atr_1m")
         ref_px: float = features.get("mark_px") or features.get("oracle_px") or 1.0
 
@@ -248,10 +335,14 @@ class HLTradingAgent:
                         "Pre-trade LOG-ONLY: %s (symbol=%s)", block_reason, symbol
                     )
 
-                # Submit to OMS; use feature engine's current L2 so paper sim can fill
+                # Submit to OMS; use feature engine's current L2 so paper sim can fill (Mode A)
                 oracle_px = features.get("oracle_px")
                 mid_px = features.get("mark_px") or oracle_px
-                l2_snapshot = self._feature_engine.get_l2_snapshot(symbol)
+                if self._use_pipeline:
+                    l2_snapshot = None
+                else:
+                    assert self._feature_engine is not None
+                    l2_snapshot = self._feature_engine.get_l2_snapshot(symbol)
 
                 result = self._oms.submit(
                     signal,
@@ -277,6 +368,113 @@ class HLTradingAgent:
                 logger.error(
                     "_on_bar_close: error processing strategy %s for symbol %s",
                     type(strategy).__name__,
+                    symbol,
+                    exc_info=True,
+                )
+
+    def _consume_signals_and_execute(self, symbol: str) -> None:
+        """Mode C: read new signals from stream, compute size, pre-trade + OMS."""
+        last_id = self._signal_last_ids.get(symbol, "0-0")
+        if last_id != "0-0":
+            parts = last_id.split("-")
+            start = f"{parts[0]}-{int(parts[1]) + 1}" if len(parts) == 2 else last_id
+        else:
+            start = "0-0"
+
+        entries = self._redis_ops.stream_range(hl_signals(symbol), start=start, end="+")
+        if not entries:
+            return
+
+        raw_features = self._redis_ops.string_get(hl_features(symbol))
+        if not raw_features:
+            return
+        features = json.loads(raw_features)
+        atr = features.get("atr_1m")
+
+        for entry_id, fields in entries:
+            entry_id_str = entry_id.decode() if isinstance(entry_id, bytes) else entry_id
+            self._signal_last_ids[symbol] = entry_id_str
+
+            f = {
+                (k.decode() if isinstance(k, bytes) else k): (
+                    v.decode() if isinstance(v, bytes) else v
+                )
+                for k, v in fields.items()
+            }
+
+            try:
+                signal = Signal(
+                    symbol=f.get("symbol", symbol),
+                    side=Side(f.get("side", "LONG")),
+                    size=0.0,
+                    confidence=float(f.get("confidence", 0)),
+                    setup_id=f.get("setup_id", ""),
+                    exchange_ts=int(f.get("exchange_ts", 0)),
+                )
+                ref_px = (
+                    float(f.get("price", 0))
+                    or features.get("mark_px")
+                    or features.get("oracle_px")
+                    or 1.0
+                )
+                signal.price = ref_px  # type: ignore[attr-defined]
+
+                signal.size = compute_size(signal, self._capital_usd, atr, self._risk_config)
+
+                self._metrics.increment("signals_total")
+
+                pre_trade_ctx = build_context_from_signal(
+                    symbol=symbol,
+                    setup_id=signal.setup_id,
+                    side=signal.side.value,
+                    confidence=signal.confidence,
+                    exchange_ts=signal.exchange_ts,
+                    features=features,
+                )
+                passed, pre_trade_score, block_reason = self._pre_trade_validator.validate(
+                    pre_trade_ctx
+                )
+                if not passed:
+                    logger.info(
+                        "Pre-trade gate blocked (symbol=%s setup=%s): %s",
+                        symbol,
+                        signal.setup_id,
+                        block_reason,
+                    )
+                    self._metrics.increment("rejects_total")
+                    continue
+
+                if block_reason:
+                    logger.debug(
+                        "Pre-trade LOG-ONLY: %s (symbol=%s)", block_reason, symbol
+                    )
+
+                oracle_px = features.get("oracle_px")
+                mid_px = features.get("mark_px") or oracle_px
+
+                result = self._oms.submit(
+                    signal,
+                    l2_snapshot=None,
+                    oracle_px=oracle_px,
+                    mid_px=mid_px,
+                    pre_trade_context=pre_trade_ctx,
+                    pre_trade_score=pre_trade_score,
+                )
+
+                if result.filled:
+                    self._metrics.increment("fills_total")
+                else:
+                    self._metrics.increment("rejects_total")
+                    if result.reject_reason == "circuit_breaker":
+                        self._kill_switch.activate("circuit_breaker_tripped")
+                        logger.warning(
+                            "Kill switch activated by circuit breaker (symbol=%s)", symbol
+                        )
+
+            except Exception:
+                logger.error(
+                    "_consume_signals_and_execute: error for entry %s symbol %s",
+                    entry_id_str,
                     symbol,
                     exc_info=True,
                 )

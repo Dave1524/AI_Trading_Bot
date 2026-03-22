@@ -470,3 +470,16 @@ No new lessons — docs-only PR, no code changes. Implementation matched brief e
 - **Env override typing:** `_ENV_OVERRIDES` values can be a `type` (`float`, `int`, `str`) or a `Callable[[str], Any]` for structured fields — e.g. `POLYSCALPER_TRADING_VENUES` → list via comma-split + strip; keep validation (allowed set, non-empty, dedupe) in `_validate_config` so the loader stays thin.
 - **Track boundary:** `src/adapters/` must stay free of `contracts` and `venues.hyperliquid`; unified `RiskDecision` lives in `adapters.types` and is intentionally not the HL dataclass of the same name — disambiguate in docs and imports.
 - **`@runtime_checkable` Protocols:** For `isinstance()` checks, implementors need method names and compatible signatures only; a minimal stub class is enough for unit tests.
+
+### [2026-03-20] — PR-Unified-Agents-02 (HL data pipeline extraction)
+
+- **`BaseAgent` cycle interval:** Default `cycle_interval_sec` from Polymarket `GlobalConfig` can be minutes; `HLDataPipelineAgent` overrides `_get_cycle_interval_sec()` to 5s so `_check_staleness()` runs often enough for a 30s no-event threshold.
+- **Feature snapshot equivalence tests:** `OnlineFeatureEngine.get_snapshot()` includes `updated_ts_ms` from `time.time()` — compare snapshots excluding that key or use frozen time if byte-identical equality is required.
+- **Mode B async + blocking pub/sub:** `redis-py` `PubSub.get_message()` is synchronous; wrap with `asyncio.to_thread(..., timeout=1.0)` so `HLTradingAgent.run()` stays async without blocking the event loop.
+- **`RedisClient` vs raw connection:** `HLDataPipelineAgent` / `BaseAgent` take `RedisClient`; tests must pass the wrapper, not `fakeredis` directly, or heartbeats and ops target different handles.
+
+### [2026-03-22] — PR-Unified-Agents-03 (HL TA agent extraction)
+
+- **MagicMock as a strategy object:** `MagicMock(return_value=x)` makes the mock itself callable with return value `x`, but `strategy.on_bar(features)` calls `.on_bar` on the instance — use `m = MagicMock(); m.on_bar.return_value = sig` (or a real `BaseStrategy` subclass). Otherwise `on_bar` returns another MagicMock and `publish_signal` sees MagicMock field values and Redis xadd fails.
+- **Patch where the name is bound:** To assert `compute_size` is not used from `HLTAAgent`, patch `risk.hl_sizing.compute_size` (or the import site used by the module under test), not a non-existent `agents.hl_ta_agent.compute_size`.
+- **Inclusive XRANGE + cursor:** After consuming stream entry `id`, the next read should start at sequence+1 on the same milliseconds part; helper `_exclusive_start` documents the `"0-0"` bootstrap case (read from beginning).

@@ -70,6 +70,16 @@ Mark each as:
 - **PARTIAL** — criterion partially met (explain what's missing)
 - **FAIL** — criterion not met
 - **SKIP** — cannot verify from code alone (e.g. requires live environment)
+- **DEFERRED → /finish** — criterion is a documentation update (DOC-004, DOC-009, DOC-010,
+  CLAUDE.md prose sections, interfaces.md, etc.) that is handled by `/finish`, not `/implement`.
+  Do NOT mark these as FAIL or PARTIAL — they are expected to be incomplete at review time.
+
+**Documentation vs code criteria:** The `/implement` command writes code and tests. The `/finish`
+command updates project documentation (DOC-004, DOC-009, DOC-010, interfaces.md, brief archival).
+When reviewing after `/implement`, any acceptance criterion that is purely a doc update should be
+marked **DEFERRED → /finish** and must NOT count as a blocker. CLAUDE.md source-path additions
+that were already made during implementation (e.g. adding new files to the Source Paths section)
+can be marked PASS if present.
 
 ### 6. Check implementation quality
 
@@ -100,7 +110,10 @@ style preferences or add suggestions beyond what the brief requires.
 
 **"Do not touch" violations:**
 - Were any files listed under "Do not touch" in the brief modified?
-- Were any out-of-scope changes made? (extra refactoring, added features, etc.)
+- Were any out-of-scope changes made? Only flag changes that are clearly caused by the
+  implementation (extra refactoring, scope creep). Do NOT flag changes the user made
+  independently (e.g. frontend work, unrelated fixes) — the git working tree may contain
+  changes from multiple work streams. If unsure, mention it as a Note, not a Warning.
 
 ### 7. Produce the review verdict
 
@@ -152,7 +165,7 @@ If the issues are small, you can fix them directly. For larger issues, run /fix.
 
 - Any **failing test** → Blocker
 - Any **missing file** from "Files to create" → Blocker
-- Any **acceptance criterion marked FAIL** → Blocker
+- Any **acceptance criterion marked FAIL** → Blocker (except DEFERRED → /finish, which is never a blocker)
 - Any **track boundary violation** → Blocker
 - Any **"Do not touch" violation** → Blocker (unless the change is clearly necessary and safe)
 - Lint issues in touched files → Warning

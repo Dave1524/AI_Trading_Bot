@@ -114,6 +114,20 @@ export type HLEventLogEntry = {
   status: string | null
 }
 
+/** In-app hints from bootstrap (cross-symbol fills, stale signal, etc.) */
+export type HLTerminalHint =
+  | {
+      kind: 'fills_on_other_symbols'
+      symbols: string[]
+      counts: Record<string, number>
+      message: string
+    }
+  | {
+      kind: 'stale_signal'
+      signalAgeSec: number
+      message: string
+    }
+
 export type HLSystemStatus = {
   automationStatus: 'active' | 'halted'
   paperMode: boolean
@@ -176,6 +190,8 @@ export type HLSnapshotResponse = {
   eventLog: HLEventLogEntry[]
   chartMarkers: HLChartMarker[]
   systemStatus: HLSystemStatus
+  /** Optional UX hints (e.g. fills on another symbol, stale signal age). */
+  terminalHints?: HLTerminalHint[]
 }
 
 export type HLBootstrapResponse = HLSnapshotResponse

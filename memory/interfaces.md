@@ -1032,3 +1032,48 @@ ExecutionAdapter (Protocol):
   get_positions() → list[UnifiedPosition]
 UnifiedSignal, UnifiedPosition, UnifiedOrder, OrderResult — frozen dataclasses
 RiskDecision (approved: bool, reason: str, max_size: float) — frozen; unified scope only
+
+## agents/hl_data_pipeline.py  [2026-03-20 — PR-Unified-Agents-02]
+HLDataPipelineAgent(config: GlobalConfig, hl_config: HLConfig, meta: HLMeta, redis_client: RedisClient, raw_data_dir: str = "data/raw")
+  extends BaseAgent(name="hl_data_pipeline", …); heartbeat → system:health:hl_data_pipeline
+  .start() → None  (BaseAgent)
+  ._on_ws_event(event: object, snapshot: bool = False) → None
+  # Daemon-thread asyncio WS; StreamWriter + OnlineFeatureEngine + RawWriter + SystemClock; run_cycle staleness + raw rotate; M1 Candle → redis_ops.publish(hl_bar_close(symbol), "")
+
+## redis_layer/keys.py  [2026-03-20 — PR-Unified-Agents-02]
+hl_bar_close(symbol: str) → str  # pub/sub channel hl:bar_close:{symbol}; KEY_REGISTRY type pubsub
+
+## redis_layer/operations.py  [2026-03-20 — PR-Unified-Agents-02]
+RedisOperations.publish(channel: str, message: str) → int
+
+## venues/hyperliquid/adapters.py  [2026-03-20 — PR-Unified-Agents-02]
+HLMarketListSource(hl_config: HLConfig)
+  .get_active_ids() → list[str]  # list(hl_config.symbols); isinstance(..., MarketListSource) OK
+
+## agents/hl_agent.py  [2026-03-20 — PR-Unified-Agents-02]
+HLTradingAgent(..., use_pipeline: bool = False)
+  # use_pipeline=True (Mode B): _ws/_feature_engine/_stream_writer/_clock None; async run() polls hl:bar_close:* via pubsub + asyncio.to_thread(get_message); _on_bar_close loads hl:features:{symbol}:latest via json.loads; OMS l2_snapshot=None
+
+## scripts/run_hl.py  [2026-03-20 — PR-Unified-Agents-02]
+CLI --use-pipeline  → load_config() + HLDataPipelineAgent in daemon thread + sleep(2) + HLTradingAgent(use_pipeline=True)
+
+## agents/hl_ta_agent.py  [2026-03-22 — PR-Unified-Agents-03]
+HLTAAgent(config: GlobalConfig, hl_config: HLConfig, redis_client: RedisClient, strategy_config: dict)
+  extends BaseAgent(name="hl_ta"); heartbeat → system:health:hl_ta; _get_cycle_interval_sec() → 1.0
+  .run_cycle() → hl:features:{symbol}:latest JSON; skip until updated_ts_ms advances; publish_signal (no compute_size)
+
+## strategy/base.py  [2026-03-22 — PR-Unified-Agents-03]
+publish_signal(redis_ops, signal) → None  # stream fields + "price" str(getattr(signal, "price", 0.0))
+
+## venues/hyperliquid/adapters.py  [2026-03-22 — PR-Unified-Agents-03]
+HLSignalSource(redis_ops: RedisOperations, symbols: list[str])
+  .get_signals() → list[UnifiedSignal]  # XRANGE hl:signals:{symbol} after per-symbol last id; isinstance(..., SignalSource) OK
+_exclusive_start(stream_id: str) → str  # XRANGE exclusive lower bound helper
+
+## agents/hl_agent.py  [2026-03-22 — PR-Unified-Agents-03]
+HLTradingAgent(..., use_ta_agent: bool = False)  # requires use_pipeline=True; Mode C skips in-process strategies
+  ._consume_signals_and_execute(symbol: str) → None  # new stream entries → Signal → compute_size → pre-trade → OMS (l2_snapshot=None)
+  # use_ta_agent=True: run() asyncio.sleep(1.0) loop over symbols calling _consume_signals_and_execute (no hl:bar_close pub/sub)
+
+## scripts/run_hl.py  [2026-03-22 — PR-Unified-Agents-03]
+CLI --use-ta-agent → forces use_pipeline; HLTAAgent.start in daemon thread + sleep(2); HLTradingAgent(use_ta_agent=True)

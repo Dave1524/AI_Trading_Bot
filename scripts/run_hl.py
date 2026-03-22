@@ -10,6 +10,8 @@ import asyncio
 import logging
 import os
 import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -62,7 +64,22 @@ def main() -> None:
     parser.add_argument("--symbols", nargs="+", default=None, help="Override tracked symbols")
     parser.add_argument("--config", default="config/hyperliquid.yaml", help="Config YAML path")
     parser.add_argument("--capital", type=float, default=10_000.0, help="Capital in USD")
+    parser.add_argument(
+        "--use-pipeline",
+        action="store_true",
+        default=False,
+        help="Run HLDataPipelineAgent in background; trading agent reads features from Redis",
+    )
+    parser.add_argument(
+        "--use-ta-agent",
+        action="store_true",
+        default=False,
+        help="Use standalone TA agent (implies --use-pipeline)",
+    )
     args = parser.parse_args()
+
+    if args.use_ta_agent:
+        args.use_pipeline = True
 
     setup_logging()
     logger = logging.getLogger("polyscalper.run_hl")
@@ -103,6 +120,33 @@ def main() -> None:
     redis_client.connect()
     redis_ops = RedisOperations(redis_client)
 
+    if args.use_pipeline:
+        from config.loader import load_config
+        from agents.hl_data_pipeline import HLDataPipelineAgent
+
+        global_cfg = load_config()
+        pipeline = HLDataPipelineAgent(
+            global_cfg, cfg, meta, redis_client, raw_data_dir="data/raw"
+        )
+        threading.Thread(
+            target=pipeline.start, daemon=True, name="hl-data-pipeline"
+        ).start()
+        time.sleep(2)
+
+    if args.use_ta_agent:
+        from agents.hl_ta_agent import HLTAAgent
+
+        ta_agent = HLTAAgent(
+            config=global_cfg,
+            hl_config=cfg,
+            redis_client=redis_client,
+            strategy_config=_DEFAULT_STRATEGY_CONFIG,
+        )
+        threading.Thread(
+            target=ta_agent.start, daemon=True, name="hl-ta-agent"
+        ).start()
+        time.sleep(2)
+
     logger.info("Initializing HL SQLite database")
     db = DatabaseManager("data/hl_trading.db")
     hl_fills_repo.initialize(db)
@@ -116,6 +160,8 @@ def main() -> None:
         capital_usd=args.capital,
         paper_mode=True,
         db=db,
+        use_pipeline=args.use_pipeline,
+        use_ta_agent=args.use_ta_agent,
     )
 
     logger.info("Starting agent (testnet=%s, symbols=%s)", cfg.testnet, cfg.symbols)

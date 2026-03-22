@@ -12,6 +12,7 @@ import type {
   HLSignalSummary,
   HLSnapshotResponse,
   HLSystemStatus,
+  HLTerminalHint,
   HLTimeframe,
   HLTopBarState,
 } from '../types/hyperliquid'
@@ -59,7 +60,8 @@ type AccountStore = {
 type SignalStore = {
   signals: HLSignalSummary | null
   systemStatus: HLSystemStatus | null
-  setSignalState: (payload: Pick<SignalStore, 'signals' | 'systemStatus'>) => void
+  terminalHints: HLTerminalHint[]
+  setSignalState: (payload: Pick<SignalStore, 'signals' | 'systemStatus' | 'terminalHints'>) => void
 }
 
 export const useSessionStore = create<SessionStore>((set) => ({
@@ -103,6 +105,7 @@ export const useAccountStore = create<AccountStore>((set) => ({
 export const useSignalStore = create<SignalStore>((set) => ({
   signals: null,
   systemStatus: null,
+  terminalHints: [],
   setSignalState: (payload) => set(payload),
 }))
 
@@ -129,6 +132,7 @@ export function applyHyperliquidSnapshot(snapshot: HLSnapshotResponse) {
   useSignalStore.getState().setSignalState({
     signals: snapshot.signals,
     systemStatus: snapshot.systemStatus,
+    terminalHints: snapshot.terminalHints ?? [],
   })
 }
 
@@ -137,7 +141,7 @@ export function resetHyperliquidStores() {
   useOrderBookStore.setState({ orderBook: null })
   useTradesStore.setState({ recentTrades: [], openOrders: [], eventLog: [] })
   useAccountStore.setState({ account: null, position: null })
-  useSignalStore.setState({ signals: null, systemStatus: null })
+  useSignalStore.setState({ signals: null, systemStatus: null, terminalHints: [] })
   useSessionStore.setState({
     selectedSymbol: 'BTC',
     selectedTimeframe: '5m',

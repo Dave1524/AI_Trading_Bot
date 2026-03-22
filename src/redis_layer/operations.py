@@ -67,6 +67,14 @@ class RedisOperations:
             logger.error("string_get failed for %s: %s", key, e)
             raise
 
+    def publish(self, channel: str, message: str) -> int:
+        """Publish to a Redis pub/sub channel. Returns subscriber count."""
+        try:
+            return int(self._r.publish(channel, message))
+        except redis.RedisError as e:
+            logger.error("publish failed for %s: %s", channel, e)
+            raise
+
     # --- Sorted set operations ---
 
     def sorted_set_add(self, key: str, mapping: dict[str, float]) -> None:

@@ -16,6 +16,7 @@ import asyncio
 import json
 import time
 import uuid
+from collections import defaultdict
 from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
@@ -49,6 +50,8 @@ _DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h"]
 # HL terminal status uses feature snapshot freshness, not system:data_stale (Polymarket pipeline).
 # Redis persists across container restarts; poly staleness was incorrectly halting the HL UI.
 HL_FEATURE_STALE_MS = 120_000
+# Signal age (seconds) above which the terminal shows a stale-signal hint.
+HL_STALE_SIGNAL_AGE_SEC = 120.0
 _TIMEFRAME_TO_MS = {
     "1m": 60_000,
     "5m": 5 * 60_000,
@@ -419,17 +422,188 @@ def _latest_signal(ops: RedisOperations | None, symbol: str, feature_snapshot: d
     }
 
 
-def _load_trade_logs(ops: RedisOperations | None, symbol: str, limit: int = 25) -> list[dict[str, Any]]:
+def _filled_ts_to_ms(raw: Any) -> int:
+    if raw is None or raw == "":
+        return 0
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if v < 1e12:
+        return int(v * 1000)
+    return int(v)
+
+
+def _redis_hash_to_hl_fill_row(key: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    trade_id = (data.get("trade_id") or "").strip() or key.removeprefix("hl:trade_log:")
+    sym = (data.get("symbol") or "").strip()
+    fill_px = _safe_float(data.get("fill_px"))
+    size = _safe_float(data.get("size"))
+    if not trade_id or not sym or fill_px is None or size is None:
+        return None
+    conf = _safe_float(data.get("confidence"))
+    if conf is None:
+        conf = 0.0
+    slip = _safe_float(data.get("slippage_bps"))
+    if slip is None:
+        slip = 0.0
+    ex_ts = _safe_int(data.get("exchange_ts"))
+    if ex_ts is None:
+        ex_ts = 0
+    cap = _safe_float(data.get("capital_usd"))
+    if cap is None:
+        cap = 0.0
+    fts_raw = data.get("filled_ts")
+    ts = _filled_ts_to_ms(fts_raw)
+    try:
+        fts_f = float(fts_raw) if fts_raw not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        fts_f = 0.0
+    created_at = fts_f if fts_f and fts_f < 1e12 else (ts / 1000.0)
+    return {
+        "id": None,
+        "trade_id": trade_id,
+        "ts": ts,
+        "symbol": sym,
+        "side": str(data.get("side") or "").upper(),
+        "size": float(size),
+        "fill_px": float(fill_px),
+        "slippage_bps": float(slip),
+        "setup_id": str(data.get("setup_id") or ""),
+        "confidence": float(conf),
+        "exchange_ts": int(ex_ts),
+        "capital_usd": float(cap),
+        "pnl_usd": _safe_float(data.get("pnl_usd")),
+        "created_at": float(created_at),
+        "pre_trade_context": data.get("pre_trade_context"),
+        "pre_trade_score": _safe_float(data.get("pre_trade_score")),
+        "pre_trade_blocked": int(data.get("pre_trade_blocked") or 0),
+        "pre_trade_block_reason": data.get("pre_trade_block_reason"),
+    }
+
+
+def _hl_fills_rows_from_redis(ops: RedisOperations | None) -> list[dict[str, Any]]:
     if ops is None:
         return []
     try:
-        keys = ops.keys_scan("hl:trade_log:*", count=500, page_size=200)
+        keys = ops.keys_scan("hl:trade_log:*", count=2000, page_size=200)
     except Exception:
         return []
-    trades: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for key in keys:
         data = ops.hash_get(key)
-        if not data or data.get("symbol") != symbol:
+        if not data:
+            continue
+        row = _redis_hash_to_hl_fill_row(key, data)
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def _merge_hl_fill_rows(
+    db_rows: list[dict[str, Any]],
+    redis_rows: list[dict[str, Any]],
+    since_ts: int | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Union by trade_id; database row wins on conflict (authoritative when both exist)."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in redis_rows:
+        tid = row.get("trade_id")
+        if isinstance(tid, str) and tid:
+            by_id[tid] = row
+    for row in db_rows:
+        tid = row.get("trade_id")
+        if isinstance(tid, str) and tid:
+            by_id[tid] = row
+    merged = list(by_id.values())
+    if since_ts is not None:
+        merged = [r for r in merged if int(r.get("ts") or 0) >= since_ts]
+    merged.sort(key=lambda r: int(r.get("ts") or 0), reverse=True)
+    return merged[:limit]
+
+
+def _hl_performance_summary_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    if not rows:
+        return {
+            "total_fills": 0,
+            "avg_slippage_bps": None,
+            "total_pnl_usd": None,
+            "by_symbol": [],
+            "by_setup": [],
+        }
+    slips = [float(r["slippage_bps"]) for r in rows if r.get("slippage_bps") is not None]
+    avg_slip = sum(slips) / len(slips) if slips else None
+    pnls = [float(r["pnl_usd"]) for r in rows if r.get("pnl_usd") is not None]
+    total_pnl = sum(pnls) if pnls else None
+
+    sym_acc: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"fills": 0, "slip_sum": 0.0, "slip_n": 0, "pnl_sum": 0.0, "pnl_n": 0}
+    )
+    setup_acc: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"fills": 0, "slip_sum": 0.0, "slip_n": 0, "pnl_sum": 0.0, "pnl_n": 0}
+    )
+    for r in rows:
+        sym = str(r.get("symbol") or "?")
+        su = str(r.get("setup_id") or "?")
+        for _, bucket in ((sym, sym_acc[sym]), (su, setup_acc[su])):
+            bucket["fills"] += 1
+            sb = r.get("slippage_bps")
+            if sb is not None:
+                bucket["slip_sum"] += float(sb)
+                bucket["slip_n"] += 1
+            pu = r.get("pnl_usd")
+            if pu is not None:
+                bucket["pnl_sum"] += float(pu)
+                bucket["pnl_n"] += 1
+
+    def _rollup(acc: dict[str, dict[str, Any]], key_name: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for key, b in sorted(acc.items()):
+            n = b["fills"]
+            avg_s = (b["slip_sum"] / b["slip_n"]) if b["slip_n"] else None
+            pnl_total = b["pnl_sum"] if b["pnl_n"] else None
+            out.append(
+                {
+                    key_name: key,
+                    "fills": n,
+                    "avg_slip": avg_s,
+                    "pnl": pnl_total,
+                }
+            )
+        return out
+
+    by_symbol = _rollup(sym_acc, "symbol")
+    by_setup = _rollup(setup_acc, "setup_id")
+    return {
+        "total_fills": len(rows),
+        "avg_slippage_bps": avg_slip,
+        "total_pnl_usd": total_pnl,
+        "by_symbol": by_symbol,
+        "by_setup": by_setup,
+    }
+
+
+def _scan_hl_trade_logs(
+    ops: RedisOperations | None, symbol: str, limit: int = 25
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Single SCAN of hl:trade_log:* — trades for symbol + per-symbol fill counts."""
+    if ops is None:
+        return [], {}
+    try:
+        keys = ops.keys_scan("hl:trade_log:*", count=500, page_size=200)
+    except Exception:
+        return [], {}
+    trades: list[dict[str, Any]] = []
+    fill_counts: dict[str, int] = {}
+    for key in keys:
+        data = ops.hash_get(key)
+        if not data:
+            continue
+        sym = data.get("symbol")
+        if sym:
+            fill_counts[sym] = fill_counts.get(sym, 0) + 1
+        if sym != symbol:
             continue
         timestamp = _safe_float(data.get("filled_ts")) or (_safe_float(data.get("exchange_ts")) or 0.0) / 1000.0
         fill_px = _safe_float(data.get("fill_px"))
@@ -450,7 +624,51 @@ def _load_trade_logs(ops: RedisOperations | None, symbol: str, limit: int = 25) 
             }
         )
     trades.sort(key=lambda item: item["timestamp"], reverse=True)
-    return trades[:limit]
+    return trades[:limit], fill_counts
+
+
+def _load_trade_logs(ops: RedisOperations | None, symbol: str, limit: int = 25) -> list[dict[str, Any]]:
+    trades, _ = _scan_hl_trade_logs(ops, symbol, limit)
+    return trades
+
+
+def _terminal_hints(
+    symbol: str,
+    trades: list[dict[str, Any]],
+    signals: dict[str, Any],
+    metrics: dict[str, str],
+    fill_counts: dict[str, int],
+) -> list[dict[str, Any]]:
+    hints: list[dict[str, Any]] = []
+    fills_total = _safe_int(metrics.get("fills_total")) or 0
+    if fills_total > 0 and not trades:
+        others = {s: c for s, c in fill_counts.items() if s and s != symbol and c > 0}
+        if others:
+            syms = sorted(others.keys())
+            hints.append(
+                {
+                    "kind": "fills_on_other_symbols",
+                    "symbols": syms,
+                    "counts": others,
+                    "message": (
+                        f"Paper fills are logged for {', '.join(syms)} — switch symbol above to view "
+                        "position and chart markers."
+                    ),
+                }
+            )
+    age = signals.get("signalAgeSec")
+    if age is not None and float(age) > HL_STALE_SIGNAL_AGE_SEC:
+        hints.append(
+            {
+                "kind": "stale_signal",
+                "signalAgeSec": float(age),
+                "message": (
+                    f"Signal snapshot is about {float(age):.0f}s old — confirm run_hl.py is running and "
+                    "the HL feature feed is updating."
+                ),
+            }
+        )
+    return hints
 
 
 def _current_position(symbol: str, mark_price: float | None, trades: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -722,10 +940,12 @@ def _build_snapshot(symbol: str) -> dict[str, Any]:
     oracle_px = _safe_float(feature_snapshot.get("oracle_px"))
     mark_px = _safe_float(feature_snapshot.get("mark_px"))
     display_price = rest_mid if rest_mid is not None else rest_mid_fallback or oracle_px or mark_px
-    trades = _load_trade_logs(ops, symbol)
+    trades, fill_counts = _scan_hl_trade_logs(ops, symbol, limit=25)
     recent_trades = _load_recent_trades(ops, symbol)
     position = _current_position(symbol, display_price or mark_px, trades)
     signals = _latest_signal(ops, symbol, feature_snapshot)
+    metrics = _load_monitoring_metrics(ops)
+    terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)
     manual_orders = _manual_orders(symbol)
     open_orders = [order for order in manual_orders if order["status"] in {"open", "pending"}]
     event_log = _event_log(symbol, signals, trades, system_status, manual_orders)
@@ -755,6 +975,7 @@ def _build_snapshot(symbol: str) -> dict[str, Any]:
         "eventLog": event_log,
         "chartMarkers": chart_markers,
         "systemStatus": system_status,
+        "terminalHints": terminal_hints,
     }
 
 
@@ -896,12 +1117,18 @@ def get_hl_fills(
     since_ts: int | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
 ) -> list[dict]:
-    """Paginated HL fills from SQLite; filterable by since_ts (unix ms)."""
+    """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper)."""
+    ops = _get_redis_ops()
     db = _get_hl_db()
-    if db is None:
-        return []
+    db_rows: list[dict[str, Any]] = []
+    if db is not None:
+        try:
+            db_rows = hl_fills_repo.get_hl_fills(db, since_ts=since_ts, limit=max(limit, 2000))
+        except Exception:
+            db_rows = []
+    redis_rows = _hl_fills_rows_from_redis(ops) if ops else []
     try:
-        return hl_fills_repo.get_hl_fills(db, since_ts=since_ts, limit=limit)
+        return _merge_hl_fill_rows(db_rows, redis_rows, since_ts, limit)
     except Exception:
         return []
 
@@ -910,18 +1137,19 @@ def get_hl_fills(
 def get_hl_fills_summary(
     since_ts: int | None = Query(default=None),
 ) -> dict:
-    """Aggregate HL fill stats: total fills, avg slippage, pnl, by_symbol, by_setup."""
+    """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
+    ops = _get_redis_ops()
     db = _get_hl_db()
-    if db is None:
-        return {
-            "total_fills": 0,
-            "avg_slippage_bps": None,
-            "total_pnl_usd": None,
-            "by_symbol": [],
-            "by_setup": [],
-        }
+    db_rows: list[dict[str, Any]] = []
+    if db is not None:
+        try:
+            db_rows = hl_fills_repo.get_hl_fills(db, since_ts=since_ts, limit=10_000)
+        except Exception:
+            db_rows = []
+    redis_rows = _hl_fills_rows_from_redis(ops) if ops else []
     try:
-        return hl_fills_repo.get_hl_performance_summary(db, since_ts=since_ts)
+        merged = _merge_hl_fill_rows(db_rows, redis_rows, since_ts, 10_000)
+        return _hl_performance_summary_from_rows(merged)
     except Exception:
         return {
             "total_fills": 0,

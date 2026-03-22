@@ -75,6 +75,9 @@ See `Docs/HL-Architecture.md` for full component detail.
 - `src/venues/hyperliquid/info_client.py` — `HLInfoClient(config)`: sync REST snapshot queries (meta, mid prices, L2 book)
 - `src/domain/clock.py` — `SystemClock`; EMA exchange-offset tracking, skew detection, staleness gate
 - `config/hyperliquid.yaml` — mainnet/testnet endpoints + tracked symbols
+- `src/agents/hl_data_pipeline.py` — `HLDataPipelineAgent`: WS ingestion, `hl:stream:*`, `hl:features:*:latest`, staleness, `hl:bar_close:*` pub/sub
+- `src/agents/hl_ta_agent.py` — `HLTAAgent`: reads `hl:features:*:latest`, evaluates strategies, publishes `hl:signals:{symbol}` (1s cadence; `updated_ts_ms` change detection)
+- `src/venues/hyperliquid/adapters.py` — `HLMarketListSource` (`MarketListSource` Protocol)
 
 **HL conventions:**
 - Import domain types: `from domain import Trade, L2Book, Side, Timeframe`
@@ -265,6 +268,7 @@ class ExitReasonCode(Enum): PROFIT_TARGET, STOP_LOSS, TIME_EXPIRY, INVALIDATION,
 - `src/venues/hyperliquid/meta.py` — `AssetConfig`, `HLMeta`, `load_meta(api_base)`
 - `src/venues/hyperliquid/info_client.py` — `HLInfoClient`: REST queries (meta, mid prices, L2 book)
 - `config/hyperliquid.yaml` — Mainnet/testnet endpoints + symbols
+- `src/dashboard_api/routes/hyperliquid.py` — HL terminal API: bootstrap includes `terminalHints` (e.g. fills on another symbol, stale signal age); `GET /api/hl/fills` merges SQLite `hl_fills` with Redis `hl:trade_log:*` (paper fills visible when API container has no shared DB file)
 - `tests/unit/test_hl_*.py` — HL unit tests (naming convention)
 
 ## Imports

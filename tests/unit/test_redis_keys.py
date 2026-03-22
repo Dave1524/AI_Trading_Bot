@@ -6,6 +6,7 @@ from redis_layer.keys import (
     trade_log, learner_weights_current, learner_weights_history,
     learner_baseline, learner_health, system_health,
     system_data_stale, paper_position,
+    hl_bar_close,
     KEY_REGISTRY,
 )
 
@@ -49,6 +50,9 @@ class TestKeyGeneration:
     def test_paper_position_key(self):
         assert paper_position("m1") == "paper:position:m1"
 
+    def test_hl_bar_close(self):
+        assert hl_bar_close("BTC") == "hl:bar_close:BTC"
+
 
 class TestKeyRegistry:
     def test_registry_has_all_patterns(self):
@@ -68,6 +72,7 @@ class TestKeyRegistry:
             "learner:health",
             "system:health:{agent}",
             "paper:position:{market_id}",
+            "hl:bar_close:{symbol}",
         ]
         for pattern in expected_patterns:
             assert pattern in KEY_REGISTRY, f"Missing pattern: {pattern}"
@@ -79,7 +84,7 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["learner:weights:history"] == "list"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 39
+        assert len(KEY_REGISTRY) == 40
 
     def test_system_data_stale_in_registry(self):
         assert KEY_REGISTRY["system:data_stale"] == "string"

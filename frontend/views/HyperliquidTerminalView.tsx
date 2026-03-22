@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   BarChart3,
   Clock3,
+  Info,
   Layers3,
   Radio,
   ShieldAlert,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react'
 
 import { createHLOrder, createHLStream, getHLBootstrap, getHLCandles } from '../api/hyperliquid'
+import { formatDisplayTimeFromMs } from '../lib/displayTimezone'
 import { TradingViewTerminalChart } from '../components/hyperliquid/TradingViewTerminalChart'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -57,14 +59,7 @@ function formatCompact(value: number | null | undefined) {
 }
 
 function formatTime(timestamp: number | null | undefined) {
-  if (timestamp == null) {
-    return '—'
-  }
-  return new Date(timestamp).toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
+  return formatDisplayTimeFromMs(timestamp)
 }
 
 function StatTile({
@@ -147,6 +142,7 @@ export function HyperliquidTerminalView() {
   const position = useAccountStore((state) => state.position)
   const signals = useSignalStore((state) => state.signals)
   const systemStatus = useSignalStore((state) => state.systemStatus)
+  const terminalHints = useSignalStore((state) => state.terminalHints)
 
   const [symbols, setSymbols] = useState<string[]>(['BTC', 'ETH'])
   const [candles, setCandles] = useState<HLCandle[]>([])
@@ -356,6 +352,27 @@ export function HyperliquidTerminalView() {
           </div>
         </div>
       )}
+
+      {terminalHints.map((hint, idx) => {
+        const isStale = hint.kind === 'stale_signal'
+        const Icon = isStale ? AlertTriangle : Info
+        const tone = isStale
+          ? 'border-[var(--color-warning)]/35 bg-[var(--color-warning)]/10 text-[var(--color-warning)]'
+          : 'border-[var(--color-accent)]/30 bg-[var(--color-accent)]/10 text-[var(--color-text)]'
+        const title = isStale ? 'Stale signal' : 'Activity on other symbols'
+        return (
+          <div
+            key={`${hint.kind}-${idx}`}
+            className={`flex items-start gap-3 rounded-2xl border px-4 py-3 ${tone}`}
+          >
+            <Icon className="mt-0.5 h-5 w-5 shrink-0 opacity-90" />
+            <div>
+              <div className="text-sm font-semibold">{title}</div>
+              <div className="text-sm opacity-90">{hint.message}</div>
+            </div>
+          </div>
+        )
+      })}
 
       <div className="flex gap-2 overflow-x-auto lg:hidden">
         {mobilePanels.map((panel) => (

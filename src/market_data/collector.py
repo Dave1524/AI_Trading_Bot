@@ -1,4 +1,7 @@
-"""MarketDataCollector — wires WS client → normalize → dedupe → raw write → Redis Stream."""
+"""MarketDataCollector — wires WS client → normalize → dedupe → raw write → Redis Stream.
+
+Deprecated: superseded by HLDataPipelineAgent. Will be removed in Phase 5.
+"""
 
 from __future__ import annotations
 

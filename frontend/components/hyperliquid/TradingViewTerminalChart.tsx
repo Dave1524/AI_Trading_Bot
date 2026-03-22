@@ -7,6 +7,7 @@ import {
   HistogramSeries,
   ColorType,
   CrosshairMode,
+  TickMarkType,
   type IChartApi,
   type ISeriesApi,
   type SeriesMarker,
@@ -15,6 +16,7 @@ import {
   type CandlestickData,
 } from 'lightweight-charts'
 
+import { DISPLAY_LOCALE, DISPLAY_TIME_ZONE } from '../../lib/displayTimezone'
 import { Badge } from '../ui/badge'
 import type { HLCandle, HLChartMarker, HLTimeframe } from '../../types/hyperliquid'
 
@@ -43,6 +45,40 @@ function candlesToVolume(candles: HLCandle[]) {
     value: c.volume,
     color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)',
   }))
+}
+
+/** Time-scale ticks + crosshair: interpret UTCTimestamp as UTC instant, label in Amsterdam. */
+function formatHlChartTick(time: Time, tickMarkType: TickMarkType): string | null {
+  if (typeof time !== 'number') return null
+  const d = new Date(time * 1000)
+  const tz = { timeZone: DISPLAY_TIME_ZONE, hour12: false } as const
+  switch (tickMarkType) {
+    case TickMarkType.Year:
+      return d.toLocaleString(DISPLAY_LOCALE, { ...tz, year: 'numeric' })
+    case TickMarkType.Month:
+      return d.toLocaleString(DISPLAY_LOCALE, { ...tz, month: 'short', year: '2-digit' })
+    case TickMarkType.DayOfMonth:
+      return d.toLocaleString(DISPLAY_LOCALE, { ...tz, day: 'numeric', month: 'short' })
+    case TickMarkType.Time:
+      return d.toLocaleTimeString(DISPLAY_LOCALE, { ...tz, hour: '2-digit', minute: '2-digit' })
+    case TickMarkType.TimeWithSeconds:
+      return d.toLocaleTimeString(DISPLAY_LOCALE, { ...tz, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    default:
+      return null
+  }
+}
+
+function hlCrosshairTimeFormatter(time: Time): string {
+  if (typeof time !== 'number') return ''
+  return new Date(time * 1000).toLocaleString(DISPLAY_LOCALE, {
+    timeZone: DISPLAY_TIME_ZONE,
+    hour12: false,
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
 }
 
 function markersToLW(markers: HLChartMarker[]): SeriesMarker<Time>[] {
@@ -92,6 +128,10 @@ export function TradingViewTerminalChart({
         textColor: '#94a3b8',
         fontFamily: "'JetBrains Mono', monospace",
       },
+      localization: {
+        locale: DISPLAY_LOCALE,
+        timeFormatter: hlCrosshairTimeFormatter,
+      },
       grid: {
         vertLines: { color: '#122034' },
         horzLines: { color: '#122034' },
@@ -105,6 +145,8 @@ export function TradingViewTerminalChart({
         borderColor: '#1e293b',
         timeVisible: true,
         secondsVisible: false,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType, _locale: string) =>
+          formatHlChartTick(time, tickMarkType),
       },
       rightPriceScale: {
         borderColor: '#1e293b',

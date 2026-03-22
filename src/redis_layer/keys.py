@@ -162,6 +162,11 @@ def hl_features(symbol: str) -> str:
     return f"hl:features:{symbol}:latest"
 
 
+def hl_bar_close(symbol: str) -> str:
+    """Pub/sub channel for M1 bar close notifications."""
+    return f"hl:bar_close:{symbol}"
+
+
 def hl_kill_switch() -> str:
     """String: '1' = kill switch active (halt trading), '0' = inactive."""
     return "hl:kill_switch"
@@ -227,6 +232,7 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:stream:{symbol}:{event_type}": "stream",
     "hl:latency:{stage}": "sorted_set",
     "hl:features:{symbol}:latest": "string",
+    "hl:bar_close:{symbol}": "pubsub",
     "hl:kill_switch": "string",
     "hl:kill_switch:reason": "string",
     "hl:circuit_breaker:state": "hash",

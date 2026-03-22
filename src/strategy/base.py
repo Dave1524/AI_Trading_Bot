@@ -68,7 +68,7 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
     """Publish a Signal to the Redis Stream hl:signals:{symbol}.
 
     Fields written (all as str for Redis Stream compatibility):
-      exchange_ts, setup_id, side, confidence, symbol
+      exchange_ts, setup_id, side, confidence, symbol, price
     """
     fields = {
         "exchange_ts": str(signal.exchange_ts),
@@ -76,5 +76,6 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
         "side": signal.side.value,
         "confidence": str(signal.confidence),
         "symbol": signal.symbol,
+        "price": str(getattr(signal, "price", 0.0)),
     }
     redis_ops.stream_add(hl_signals(signal.symbol), fields, maxlen=1000)

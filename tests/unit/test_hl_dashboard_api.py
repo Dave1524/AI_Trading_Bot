@@ -83,10 +83,11 @@ def _seed_hl_data(ops: RedisOperations) -> None:
             "volume": "18.4",
         },
     )
+    sig_ts = int(time.time() * 1000)
     ops.stream_add(
         "hl:signals:BTC",
         {
-            "exchange_ts": "1710000000300",
+            "exchange_ts": str(sig_ts),
             "setup_id": "hl_trend_continuation",
             "side": "BUY",
             "confidence": "0.77",
@@ -268,8 +269,6 @@ def test_fix_trading_halted_data_stale_hl_features_aged_out(fake_redis_server):
 
 def test_hl_meta_returns_symbols(fake_redis_server):
     """Regression: GET /hl/meta must return 200 with symbols, timeframes fields."""
-    ops = _make_ops(fake_redis_server)
-
     with patch("dashboard_api.routes.hyperliquid._load_symbols", return_value=["BTC", "ETH"]):
         client = TestClient(app)
         response = client.get("/api/hl/meta")
@@ -279,6 +278,96 @@ def test_hl_meta_returns_symbols(fake_redis_server):
     assert "symbols" in data, f"Missing 'symbols' in response: {data}"
     assert "BTC" in data["symbols"]
     assert "timeframes" in data
+
+
+def test_hl_fills_includes_redis_when_db_unavailable(fake_redis_server):
+    """Paper fills live in Redis hl:trade_log:* when the API process has no local SQLite DB."""
+    ops = _make_ops(fake_redis_server)
+    ops.hash_set(
+        "hl:trade_log:hl_ETH_9",
+        {
+            "trade_id": "hl_ETH_9",
+            "symbol": "ETH",
+            "side": "LONG",
+            "size": "0.02",
+            "fill_px": "2100.0",
+            "slippage_bps": "1.5",
+            "setup_id": "hl_mean_reversion",
+            "confidence": "0.66",
+            "exchange_ts": "1710000000000",
+            "filled_ts": "1710000001.0",
+            "capital_usd": "10000",
+        },
+    )
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._get_hl_db", return_value=None
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/fills?limit=10")
+
+    assert response.status_code == 200
+    rows = response.json()
+    assert len(rows) == 1
+    assert rows[0]["trade_id"] == "hl_ETH_9"
+    assert rows[0]["symbol"] == "ETH"
+
+
+def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(fake_redis_server):
+    """Viewing BTC with fills only on ETH should surface a terminal hint (no second SCAN)."""
+    ops = _make_ops(fake_redis_server)
+    now_ms = int(time.time() * 1000)
+    ops.string_set(
+        "hl:features:BTC:latest",
+        json.dumps({"symbol": "BTC", "mark_px": 65000.0, "updated_ts_ms": now_ms}),
+    )
+    ops.stream_add(
+        "hl:signals:BTC",
+        {
+            "exchange_ts": str(now_ms),
+            "setup_id": "hl_mean_reversion",
+            "side": "BUY",
+            "confidence": "0.65",
+            "symbol": "BTC",
+        },
+    )
+    ops.hash_set(
+        "hl:trade_log:hl_ETH_only",
+        {
+            "trade_id": "hl_ETH_only",
+            "symbol": "ETH",
+            "side": "LONG",
+            "size": "0.02",
+            "fill_px": "2100.0",
+            "slippage_bps": "2.0",
+            "setup_id": "hl_mean_reversion",
+            "confidence": "0.7",
+            "exchange_ts": str(now_ms),
+            "filled_ts": str(now_ms / 1000.0),
+            "capital_usd": "10000",
+        },
+    )
+    ops.hash_set(
+        "hl:monitoring:metrics",
+        {"signals_total": "2", "fills_total": "1", "rejects_total": "0"},
+    )
+    ops.string_set("system:data_stale", "0")
+    ops.string_set("hl:kill_switch", "0")
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]):
+        client = TestClient(app)
+        response = client.get("/api/hl/bootstrap?symbol=BTC")
+
+    assert response.status_code == 200
+    data = response.json()
+    kinds = {h.get("kind") for h in data.get("terminalHints", [])}
+    assert "fills_on_other_symbols" in kinds
+    assert data["position"] is None
 
 
 def test_hl_manual_order_fills_in_paper_mode(fake_redis_server):
