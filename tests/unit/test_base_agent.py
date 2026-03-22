@@ -165,8 +165,6 @@ class TestRunLoopCoverage:
         health_results = [False, True]  # First call fails, second succeeds
         health_idx = [0]
 
-        original_check = mock_agent._check_redis_health
-
         def mock_check():
             if health_idx[0] < len(health_results):
                 result = health_results[health_idx[0]]

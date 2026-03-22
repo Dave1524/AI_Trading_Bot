@@ -10,7 +10,6 @@ def candle_wick_ratios(
     close: float,
 ) -> tuple[float, float]:
     """Return (upper_wick_ratio, lower_wick_ratio) in [0, 1]. Body = abs(close - open)."""
-    body = abs(close - open)
     full_range = high - low if high > low else 1e-9
     upper_wick = high - max(open, close)
     lower_wick = min(open, close) - low

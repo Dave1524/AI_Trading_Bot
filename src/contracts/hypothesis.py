@@ -1,8 +1,14 @@
 """Hypothesis and validation contracts (STRAT-001)."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from .enums import MarketState
+
+if TYPE_CHECKING:
+    from .liquidity import LiquiditySnapshot
 
 # Setup registry: MVP setup_ids per STRAT-001 FR-10; max 5 setups.
 # odds_lag added so the odds-lag hypothesis has a valid setup_id (FR-11).
@@ -77,4 +83,4 @@ class HypothesisEvaluatorInput:
     best_ask: float
     imbalance: float  # [0.0, 1.0] bid_vol / (bid_vol + ask_vol)
     price_series: list[tuple[float, float]]  # (timestamp, price) oldest first
-    liquidity_snapshot: "LiquiditySnapshot | None" = None
+    liquidity_snapshot: LiquiditySnapshot | None = None

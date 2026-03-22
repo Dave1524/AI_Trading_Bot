@@ -196,7 +196,6 @@ class HLExchangeClient:
         signing is sufficient to exercise the client code path.
         """
         message_str = json.dumps({"action": action, "nonce": nonce}, sort_keys=True)
-        msg_bytes = message_str.encode()
         message = encode_defunct(text=message_str)
         signed = self._account.sign_message(message)
         return {

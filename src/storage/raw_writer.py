@@ -7,6 +7,7 @@ Redis-backed trade-ID deduplication.
 from __future__ import annotations
 
 import gzip
+from typing import Any
 import hashlib
 import json
 import logging

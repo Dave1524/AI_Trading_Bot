@@ -51,7 +51,7 @@ class TestClearStalePositions:
         tracker.store(p)
         assert redis_ops.exists(paper_position("m_fresh"))
 
-        n = tracker.clear_stale_positions(now, max_age_sec=600)
+        tracker.clear_stale_positions(now, max_age_sec=600)
         assert redis_ops.exists(paper_position("m_fresh"))
         # May have deleted last_trade keys if any existed
         assert tracker.load("m_fresh") is not None

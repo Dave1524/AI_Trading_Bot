@@ -41,7 +41,6 @@ class TestNonceAllocatorBootstrap:
         before = int(time.time() * 1000)
         alloc = NonceAllocator(hl_redis_ops)
         n = alloc.next()
-        after = int(time.time() * 1000)
         # First nonce should be at least `before + 1` (bootstrap sets to now_ms, next() increments)
         assert n >= before
 

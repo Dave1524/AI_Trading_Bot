@@ -27,7 +27,6 @@ def fake_server():
 
 @pytest.fixture
 def redis_ops(fake_server):
-    config_obj = __import__("config.schema", fromlist=["RedisConfig"]).RedisConfig
     from config.schema import RedisConfig
     client = RedisClient(RedisConfig())
     client._client = fakeredis.FakeRedis(server=fake_server, decode_responses=True)

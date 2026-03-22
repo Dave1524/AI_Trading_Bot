@@ -57,7 +57,6 @@ class OpenRouterWrapper:
         base_delay = self._llm_config.backoff_base_sec
         max_delay = self._llm_config.backoff_max_sec
 
-        last_error: Exception | None = None
         for attempt in range(_MAX_RETRIES):
             try:
                 content, cost_usd = self._client.complete(
@@ -76,12 +75,10 @@ class OpenRouterWrapper:
                 )
                 return content, cost_usd, False
             except requests.Timeout as e:
-                last_error = e
                 logger.warning("OpenRouter timeout (attempt %d): %s", attempt + 1, e)
                 self._record_failure()
                 return None, 0.0, True
             except requests.HTTPError as e:
-                last_error = e
                 status = getattr(e.response, "status_code", None) if e.response else None
                 logger.warning(
                     "OpenRouter HTTP error (attempt %d): status=%s %s",
@@ -99,11 +96,9 @@ class OpenRouterWrapper:
                 else:
                     return None, 0.0, True
             except ValueError as e:
-                last_error = e
                 logger.error("OpenRouter config error: %s", e)
                 return None, 0.0, True
             except Exception as e:
-                last_error = e
                 logger.exception("OpenRouter unexpected error: %s", e)
                 self._record_failure()
                 if attempt < _MAX_RETRIES - 1:

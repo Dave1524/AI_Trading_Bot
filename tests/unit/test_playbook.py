@@ -273,15 +273,15 @@ class TestPlaybookRange:
         support, resistance = range_support_resistance(price_series, 5)
         assert support is not None and resistance is not None
         current = price_series[-1][1]
-        at_bound = is_at_range_boundary(current, support, resistance, 0.002)
+        is_at_range_boundary(current, support, resistance, 0.002)
         # 95590 vs support 95400, resistance 95590 -> current == resistance, so at_bound True
         # Make a series where current is clearly mid-range: e.g. support 94k, resistance 96k, current 95k
         price_series_mid = [(1700000000 + i, 94000.0 + i * 100) for i in range(20)]  # 94000 to 95100
         support, resistance = range_support_resistance(price_series_mid, 5)
         current = price_series_mid[-1][1]  # 95100
-        at_bound = is_at_range_boundary(current, support, resistance, 0.002)
         # 95100: distance to 94000 = 1100, 1100/94000 = 0.0117 > 0.002; to 95100 (resistance) = 0
         # So at_bound could be True if 95100 is resistance. Let's use a clearer case: support=100, resistance=200, current=150. 150/100=1.5, 150 not near 100 (50/100=50% > 0.2%), not near 200 (50/200=25% > 0.2%). So at_bound False.
+        is_at_range_boundary(current, support, resistance, 0.002)
         support, resistance = 100.0, 200.0
         assert is_at_range_boundary(150.0, support, resistance, 0.002) is False
         assert is_at_range_boundary(100.1, support, resistance, 0.002) is True   # 0.1% from support

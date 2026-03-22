@@ -67,7 +67,6 @@ def test_fix_resume_after_restart_regression():
 def test_resume_normal_growing_count_requires_n_new_trades():
     """Non-regression: normal case (no restart) still requires N *new* trades since freeze."""
     agent = _make_agent()
-    n_required = agent._learning.circuit_breaker_stable_trades_to_resume  # 20
 
     # Frozen at trade count 100; now 115 — only 15 new, below threshold
     logs_115 = _make_logs(115)
