@@ -1130,3 +1130,27 @@ scripts/hl-stack {show|set <mode>}  # persists HL stack mode to .hl/stack_mode; 
 scripts/include/polyscalper_hl_stack.inc.sh  # sourced by start.sh / start_hl.sh; exposes polyscalper_hl_stack_mode_resolve / polyscalper_hl_stack_run_extra_args (decomposed/unified → --fully-decomposed; monolith/legacy → no extra flag).
 scripts/reset_hl_trading_halt.py  # HLKillSwitch.deactivate() + HLCircuitBreaker.reset(); run automatically by `scripts/start.sh --stop` so next start does not see a latched halt.
 scripts/clean_hl_paper_state.py [--yes] [--redis-only|--sqlite-only] [--db-path PATH]  # wipes hl:trade_log:*, hl:executor:positions/realized_pnl, hl:monitoring:metrics, hl:circuit_breaker:state, and SQLite hl_fills; dry-run default (mutates only with --yes).
+
+## frontend/api/client.ts  [2026-05-19 — Cleanup-05]
+apiGet<T>(endpoint: string, schema?: ZodType<T>) → Promise<T>  # validates payload with safeParse; throws "API response shape mismatch at {endpoint}: {zod error}" on schema mismatch, "API error: {status} - …" on non-OK responses
+apiPost<T>(endpoint: string, body?: unknown, schema?: ZodType<T>) → Promise<T>  # JSON body + Content-Type: application/json header; same parse/error semantics as apiGet
+withQuery(path: string, params: Record<string, string | number | boolean | null | undefined>) → string  # ad-hoc query-string builder; omits null/undefined; URL-encodes values
+API.*  # every method that has a matching schema now passes it through apiGet/apiPost — returns the z.infer'd type directly (callers drop redundant `as TypeXxx` casts)
+
+## frontend/schemas/  [2026-05-19 — Cleanup-05]
+13 Zod schema modules own the canonical shape of every dashboard API response; each exports both the schema constant(s) and a `z.infer`-derived type:
+  agent-observability.ts  → riskEventsResponseSchema, weightHistoryResponseSchema, executorMetricsSchema
+  bot.ts                  → botStatusResponseSchema
+  docker.ts               → dockerStatusResponseSchema
+  health.ts               → healthSchema
+  hl-latency.ts           → hlLatencySummaryResponseSchema
+  latency.ts              → latencySummaryResponseSchema, latencyEventsResponseSchema
+  market-data.ts          → marketDataResponseSchema
+  metrics.ts              → metricsSchema
+  polymarket.ts           → polymarketMarketsResponseSchema
+  signal.ts               → currentSignalResponseSchema, narrativeSignalDataSchema
+  system-logs.ts          → systemLogsResponseSchema
+  trade-events.ts         → tradeEventsResponseSchema
+  trade.ts                → tradeSchema, tradeLogDataSchema, tradeLogDiagnosticsSchema, tradeContextSchema, marketSummarySchema, setupSummarySchema, exitReasonsResponseSchema
+`frontend/types/index.ts` is gutted to re-exports of the inferred types — no more hand-rolled duplicates.
+Regression test: `frontend/api/client.test.ts` (vitest + mocked fetch) — parse success, schema mismatch, non-OK response, POST body+headers.

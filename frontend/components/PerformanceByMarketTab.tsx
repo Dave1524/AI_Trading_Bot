@@ -1,12 +1,11 @@
 import { useCallback, useState } from 'react'
 import { useFetch } from '../hooks/useFetch'
-import { apiGet } from '../api/client'
-import type { MarketSummary } from '../types'
+import { API } from '../api/client'
 
 type SortKey = 'market_slug' | 'trade_count' | 'win_rate' | 'total_pnl_usdc' | 'avg_pnl_usdc'
 
 export function PerformanceByMarketTab() {
-  const fetcher = useCallback(() => apiGet<MarketSummary[]>('/trade-log/markets'), [])
+  const fetcher = useCallback(() => API.tradeLogMarkets(), [])
   const { data, error, loading } = useFetch(fetcher, 30000)
   const [sortKey, setSortKey] = useState<SortKey>('trade_count')
   const [sortAsc, setSortAsc] = useState(false)

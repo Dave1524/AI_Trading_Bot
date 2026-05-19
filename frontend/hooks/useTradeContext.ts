@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react'
-import { apiGet } from '../api/client'
+import { API } from '../api/client'
 import type { TradeContext } from '../types'
 
-/**
- * Fetch decision context for a single trade (one-shot, no polling).
- */
 export function useTradeContext(tradeId: string | undefined) {
   const [data, setData] = useState<TradeContext | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -21,7 +18,7 @@ export function useTradeContext(tradeId: string | undefined) {
     let mounted = true
     setLoading(true)
 
-    apiGet<TradeContext>(`/trade-log/${tradeId}/context`)
+    API.tradeContext(tradeId)
       .then((result) => {
         if (mounted) {
           setData(result)
@@ -38,7 +35,9 @@ export function useTradeContext(tradeId: string | undefined) {
         if (mounted) setLoading(false)
       })
 
-    return () => { mounted = false }
+    return () => {
+      mounted = false
+    }
   }, [tradeId])
 
   return { data, error, loading }

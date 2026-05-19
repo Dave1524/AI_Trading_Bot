@@ -354,12 +354,17 @@ export function HyperliquidTerminalView() {
       )}
 
       {terminalHints.map((hint, idx) => {
-        const isStale = hint.kind === 'stale_signal'
-        const Icon = isStale ? AlertTriangle : Info
-        const tone = isStale
+        const isWarning = hint.kind === 'stale_signal' || hint.kind === 'stale_features'
+        const Icon = isWarning ? AlertTriangle : Info
+        const tone = isWarning
           ? 'border-[var(--color-warning)]/35 bg-[var(--color-warning)]/10 text-[var(--color-warning)]'
           : 'border-[var(--color-accent)]/30 bg-[var(--color-accent)]/10 text-[var(--color-text)]'
-        const title = isStale ? 'Stale signal' : 'Activity on other symbols'
+        const title =
+          hint.kind === 'stale_features'
+            ? 'Stale feature feed'
+            : hint.kind === 'stale_signal'
+              ? 'Stale strategy signal'
+              : 'Activity on other symbols'
         return (
           <div
             key={`${hint.kind}-${idx}`}

@@ -1,8 +1,29 @@
-/**
- * Centralized API client for dashboard
- */
+import type { ZodType } from 'zod'
 
-import type { HLLatencySummaryResponse, LatencySummaryResponse, LatencyEventsResponse } from '../types'
+import { healthSchema } from '../schemas/health'
+import { metricsSchema } from '../schemas/metrics'
+import {
+  tradeLogDataSchema,
+  tradeLogDiagnosticsSchema,
+  tradeContextSchema,
+  marketSummarySchema,
+  setupSummarySchema,
+  exitReasonsResponseSchema,
+} from '../schemas/trade'
+import { tradeEventsResponseSchema } from '../schemas/trade-events'
+import { currentSignalResponseSchema, narrativeSignalDataSchema } from '../schemas/signal'
+import { botStatusResponseSchema } from '../schemas/bot'
+import { systemLogsResponseSchema } from '../schemas/system-logs'
+import { marketDataResponseSchema } from '../schemas/market-data'
+import { polymarketMarketsResponseSchema } from '../schemas/polymarket'
+import { dockerStatusResponseSchema } from '../schemas/docker'
+import { latencySummaryResponseSchema, latencyEventsResponseSchema } from '../schemas/latency'
+import {
+  riskEventsResponseSchema,
+  weightHistoryResponseSchema,
+  executorMetricsSchema,
+} from '../schemas/agent-observability'
+import { hlLatencySummaryResponseSchema } from '../schemas/hl-latency'
 
 const API_BASE = '/api'
 
@@ -12,92 +33,96 @@ export interface ApiResponse<T> {
   loading: boolean
 }
 
-/**
- * Generic fetch wrapper with error handling
- */
-export async function apiGet<T>(endpoint: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`)
+function parseOrThrow<T>(endpoint: string, schema: ZodType<T> | undefined, payload: unknown): T {
+  if (!schema) return payload as T
+  const result = schema.safeParse(payload)
+  if (!result.success) {
+    throw new Error(`API response shape mismatch at ${endpoint}: ${result.error.message}`)
+  }
+  return result.data
+}
 
+export async function apiGet<T>(endpoint: string, schema?: ZodType<T>): Promise<T> {
+  const response = await fetch(`${API_BASE}${endpoint}`)
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error')
     throw new Error(`API error: ${response.status} - ${errorText}`)
   }
-
-  return response.json()
+  return parseOrThrow(endpoint, schema, await response.json())
 }
 
-/**
- * POST request helper
- */
-export async function apiPost<T>(endpoint: string, body?: unknown): Promise<T> {
+export async function apiPost<T>(
+  endpoint: string,
+  body?: unknown,
+  schema?: ZodType<T>,
+): Promise<T> {
   const response = await fetch(`${API_BASE}${endpoint}`, {
     method: 'POST',
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   })
-
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error')
     throw new Error(`API error: ${response.status} - ${errorText}`)
   }
-
-  return response.json()
+  return parseOrThrow(endpoint, schema, await response.json())
 }
 
-/**
- * API endpoints
- */
+function withQuery(path: string, params: Record<string, string | number | undefined>): string {
+  const qs = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) qs.set(key, String(value))
+  }
+  const search = qs.toString()
+  return search ? `${path}?${search}` : path
+}
+
 export const API = {
-  health: () => apiGet('/health'),
-  metrics: () => apiGet('/metrics'),
-  tradeLog: () => apiGet('/trade-log'),
-  tradeLogDiagnostics: () => apiGet('/trade-log/diagnostics'),
+  health: () => apiGet('/health', healthSchema),
+  metrics: () => apiGet('/metrics', metricsSchema),
+  tradeLog: () => apiGet('/trade-log', tradeLogDataSchema),
+  tradeLogDiagnostics: () => apiGet('/trade-log/diagnostics', tradeLogDiagnosticsSchema),
   positions: () => apiGet('/positions'),
   risk: () => apiGet('/risk'),
   learner: () => apiGet('/learner'),
 
-  // New Phase 2 endpoints
-  botStatus: () => apiGet('/bot/status'),
-  botStart: () => apiPost('/bot/start'),
-  botStop: () => apiPost('/bot/stop'),
+  botStatus: () => apiGet('/bot/status', botStatusResponseSchema),
+  botStart: () => apiPost('/bot/start', undefined, botStatusResponseSchema),
+  botStop: () => apiPost('/bot/stop', undefined, botStatusResponseSchema),
   systemLogs: (limit = 100, level = 'info') =>
-    apiGet(`/logs?limit=${limit}&level=${level}`),
+    apiGet(withQuery('/logs', { limit, level }), systemLogsResponseSchema),
   marketData: (asset: string, timeframe = '1m') =>
-    apiGet(`/market-data/${asset}?timeframe=${timeframe}`),
-  polymarketMarkets: () => apiGet('/polymarket/markets'),
-  dockerStatus: () => apiGet('/docker/status'),
+    apiGet(withQuery(`/market-data/${asset}`, { timeframe }), marketDataResponseSchema),
+  polymarketMarkets: () => apiGet('/polymarket/markets', polymarketMarketsResponseSchema),
+  dockerStatus: () => apiGet('/docker/status', dockerStatusResponseSchema),
 
-  // Signal & trade events
-  currentSignal: () => apiGet('/signal/current'),
-  tradeEvents: (limit = 20) => apiGet(`/trade-log/latest-events?limit=${limit}`),
+  currentSignal: () => apiGet('/signal/current', currentSignalResponseSchema),
+  tradeEvents: (limit = 20) =>
+    apiGet(withQuery('/trade-log/latest-events', { limit }), tradeEventsResponseSchema),
 
-  // PR J: Trade context + aggregation
-  tradeContext: (id: string) => apiGet(`/trade-log/${id}/context`),
-  tradeLogMarkets: () => apiGet('/trade-log/markets'),
-  tradeLogSetups: () => apiGet('/trade-log/setups'),
+  tradeContext: (id: string) => apiGet(`/trade-log/${id}/context`, tradeContextSchema),
+  tradeLogMarkets: () =>
+    apiGet('/trade-log/markets', marketSummarySchema.array()),
+  tradeLogSetups: () =>
+    apiGet('/trade-log/setups', setupSummarySchema.array()),
 
-  // Latency observability
-  latencySummary: () => apiGet<LatencySummaryResponse>('/metrics/latency/summary'),
-  latencyEvents: (agent?: string, cycleId?: string) => {
-    const params = new URLSearchParams()
-    if (agent) params.set('agent', agent)
-    if (cycleId) params.set('cycle_id', cycleId)
-    const qs = params.toString()
-    return apiGet<LatencyEventsResponse>(`/metrics/latency${qs ? `?${qs}` : ''}`)
-  },
+  latencySummary: () => apiGet('/metrics/latency/summary', latencySummaryResponseSchema),
+  latencyEvents: (agent?: string, cycleId?: string) =>
+    apiGet(
+      withQuery('/metrics/latency', { agent, cycle_id: cycleId }),
+      latencyEventsResponseSchema,
+    ),
 
-  // PR K: Agent observability
   riskEvents: (limit = 100, since_ts?: number) =>
-    apiGet(`/risk/events?limit=${limit}${since_ts != null ? `&since_ts=${since_ts}` : ''}`),
+    apiGet(withQuery('/risk/events', { limit, since_ts }), riskEventsResponseSchema),
   narrativeSignal: (marketId: string) =>
-    apiGet(`/signal/narrative/${marketId}`),
+    apiGet(`/signal/narrative/${marketId}`, narrativeSignalDataSchema),
   learnerWeightsHistory: (limit = 50) =>
-    apiGet(`/learner/weights/history?limit=${limit}`),
-  executorMetrics: () => apiGet('/executor/metrics'),
+    apiGet(withQuery('/learner/weights/history', { limit }), weightHistoryResponseSchema),
+  executorMetrics: () => apiGet('/executor/metrics', executorMetricsSchema),
   strategistDecisions: (limit = 50) =>
-    apiGet(`/strategist/decisions?limit=${limit}`),
-  exitReasons: () => apiGet('/trade-log/exit-reasons'),
+    apiGet(withQuery('/strategist/decisions', { limit })),
+  exitReasons: () => apiGet('/trade-log/exit-reasons', exitReasonsResponseSchema),
 
-  // HL-PR-14: HL pipeline latency
-  hlLatencySummary: () => apiGet<HLLatencySummaryResponse>('/hl/metrics/latency/summary'),
+  hlLatencySummary: () => apiGet('/hl/metrics/latency/summary', hlLatencySummaryResponseSchema),
 }

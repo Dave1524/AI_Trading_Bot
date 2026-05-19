@@ -127,6 +127,11 @@ export type HLTerminalHint =
       signalAgeSec: number
       message: string
     }
+  | {
+      kind: 'stale_features'
+      feedLatencyMs: number
+      message: string
+    }
 
 export type HLSystemStatus = {
   automationStatus: 'active' | 'halted'
