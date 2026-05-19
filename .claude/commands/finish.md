@@ -5,6 +5,10 @@ description: Verify, doc updates, archive brief, commit and push (PolyScalper AI
 You are executing the **/finish** workflow for **PolyScalper AI** (this repo).
 Align with `CLAUDE.md` and the brief contract written by `/plan-feature`.
 
+> Universal coding standards (SOLID, TDD, communication, git hygiene) live in the
+> user-scope jbuitenhuis `shared` plugin (`standards.md`, auto-injected at
+> SessionStart). This file holds **project-specific** workflow only.
+
 `/finish` runs **after** `/implement` and **before** merging the feature branch to
 `main` / `develop`.
 
@@ -116,16 +120,15 @@ rg "venue == ['\"](polymarket|hyperliquid|hl)['\"]|isinstance\([^,]+, *HL[A-Z]" 
 
 If any produces hits in agents or transport files → **stop and fix**.
 
-**Manual checks** (read the diff):
+**Manual checks** (read the diff — project-specific layout rules):
 
-1. **SRP** — Does any new/modified file exceed ~250 lines or mix I/O with logic?
-2. **OCP** — Could a second venue/strategy/provider be added with only a factory change?
-3. **DIP** — Do all call sites depend on `Protocol`s/ABCs, not concrete adapters?
-4. **Barrel exports** — Does the package `__init__.py` expose only interfaces and
-   factories (not adapter classes)?
-5. **Domain purity** — Does `src/domain/` stay free of I/O and SDK imports?
-6. **Track separation** — No Polymarket `contracts/` types in HL code; no HL types
-   leaking into Polymarket agents.
+1. **Domain purity** — `src/domain/` stays free of I/O and SDK imports (only types
+   and `Protocol`s).
+2. **Track separation** — no Polymarket `contracts/` types in HL code; no HL
+   types leaking into Polymarket agents (see CLAUDE.md "Track Boundary Rules").
+3. **OCP fit** — could a second venue / strategy / provider be added with only a
+   new adapter + one factory registration? If not, the interface boundary is
+   leaking — flag in the completion checklist.
 
 If any check fails:
 

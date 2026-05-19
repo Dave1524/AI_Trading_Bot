@@ -5,6 +5,11 @@ description: Implement from .claude/briefs — TDD, PolyScalper tests only (no s
 You are executing the **/implement** workflow for **PolyScalper AI** (this repo).
 Align with `CLAUDE.md` and the brief contract written by `/plan-feature`.
 
+> Universal coding standards (SOLID, TDD, verify-before-claim, communication, git
+> hygiene) live in the user-scope jbuitenhuis `shared` plugin (`standards.md`,
+> auto-injected at SessionStart). This file holds **project-specific** workflow
+> only.
+
 ## Brief path
 
 The user invoked this as: `/implement $ARGUMENTS`
@@ -36,24 +41,21 @@ Do **not** read DOC-001/002/003/004/006/009/010 or the Architecture/Strategy spe
 unless the brief explicitly tells you to open one snippet. Do not browse the repo for
 "context."
 
-## Iron Laws
+## Iron Laws (project-specific)
 
-These are non-negotiable:
+The plugin enforces TDD, verify-before-claim, and the general SOLID/DIP stance.
+On top of that, these PolyScalper-specific rules are non-negotiable:
 
-1. **Verification Before Completion** — `RUN → READ → VERIFY → CLAIM`. Never claim
-   "done" without fresh evidence from the verification command.
-2. **Test-Driven Development** — `TEST → FAIL → CODE → PASS → REFACTOR`. Code written
-   before its test must be deleted and re-done test-first. No exceptions for "simple" code.
-3. **Spec Supremacy** — if code contradicts the brief, the code is wrong. The brief is
-   the contract for this cycle.
-4. **Root Cause First** — never propose a fix without understanding the cause.
-5. **Production-Grade Architecture** — `INTERFACE FIRST. ADAPTER BEHIND. NO FAT MODULES.
-   NO SDK LEAKS.` Every cross-cutting concern gets an interface (a `Protocol` or ABC).
-   Call sites depend on abstractions. Adapters under `src/venues/*/` are the only files
-   that import external SDKs (Polymarket CLOB, Hyperliquid, OpenRouter, Polygon, etc.).
-6. **Risk gates are sacred** — never bypass risk-manager checks, circuit breakers,
+1. **Spec Supremacy** — if code contradicts the brief, the code is wrong. The brief
+   is the contract for this cycle.
+2. **Root Cause First** — never propose a fix without understanding the cause.
+3. **SDK isolation paths** — adapters under `src/venues/*/`, `src/redis_layer/`, and
+   `src/llm/adapters/` are the only files that import external SDKs (Polymarket CLOB,
+   Hyperliquid, OpenRouter, Polygon, raw `redis`). Everywhere else depends on a
+   `Protocol`/ABC.
+4. **Risk gates are sacred** — never bypass risk-manager checks, circuit breakers,
    `system:data_stale`, or `hl:kill_switch`.
-7. **BaseAgent inheritance** — every new long-running agent extends `BaseAgent`; it
+5. **BaseAgent inheritance** — every new long-running agent extends `BaseAgent`; it
    handles heartbeats automatically. Don't reinvent the heartbeat loop.
 
 ## Implementation order

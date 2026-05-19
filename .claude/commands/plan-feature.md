@@ -5,6 +5,10 @@ description: Write an implementation-ready brief to .claude/briefs (PolyScalper 
 You are executing the **/plan-feature** workflow for **PolyScalper AI** (this repo).
 Align with `CLAUDE.md` and the brief contract consumed by `/implement`.
 
+> Universal coding standards (SOLID, TDD, communication, git hygiene) live in the
+> user-scope jbuitenhuis `shared` plugin (`standards.md`, auto-injected at
+> SessionStart). This file holds **project-specific** workflow only.
+
 ## Your job
 
 Produce `.claude/briefs/current.md` **and** a permanent named `.claude/briefs/<slug>.md`
@@ -128,44 +132,27 @@ tests against non-existent Redis keys or DB columns. Small prompt cost, high pay
 
 ### 5.7. SOLID architecture audit (production-grade gate)
 
-Before writing the brief, audit the design against SOLID principles and thin-layer
-architecture. This is a **blocking gate** — do not proceed to step 6 if violations exist.
+The plugin establishes SOLID as a baseline. This step adds the **project-specific
+red flags** and forces the brief to emit a `## SOLID mapping` table.
 
-**For every new module or cross-cutting refactor in the brief, verify:**
+This is a **blocking gate** — do not proceed to step 6 if any of these violations
+exist in the proposed design:
 
-1. **Dependency Inversion (DIP)** — Does the design introduce an **interface**
-   (`Protocol` or ABC) that call sites depend on? Or do call sites import a concrete
-   SDK/library directly?
-   - If any call site in "Files to modify" would `import` a third-party SDK
-     (`py_clob_client`, `hyperliquid`, `openai`, `requests` against exchange URLs,
-     raw `redis`) directly after this change → **violation**.
-   - Fix: introduce an interface in `src/domain/` or a `_protocols.py` module,
-     implement it in an adapter under `src/venues/*/` (or `src/redis_layer/`,
-     `src/llm/adapters/`), have call sites depend on the interface via constructor
-     injection or a factory.
-
-2. **Single Responsibility (SRP)** — Does any proposed file mix multiple concerns?
-   - A file that does WS reconnect AND payload parsing AND domain conversion AND
-     stream writing → **violation**. Split into separate modules
-     (`ws_client.py`, `feed_parser.py`, `stream_writer.py`).
-   - A function over 80 lines mixing I/O with business logic → **violation**.
-   - An agent class that both reads Redis AND computes signals AND writes back
-     without delegation → **violation**.
-
-3. **Open/Closed (OCP)** — If a second implementation were added (new venue, new
-   strategy, new LLM provider), would it require modifying call-site files?
-   - "To add venue X, change files A, B, C" → **violation**.
-   - Fix: new adapter implementing the existing interface + one factory registration.
-
-4. **Interface Segregation (ISP)** — Are proposed interfaces small and focused?
-   - A Protocol with 8+ methods → **suspect**. Split by consumer need
-     (e.g. `MarketListSource` vs `SignalSource` vs `RiskSource` vs `ExecutionAdapter`
-     — the existing pattern).
-
-5. **Liskov Substitution (LSP)** — Can any implementation of a proposed interface
-   be swapped without callers knowing?
-   - If the design requires `if isinstance(x, HLAdapter)` or
-     `if venue == 'polymarket'` switches in agents → **violation**.
+- A call site in "Files to modify" would `import` a third-party SDK directly
+  (`py_clob_client`, `hyperliquid`, `openai`, `requests` against exchange URLs,
+  raw `redis`). Fix: route through an interface in `src/domain/` (or a
+  `_protocols.py` module) with the adapter under `src/venues/*/`,
+  `src/redis_layer/`, or `src/llm/adapters/`.
+- An agent uses `if isinstance(x, HLAdapter)` or `if venue == 'polymarket'` to
+  switch behavior. Fix: push the variation behind a `Protocol`.
+- "To add venue X / strategy X / LLM provider X, change files A, B, C." Fix:
+  the only change should be a new adapter + one factory registration.
+- A proposed `Protocol` has 8+ methods. Split by consumer need — the existing
+  pattern is `MarketListSource` / `SignalSource` / `RiskSource` /
+  `ExecutionAdapter`.
+- A new file mixes WS reconnect + payload parsing + domain conversion + stream
+  writing in one place. Split into `ws_client.py`, `feed_parser.py`,
+  `stream_writer.py` (or the equivalent for non-WS work).
 
 **Output format** — add a `## SOLID mapping` section to the brief (between the
 acceptance criteria and files sections) documenting how each principle is satisfied:
