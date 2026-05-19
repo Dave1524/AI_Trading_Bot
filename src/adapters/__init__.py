@@ -13,6 +13,7 @@ from .types import (
     UnifiedPosition,
     UnifiedSignal,
 )
+from .venue_router import VenueExecutionRouter
 
 __all__ = [
     "ExecutionAdapter",
@@ -23,4 +24,5 @@ __all__ = [
     "UnifiedOrder",
     "UnifiedPosition",
     "UnifiedSignal",
+    "VenueExecutionRouter",
 ]

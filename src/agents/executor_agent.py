@@ -25,6 +25,8 @@ def _dbg(m: str, d: dict, h: str = "") -> None:
         pass
 # #endregion
 
+from adapters.types import UnifiedOrder
+from adapters.venue_router import VenueExecutionRouter
 from config.schema import GlobalConfig
 from contracts import (
     BIAS_NEUTRAL,
@@ -59,6 +61,7 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 
 from agents.base import BaseAgent
+from agents.hl_executor_agent import HLExecutorAgent
 from alerting.sender import LogAlertSender
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -75,6 +78,7 @@ from executor import (
     PaperPositionTracker,
     settle_paper_trade,
 )
+from executor.poly_execution_adapter import PolymarketExecutionAdapter
 from executor.trade_log_writer import write_trade_log_to_sqlite
 
 logger = logging.getLogger(__name__)
@@ -99,10 +103,13 @@ class ExecutorAgent(BaseAgent):
         redis_client: RedisClient,
         clob_adapter: ClobAdapter | None = None,
         storage_db=None,
+        hl_executor: HLExecutorAgent | None = None,
     ) -> None:
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._clob_adapter = clob_adapter  # None -> use Paper when paper_mode
         self._storage_db = storage_db  # Optional SQLite DatabaseManager for dual-write
+        self._hl_executor = hl_executor
+        self._venue_router: VenueExecutionRouter | None = None
         self._market_ids: list[str] = []
         self._rejection_counts: dict[str, int] = {}
         self._skipped_size_zero: int = 0
@@ -162,6 +169,12 @@ class ExecutorAgent(BaseAgent):
         if os.environ.get("SMOKE_TEST") == "1" and not self._smoke_test_ran:
             self._run_smoke_test()
             self._smoke_test_ran = True
+
+        self._venue_router = VenueExecutionRouter(list(self.config.trading.venues))
+        if "polymarket" in self.config.trading.venues:
+            self._venue_router.register(
+                "polymarket", PolymarketExecutionAdapter(self._clob_adapter)
+            )
 
     def _cleanup(self) -> None:
         pass
@@ -278,14 +291,22 @@ class ExecutorAgent(BaseAgent):
 
     def run_cycle(self) -> None:
         now_ts = time.time()
+        venues = self.config.trading.venues
+        poly = "polymarket" in venues
+        hl_venue = "hyperliquid" in venues
 
-        # 0. Lifecycle check
-        lc_ok = self._check_lifecycle()
-        _dbg("run_cycle lifecycle", {"ok": lc_ok}, "H1")
-        if not lc_ok:
-            return
+        lc_ok = True
+        if poly:
+            lc_ok = self._check_lifecycle()
+            _dbg("run_cycle lifecycle", {"ok": lc_ok}, "H1")
+            if not lc_ok and not hl_venue:
+                return
+            if not lc_ok and hl_venue:
+                logger.info(
+                    "[Executor] Polymarket lifecycle blocked — skipping Poly leg; HL may still run"
+                )
 
-        # 1. Data staleness
+        # 1. Data staleness (shared bus — applies before any venue leg)
         try:
             stale_val = self.redis_ops.string_get(system_data_stale())
         except Exception as e:
@@ -305,85 +326,90 @@ class ExecutorAgent(BaseAgent):
             )
             return
 
-        # 2. Settle open paper positions before processing new signals
-        if self.config.executor.paper_mode:
-            self._settle_open_positions(now_ts)
+        if poly and lc_ok:
+            # 2. Settle open paper positions before processing new signals
+            if self.config.executor.paper_mode:
+                self._settle_open_positions(now_ts)
 
-        # 3. Risk portfolio
-        try:
-            risk_data = self.redis_ops.hash_get(risk_portfolio())
-        except Exception as e:
-            logger.error("[Executor] Failed to read risk:portfolio: %s", e)
-            self._record_decision_event(
-                decision="skip_cycle",
-                reason="risk_read_error",
-                extra={"error": str(e)},
-            )
-            return
-        if not risk_data or "status" not in risk_data:
-            logger.warning("[Executor] No risk:portfolio — skipping")
-            self._record_decision_event(
-                decision="skip_cycle",
-                reason="risk_missing",
-            )
-            return
-        try:
-            risk_state = RiskPortfolioState.from_redis_hash(risk_data)
-        except (KeyError, ValueError, AssertionError) as e:
-            logger.warning("[Executor] Invalid risk:portfolio: %s", e)
-            self._record_decision_event(
-                decision="skip_cycle",
-                reason="risk_invalid",
-                extra={"error": str(e)},
-            )
-            return
-        _dbg("run_cycle risk", {"status": risk_state.status, "max_size_pct": risk_state.max_size_pct}, "H2")
-        if risk_state.status == "veto":
-            logger.info("[Executor] Risk veto (%s) — no orders", risk_state.reason)
-            self._record_decision_event(
-                decision="skip_cycle",
-                reason="risk_veto",
-                extra={"risk_reason": risk_state.reason},
-            )
-            return
+            # 3. Risk portfolio
+            try:
+                risk_data = self.redis_ops.hash_get(risk_portfolio())
+            except Exception as e:
+                logger.error("[Executor] Failed to read risk:portfolio: %s", e)
+                self._record_decision_event(
+                    decision="skip_cycle",
+                    reason="risk_read_error",
+                    extra={"error": str(e)},
+                )
+                return
+            if not risk_data or "status" not in risk_data:
+                logger.warning("[Executor] No risk:portfolio — skipping")
+                self._record_decision_event(
+                    decision="skip_cycle",
+                    reason="risk_missing",
+                )
+                return
+            try:
+                risk_state = RiskPortfolioState.from_redis_hash(risk_data)
+            except (KeyError, ValueError, AssertionError) as e:
+                logger.warning("[Executor] Invalid risk:portfolio: %s", e)
+                self._record_decision_event(
+                    decision="skip_cycle",
+                    reason="risk_invalid",
+                    extra={"error": str(e)},
+                )
+                return
+            _dbg("run_cycle risk", {"status": risk_state.status, "max_size_pct": risk_state.max_size_pct}, "H2")
+            if risk_state.status == "veto":
+                logger.info("[Executor] Risk veto (%s) — no Polymarket orders", risk_state.reason)
+                self._record_decision_event(
+                    decision="skip_cycle",
+                    reason="risk_veto",
+                    extra={"risk_reason": risk_state.reason},
+                )
+                if not hl_venue:
+                    return
+            else:
+                # 4. Learner weights (once per cycle)
+                weights = self._get_weights()
+                min_conf = self.config.risk.min_confidence_threshold
+                min_buffer_bps = self.config.playbook.min_edge_buffer_bps
+                max_slip = self.config.liquidity.max_slippage_pct
 
-        # 3. Learner weights (once per cycle)
-        weights = self._get_weights()
-        min_conf = self.config.risk.min_confidence_threshold
-        min_buffer_bps = self.config.playbook.min_edge_buffer_bps
-        max_slip = self.config.liquidity.max_slippage_pct
+                self._skipped_size_zero = 0
+                self._skipped_abstain = 0
+                self._orders_opened_this_cycle = 0
+                self._settled_this_cycle = 0
+                cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
+                _dbg("run_cycle markets", {"count": len(cycle_market_ids), "ids_preview": [m[:16] for m in cycle_market_ids[:3]]}, "H2")
+                if not cycle_market_ids:
+                    run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
+                    logger.warning(
+                        "event=no_markets_to_process agent=executor run_trace_id=%s",
+                        run_trace_id,
+                    )
+                    self._flush_metrics(now_ts)
+                    self._record_decision_event(
+                        decision="skip_cycle",
+                        reason="no_markets",
+                    )
+                else:
+                    cycle_id = f"cycle_{int(time.time() * 1000)}"
+                    for market_id in cycle_market_ids:
+                        self._process_market(
+                            cycle_id=cycle_id,
+                            market_id=market_id,
+                            now_ts=now_ts,
+                            risk_state=risk_state,
+                            weights=weights,
+                            min_conf=min_conf,
+                            min_buffer_bps=min_buffer_bps,
+                            max_slip=max_slip,
+                        )
+                    self._flush_metrics(now_ts)
 
-        self._skipped_size_zero = 0
-        self._skipped_abstain = 0
-        self._orders_opened_this_cycle = 0
-        self._settled_this_cycle = 0
-        cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
-        _dbg("run_cycle markets", {"count": len(cycle_market_ids), "ids_preview": [m[:16] for m in cycle_market_ids[:3]]}, "H2")
-        if not cycle_market_ids:
-            run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
-            logger.warning(
-                "event=no_markets_to_process agent=executor run_trace_id=%s",
-                run_trace_id,
-            )
-            self._flush_metrics(now_ts)
-            self._record_decision_event(
-                decision="skip_cycle",
-                reason="no_markets",
-            )
-            return
-        cycle_id = f"cycle_{int(time.time() * 1000)}"
-        for market_id in cycle_market_ids:
-            self._process_market(
-                cycle_id=cycle_id,
-                market_id=market_id,
-                now_ts=now_ts,
-                risk_state=risk_state,
-                weights=weights,
-                min_conf=min_conf,
-                min_buffer_bps=min_buffer_bps,
-                max_slip=max_slip,
-            )
-        self._flush_metrics(now_ts)
+        if hl_venue and self._hl_executor is not None:
+            self._hl_executor.run_cycle()
 
     def _get_weights(self) -> LearnerWeights:
         try:
@@ -718,16 +744,30 @@ class ExecutorAgent(BaseAgent):
         size: float,
         order_intent: str,
     ) -> PlaceResult:
+        assert self._venue_router is not None
         retry_max = self.config.executor.retry_max
         backoff_base = self.config.executor.retry_backoff_base_sec
         last_result: PlaceResult = PlaceResult(success=False, error_message="no attempt")
+        order = UnifiedOrder(
+            venue="polymarket",
+            symbol=market_id,
+            direction=direction,
+            size=size,
+            price=0.0,
+            order_type=order_intent,
+            signal_id=market_id,
+        )
         for attempt in range(retry_max):
             if attempt > 0:
                 self._metrics["retry_count"] = int(self._metrics["retry_count"]) + 1
-            result = self._clob_adapter.place_order(market_id, direction, size, order_intent)
-            if result.success:
-                return result
-            last_result = result
+            ore = self._venue_router.submit(order)
+            if ore.filled:
+                oid = f"poly-{market_id}-{int(time.time() * 1000)}"
+                return PlaceResult(success=True, order_id=oid)
+            last_result = PlaceResult(
+                success=False,
+                error_message=ore.reject_reason or "place_failed",
+            )
             if attempt < retry_max - 1:
                 time.sleep(backoff_base * (2 ** attempt))
         return last_result

@@ -436,19 +436,6 @@ LatencyTracker(redis_ops: RedisOperations)
 
 ---
 
-## market_data/collector.py  [HL-PR-04/2026-03-05]
-MarketDataCollector(ws_client: HLWebSocketClient, raw_writer: RawWriter, redis_ops: RedisOperations)
-  .start() → None (async)   # set _running=True; start _staleness_loop task; await ws_client.connect()
-  .stop() → None (async)    # set _running=False; await ws_client.disconnect(); cancel staleness task
-  ._on_message(event, snapshot: bool = False) → None
-    # None events dropped; update _last_event_ts; event.to_dict() → raw_writer.write() + stream_add()
-    # stream = type(event).__name__.lower()  e.g. "trade", "l2book", "candle", "oi"
-    # fields all str() for Redis Stream
-  ._check_staleness() → None  # time.time() - _last_event_ts > 30s → string_set(system_data_stale(), "1")
-  ._staleness_loop() → None (async)  # while _running: _check_staleness(); sleep(5s)
-
----
-
 ## execution/errors.py  [HL-PR-13/2026-03-05]
 HLError(Exception)                          — base for all HL execution errors
 RetryableError(HLError)                     — transient; OMS may retry
@@ -1033,6 +1020,25 @@ ExecutionAdapter (Protocol):
 UnifiedSignal, UnifiedPosition, UnifiedOrder, OrderResult — frozen dataclasses
 RiskDecision (approved: bool, reason: str, max_size: float) — frozen; unified scope only
 
+## adapters/venue_router.py  [UA-Phase-5/2026-05-19]
+VenueExecutionRouter(enabled_venues: list[str])
+  .register(venue: str, adapter: ExecutionAdapter) → None
+  .submit(order: UnifiedOrder) → OrderResult
+    # reject_reason="venue_disabled" if order.venue not in enabled (normalized lower)
+    # reject_reason="no_adapter" if enabled but no registration for that venue
+
+## executor/poly_execution_adapter.py  [UA-Phase-5/2026-05-19]
+PolymarketExecutionAdapter(clob: ClobAdapter)  # implements ExecutionAdapter
+  .submit_order(order) → OrderResult  # symbol→market_id, order_type→intent; reject "wrong_venue" if venue≠polymarket
+  .cancel_order(order_id) → bool  # delegates to clob
+  .get_positions() → []  # Polymarket positions remain trade:pending / paper tracker — not unified here
+
+## agents/executor_agent.py  [UA-Phase-5/2026-05-19]
+ExecutorAgent(..., hl_executor: HLExecutorAgent | None = None)
+  # run_cycle: shared system:data_stale gate; Polymarket leg only if polymarket ∈ trading.venues AND lifecycle ok;
+  # if polymarket+hyperliquid and lifecycle blocks Poly, HL delegate still runs; risk veto on Poly skips Poly markets but allows HL when hyperliquid enabled;
+  # _place_with_retry uses VenueExecutionRouter.submit(UnifiedOrder(venue=polymarket,...))
+
 ## agents/hl_data_pipeline.py  [2026-03-20 — PR-Unified-Agents-02]
 HLDataPipelineAgent(config: GlobalConfig, hl_config: HLConfig, meta: HLMeta, redis_client: RedisClient, raw_data_dir: str = "data/raw")
   extends BaseAgent(name="hl_data_pipeline", …); heartbeat → system:health:hl_data_pipeline
@@ -1100,3 +1106,10 @@ HLTradingAgent(..., use_risk_executor: bool = False)  # requires use_ta_agent=Tr
 
 ## scripts/run_hl.py  [2026-03-22 — PR-Unified-Agents-04]
 CLI --fully-decomposed → use_ta + pipeline; HLRiskAgent + HLExecutorAgent daemon threads + sleep; HLTradingAgent(use_risk_executor=True)
+
+---
+
+## tests/integration/test_hl_unified_pipeline_e2e.py  [UA-Phase-5/2026-05-19]
+test_hl_signal_risk_executor_paper_fill_chain — fakeredis; seeds hl:features:BTC:latest; publish_signal → HLRiskAgent._initialize+run_cycle → hl:risk_approved:BTC; HLExecutorAgent._initialize+run_cycle → hl:trade_log:* with fill_px
+
+NOTE: `market_data/collector.py` (`MarketDataCollector`) removed in UA Phase 5 — superseded by `HLDataPipelineAgent`; staleness covered in `tests/unit/test_hl_data_pipeline.py`.

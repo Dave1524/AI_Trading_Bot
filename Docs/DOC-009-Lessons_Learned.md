@@ -489,3 +489,15 @@ No new lessons — docs-only PR, no code changes. Implementation matched brief e
 - **Public stream cursor helper:** Moving XRANGE “start after last id” math to `redis_layer/stream_utils.exclusive_stream_start` avoids agents importing a private helper from `adapters.py` and lets Mode C monolith, `HLSignalSource`, and `HLExecutorAgent` share one implementation.
 - **`ExecutionAdapter` constructor vs Protocol:** `HLExecutionAdapter` matches the Phase 1 brief with `__init__(redis_ops, symbols)` only; optional DB / custom risk config belong on `HLExecutorAgent`, not the thin adapter used for `isinstance(..., ExecutionAdapter)` and dashboard-style reads.
 - **Mode D kill switch type:** `HealthChecker` expects duck-typed `is_active()`; use a small `_KillSwitchReader` instead of `HLKillSwitch` when the monolith must not own trading-side switch state but still polls Redis for health and main-loop exit.
+
+### [2026-03-22] — PR-Unified-Agents-05 (HL unified pipeline E2E + MarketDataCollector removal)
+
+- **Integration sizing vs PaperSim min notional:** End-to-end tests that chain `HLRiskAgent` → `HLExecutorAgent` must seed `hl:features` with an `atr_1m` (and price) combination where `compute_size()` produces a position whose USD notional is at least `PaperSimConfig.min_notional_usd` (default 10). Very large ATR with mid ~50k drives tiny contract size and silent reject with no trade log — assert on `hl:trade_log:*` first failed before tuning the fixture.
+- **Staleness semantics differ:** `MarketDataCollector` cleared `system:data_stale` on every `_on_message`; `HLDataPipelineAgent` only updates the Redis flag in `_check_staleness()` (run on the agent cycle). Recovery tests should call `_on_ws_event` then `_check_staleness()`, not expect an immediate string flip on ingest alone.
+
+### [2026-05-19] — Unified Agents Phase 5 (executor venue routing)
+
+- **`PolymarketExecutionAdapter` lives under `executor/`** so `adapters/` stays free of `executor` imports and the existing `test_adapters_track_boundary` guard (`no contracts`, `no venues.hyperliquid`) stays trivially green.
+- **Dual-venue control flow:** Order matters — evaluate Polymarket lifecycle before shared staleness when Poly-only should exit early without hitting Redis staleness read; when `hyperliquid` is also enabled, do not return on Poly lifecycle failure so HL delegate can still run after the staleness check.
+- **`OrderResult` vs `PlaceResult`:** Executor retry loop maps router `OrderResult.filled` to `PlaceResult.success`; synthetic `order_id` on success is fine — downstream paper path does not require the CLOB’s UUID for the happy path tests.
+- **HL executor seeds risk_approved cursor on init:** `HLExecutorAgent._initialize()` seeds `_last_ids[symbol]` to the latest stream entry so cold start does not replay a stale `hl:risk_approved` backlog. Integration tests that chain `HLRiskAgent → HLExecutorAgent` must instantiate the executor BEFORE risk publishes (so seeding lands at `0-0`), otherwise the executor's exclusive-start cursor seeks past the only entry and `hl:trade_log:*` never appears.
