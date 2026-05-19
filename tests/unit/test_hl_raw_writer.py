@@ -6,7 +6,6 @@ import gzip
 import hashlib
 import json
 import pathlib
-import time
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
@@ -139,42 +138,3 @@ def test_rotation_creates_new_file(writer, tmp_path):
     day2_path = tmp_path / "trade" / "BTC" / f"{day2}.jsonl.gz"
     assert day1_path.exists()
     assert day2_path.exists()
-
-
-# ---------------------------------------------------------------------------
-# Test 7: Staleness flag set when no events for >30s
-# ---------------------------------------------------------------------------
-
-
-def test_staleness_flag_set(redis_ops, tmp_path):
-    from redis_layer.keys import system_data_stale
-    from market_data.collector import MarketDataCollector
-
-    raw_writer = RawWriter(str(tmp_path), redis_ops)
-    ws_client = MagicMock()
-    collector = MarketDataCollector(ws_client, raw_writer, redis_ops)
-    collector._last_event_ts = time.time() - 31  # pretend stale
-    collector._check_staleness()
-    assert redis_ops.string_get(system_data_stale()) == "1"
-
-
-def test_fix_trading_halted_data_stale_collector_recovery(redis_ops, tmp_path):
-    """After collector sets stale=1, next WS event must clear to 0."""
-    from redis_layer.keys import system_data_stale
-    from market_data.collector import MarketDataCollector
-
-    raw_writer = RawWriter(str(tmp_path), redis_ops)
-    ws_client = MagicMock()
-    collector = MarketDataCollector(ws_client, raw_writer, redis_ops)
-    collector._last_event_ts = time.time() - 31
-    collector._check_staleness()
-    assert redis_ops.string_get(system_data_stale()) == "1"
-
-    class _Ev:
-        market = "BTC"
-
-        def to_dict(self):
-            return {"exchange_ts": "1", "price": "100.0"}
-
-    collector._on_message(_Ev(), snapshot=False)
-    assert redis_ops.string_get(system_data_stale()) == "0"

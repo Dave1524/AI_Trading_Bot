@@ -181,6 +181,25 @@ class TestHLDataPipelineAgent:
         pipe._check_staleness()
         assert ops.string_get(system_data_stale()) == "1"
 
+    def test_staleness_clears_after_fresh_ws_event(self):
+        """Stale → new domain event updates _last_event_ts → next _check_staleness sets fresh."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._last_event_ts = time.time() - 31.0
+        pipe._check_staleness()
+        assert ops.string_get(system_data_stale()) == "1"
+        book = L2Book(
+            exchange_ts=1_700_000_000_000,
+            market="BTC",
+            bids=[[100.0, 1.0]],
+            asks=[[101.0, 1.0]],
+        )
+        pipe._on_ws_event(book, snapshot=False)
+        pipe._check_staleness()
+        assert ops.string_get(system_data_stale()) == "0"
+
     def test_bar_close_publishes_pubsub(self):
         client, ops = _redis_client_and_ops()
         gcfg = load_config()

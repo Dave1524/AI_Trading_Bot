@@ -501,3 +501,7 @@ No new lessons — docs-only PR, no code changes. Implementation matched brief e
 - **Dual-venue control flow:** Order matters — evaluate Polymarket lifecycle before shared staleness when Poly-only should exit early without hitting Redis staleness read; when `hyperliquid` is also enabled, do not return on Poly lifecycle failure so HL delegate can still run after the staleness check.
 - **`OrderResult` vs `PlaceResult`:** Executor retry loop maps router `OrderResult.filled` to `PlaceResult.success`; synthetic `order_id` on success is fine — downstream paper path does not require the CLOB’s UUID for the happy path tests.
 - **HL executor seeds risk_approved cursor on init:** `HLExecutorAgent._initialize()` seeds `_last_ids[symbol]` to the latest stream entry so cold start does not replay a stale `hl:risk_approved` backlog. Integration tests that chain `HLRiskAgent → HLExecutorAgent` must instantiate the executor BEFORE risk publishes (so seeding lands at `0-0`), otherwise the executor's exclusive-start cursor seeks past the only entry and `hl:trade_log:*` never appears.
+
+### [2026-05-19] — Cleanup-01 (Phase 5 follow-up: MarketDataCollector deletion)
+
+No new lessons — implementation matched brief. (The collector-vs-pipeline staleness semantics gotcha was already captured in the 2026-03-22 PR-Unified-Agents-05 entry above.)

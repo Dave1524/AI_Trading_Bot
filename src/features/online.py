@@ -1,7 +1,7 @@
 """OnlineFeatureEngine: dispatches domain events to streaming feature computers.
 
 Synchronous (no asyncio). Designed to be called from a single thread —
-either from MarketDataCollector._on_message or from backtest replay.
+e.g. HLDataPipelineAgent WS callback or backtest replay.
 
 Features are persisted to Redis as a JSON string at hl:features:{symbol}:latest
 after each 1m/5m/15m bar close, after each OI event, and after each L2Book update.
