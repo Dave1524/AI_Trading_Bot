@@ -1154,3 +1154,11 @@ API.*  # every method that has a matching schema now passes it through apiGet/ap
   trade.ts                → tradeSchema, tradeLogDataSchema, tradeLogDiagnosticsSchema, tradeContextSchema, marketSummarySchema, setupSummarySchema, exitReasonsResponseSchema
 `frontend/types/index.ts` is gutted to re-exports of the inferred types — no more hand-rolled duplicates.
 Regression test: `frontend/api/client.test.ts` (vitest + mocked fetch) — parse success, schema mismatch, non-OK response, POST body+headers.
+
+## domain/clock.py  [2026-05-19 — Followup-07]
+`SystemClock.skew_ok(threshold_ms: int = 500) → bool` now performs a symmetric clear of `system:data_stale`:
+- On `False` (skew exceeds threshold): writes `"1"` and latches `_skew_set_stale = True` on the instance.
+- On `True` after `_skew_set_stale` was latched: writes `"0"` and clears the latch.
+- On `True` from a cold start (latch not set): leaves the key untouched — does not stomp Polymarket `PipelineAgent`'s authoritative writes.
+Constructor signature unchanged (`redis_ops=None`). New instance field: `_skew_set_stale: bool` (False at init).
+Regression tests: `tests/unit/test_hl_clock.py::test_fix_trading_halted_data_stale_skew_recovery_clears_redis`, `::test_fix_trading_halted_data_stale_skew_does_not_clear_foreign_stale`

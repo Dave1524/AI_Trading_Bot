@@ -442,3 +442,19 @@ Updated after each session.
 - New interfaces: none (docs only)
 - Tests added: none — docs-only change verified via `make lint` + `rg "Phase 6"` / `rg "src/market_data/collector"` returning no matches per brief AC
 - Quality gates: `make lint` clean; CLAUDE.md retains project overview, track boundary rules, critical parameters, Redis schema, contract pitfalls, imports, hl-stack/--pipeline-only operator notes, and session workflow table; `.claude/commands/ship.md` now documents Gate 2.5 (`/review`) and the session-record vs slug-brief contract
+
+### [2026-05-19] — Followup-07 (SystemClock symmetric `system:data_stale` clear)
+- Spec: Remaining defect from `fix-trading-halted-data-stale.md` (2026-03-20); closes that brief alongside cleanup-01 which handled the `MarketDataCollector` half.
+- Files modified: `src/domain/clock.py`, `tests/unit/test_hl_clock.py`, `Docs/DOC-010-Snag_List.md`, `memory/interfaces.md`, `Docs/DOC-004-Development_Plan.md`, `Docs/DOC-009-Lessons_Learned.md`
+- Files created: none; brief archived `.claude/briefs/Hyperliquid/briefs/Archive/2026-05-19-followup-07-systemclock-symmetric-stale-clear.md`
+- New interfaces: `SystemClock.skew_ok()` recovery semantics updated — clears `system:data_stale="0"` only when this instance previously latched `"1"`; new private field `_skew_set_stale: bool`. Constructor signature unchanged.
+- Tests added: `tests/unit/test_hl_clock.py::test_fix_trading_halted_data_stale_skew_recovery_clears_redis` (trip→recovery clears to `"0"`), `::test_fix_trading_halted_data_stale_skew_does_not_clear_foreign_stale` (cold-start `True` leaves foreign `"1"` untouched).
+- Quality gates: `make lint` clean; `make test-hl` → 446 passed; `make test` → 1348 passed, 1 skipped.
+
+### [2026-05-19] — Cleanup-07 (Trim workflow commands of plugin-duplicated principles)
+- Spec: Memory `feedback_claudemd_scope.md` (universal principles live in user-scope jbuitenhuis `shared` plugin)
+- Files modified: `.claude/commands/plan-feature.md`, `.claude/commands/implement.md`, `.claude/commands/finish.md`, `Docs/DOC-004-Development_Plan.md`, `Docs/DOC-009-Lessons_Learned.md`
+- Files created: none; brief archived `.claude/briefs/Polymarket/archive/2026-05-19-cleanup-07-trim-workflow-commands.md`
+- New interfaces: none (docs only)
+- Tests added: none — docs-only change verified via `make lint` + `rg -i "single responsibility principle|liskov|interface segregation|open[/-]closed" .claude/commands/` returning no matches per brief AC
+- Quality gates: `make lint` clean. `plan-feature.md` §5.7 SOLID audit collapsed from 5 principle-explanation paragraphs to a project-specific red-flag list (~13 lines saved); `implement.md` Iron Laws condensed from 7 items to 5 project-specific items (Spec Supremacy, Root Cause First, SDK isolation paths, Risk gates, BaseAgent inheritance) — generic verify-before-claim and TDD restatements removed; `finish.md` §1c manual checks trimmed to 3 project-specific items (domain purity, track separation, OCP fit). All three commands now open with a one-line pointer to the plugin's `standards.md` so universal rules remain discoverable even if the plugin fails to load. All `rg`-based automated checks in `finish.md` §1c kept verbatim — they are concrete commands, not principles.
