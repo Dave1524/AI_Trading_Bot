@@ -3,8 +3,10 @@ You are executing the /ship workflow for PolyScalper AI.
 ## What this does
 
 Chains the full plan→implement→finish pipeline in a single session with automatic
-quality gates between steps. This is the same as running `/plan-feature`, `/implement`,
-and `/finish` separately, but with enforced test gates and no manual handoff.
+quality gates between steps, including **Gate 2.5: `/review`** (structured AC + findings
+verdict per `.claude/commands/review.md`) after the full test suite and before doc finish.
+Otherwise same as running `/plan-feature`, `/implement`, `/review`, and `/finish` separately,
+but with enforced gates and no manual handoff.
 
 The individual commands still exist and work independently. Use `/ship` when you want
 the full pipeline with guardrails. Use the individual commands when you only need one step.
@@ -23,6 +25,22 @@ $ARGUMENTS is passed directly to the planning phase (same args as /plan-feature)
 At any gate, if checks fail, STOP and report exactly where the pipeline stopped.
 Do NOT skip gates. Do NOT continue past a failure. The user can fix the issue and
 resume with the individual command for the failed step.
+
+**Gate 2.5:** If `/review` verdict is **NEEDS WORK**, STOP before Phase 3 (same as any other gate).
+
+---
+
+## Session record vs full brief (read this)
+
+**Problem:** If `.claude/briefs/current.md` is only a one-line pointer after `/ship`, it is impossible to tell that gates ran or what changed.
+
+**Contract:**
+
+1. **Canonical spec for the feature** lives in `.claude/briefs/<slug>.md` (full brief: AC, files, test plan). That file is the source of truth for `/implement` and `/review`.
+
+2. **`.claude/briefs/current.md` must be a session ledger for the whole run**, not a stub. While `/ship` is in progress it MUST duplicate the slug brief (same sections). After Phase 3, replace the body with a **Ship session record** (see §3.7) so the *last completed* ship leaves an audit trail: gates, commands, pass counts, archived brief path.
+
+3. Prefer a rich `current.md` over a single “see archive” line. Optional duplicate: `.claude/briefs/last-ship-session.md` only if you split concerns.
 
 ---
 
@@ -61,23 +79,32 @@ Derive a filename slug from $ARGUMENTS (same rules as /plan-feature):
 - SPEC ID → `spec-004-executor.md`
 - Description → kebab-case first 5 words: `add-websocket-reconnect-metrics.md`
 
-Archive any existing `.claude/briefs/current.md` to the appropriate archive directory
-(HL → `.claude/briefs/Hyperliquid/briefs/Archive/`, Poly → `.claude/briefs/Polymarket/archive/`).
+If a **previous feature brief** still exists at `.claude/briefs/<old-slug>.md` and is done, move it to the appropriate archive (same rules as §3.6). If `current.md` is only a **Ship session record** from the last run, you may overwrite it without archiving, or copy it to `.../Archive/YYYY-MM-DD-session-record-prior.md` for history.
 
 Write the brief to BOTH:
-1. `.claude/briefs/<slug>.md` — permanent
-2. `.claude/briefs/current.md` — convenience
+1. `.claude/briefs/<slug>.md` — permanent (keep for the whole session; archived in Phase 3)
+2. `.claude/briefs/current.md` — **same content as (1)** until Phase 3 (not a summary — full brief so any tool that only opens `current.md` sees the whole plan)
 
-Use the standard brief format:
+Use the standard brief format (both files identical at end of Phase 1):
 ```
 # Brief: [Feature name]
 **Spec:** [SPEC-XXX or "N/A"]  **Date:** [today's date]
+**Track:** [HL | Polymarket | Unified — drives make test-hl vs make test during Phase 2]
+**Slug:** <slug> (filename without .md)
+
+## Goal (1–3 sentences)
+[What shipped and what is explicitly out of scope]
 
 ## Acceptance criteria
 [Copy-paste verbatim from spec — do not summarise]
 
+## Verification checklist (for human + /review)
+- [ ] Each AC mappable to a test or manual step (list test module::name or “manual: …”)
+- [ ] Track boundaries (no contracts in HL files, etc.) called out if risky
+
 ## Files to modify
 ## Files to create
+## Files to delete (if any)
 ## New interfaces
 ## Test plan
 ## Do not touch
@@ -96,6 +123,26 @@ Files to touch: [count]
 
 Proceeding to Phase 2: Implement...
 ```
+
+Also append to `.claude/briefs/current.md` (after the brief body) a **running** section you update through the session:
+
+```
+---
+
+## /ship session progress (ephemeral — replaced by session record at end)
+
+| Step | Status | Evidence |
+|------|--------|----------|
+| Phase 1 plan | done | slug brief path |
+| Gate 1 lint | pending | (paste `make lint` result line) |
+| Phase 2 implement | pending | |
+| Gate 2 tests | pending | (paste pass/skip counts) |
+| Gate 2.5 /review | pending | verdict PASS / PASS WITH WARNINGS / NEEDS WORK |
+| Phase 3 finish | pending | |
+| Gate 3 lint | pending | |
+```
+
+Update this table after each gate/phase so `current.md` always proves where the pipeline is.
 
 ---
 
@@ -191,6 +238,46 @@ Do NOT proceed to Phase 3 with failing tests.
 
 ---
 
+## GATE 2.5: /review (extra validation)
+
+After Gate 2 passes, **before Phase 3**, run the full **`/review` workflow** from
+`.claude/commands/review.md` (same steps and verdict format as a standalone `/review`).
+
+### 2.5.1 Brief path
+
+Use the **canonical slug brief**: `.claude/briefs/<slug>.md` (must still exist — not yet archived).
+If that file is missing, fall back to `.claude/briefs/current.md` only if it still contains the full brief body (not only a session record).
+
+### 2.5.2 Steps (mirror `review.md`)
+
+1. Read that brief in full.
+2. Read **all** files listed under "Files to modify" and "Files to create"; read `tests/conftest.py`.
+3. **Tests:** Run the track command from the brief (`make test-hl` and then `make test` if HL track, else `make test`). **Carry-forward:** if the **identical** command(s) already succeeded in Gate 2 and **no source/test files changed** after Gate 2, you may skip re-run and state in the review: `Tests: carried forward from Gate 2 — [N] passed, [M] failed/skipped`.
+4. **Lint:** `make lint`. **Carry-forward:** if Gate 1/3 lint already ran with no edits since, you may skip and state `Lint: carried forward — clean`.
+5. Map **every** acceptance criterion to PASS / PARTIAL / FAIL / SKIP / DEFERRED → /finish per `review.md` §5.
+6. Apply **Findings** (blockers, warnings, notes) and **Verdict** per `review.md` §6–§7. Print the **exact** `/review verdict — …` block format from `review.md` §7 in the assistant response.
+
+### 2.5.3 Abort rules
+
+- Verdict **NEEDS WORK** → **STOP.** Do not start Phase 3.
+
+```
+/ship STOPPED at Gate 2.5 — /review NEEDS WORK
+
+Blockers:
+  [paste from review Findings]
+
+Fix the blockers, then resume from Phase 2 (or Gate 2) as appropriate. You may run
+`/review` alone before re-invoking /ship Phase 3+finish.
+```
+
+- Verdict **PASS WITH WARNINGS** → continue to Phase 3. Copy warnings into the §3.7 session record under **Review warnings**.
+- Verdict **PASS** → continue to Phase 3.
+
+Update the **/ship session progress** table in `current.md`: set Gate 2.5 row to `done` and paste the single-line verdict.
+
+---
+
 ## Phase 3: Finish
 
 ### 3.1 Read doc tails
@@ -239,9 +326,48 @@ Only if the brief had a Snags/Tech Debt section.
 
 ### 3.6 Archive the brief
 
-Move the brief to the appropriate archive directory:
+Move **`.claude/briefs/<slug>.md`** to the appropriate archive directory (the slug file — not only a mental archive):
 - HL: `.claude/briefs/Hyperliquid/briefs/Archive/YYYY-MM-DD-<slug>.md`
 - Poly: `.claude/briefs/Polymarket/archive/YYYY-MM-DD-<slug>.md`
+- **Unified / cross-track:** use the archive that matches the primary code touched (HL-heavy → Hyperliquid archive), and say so in the session record.
+
+If the slug file was already archived in a prior step, do not duplicate; ensure exactly one archived copy exists.
+
+### 3.7 Replace `current.md` with a Ship session record (mandatory)
+
+After archiving, **overwrite** `.claude/briefs/current.md` with a short but complete audit (not a single “see archive” line). Use this template:
+
+```
+# Last /ship session
+
+**Feature:** [name]
+**Date:** YYYY-MM-DD
+**Argument:** [user’s /ship args]
+**Brief (archived):** `.claude/briefs/.../Archive/YYYY-MM-DD-<slug>.md`
+
+## Gates
+- Gate 1 lint: PASS/FAIL — command: `make lint`
+- Gate 2 tests: PASS/FAIL — command: `make test` or `make test-hl` + `make test` if HL
+  - Result line: e.g. `1333 passed, 1 skipped`
+- Gate 2.5 /review: PASS / PASS WITH WARNINGS / NEEDS WORK (see `.claude/commands/review.md`)
+- Gate 3 lint: PASS/FAIL
+
+## Review warnings (only if verdict was PASS WITH WARNINGS)
+- [paste numbered warnings from /review]
+
+## Deliverables
+- Files modified: [bullets or count + list]
+- Files created: [list]
+- Files deleted: [list]
+- Tests added: [list]
+
+## Docs
+- DOC-004: appended ✓ / skipped (why)
+- DOC-009: appended ✓
+- memory/interfaces.md: updated ✓ / skipped
+```
+
+This file is what humans open to trust that the full flow ran.
 
 ---
 
@@ -271,12 +397,17 @@ Phase 2 (Implement):
   ✓ [N] tests passing ([make test | make test-hl])
   ✓ Gate 2: full suite green
 
+Gate 2.5 (/review):
+  ✓ /review workflow completed — verdict: [PASS | PASS WITH WARNINGS]
+  (If NEEDS WORK, /ship would have stopped — do not print complete)
+
 Phase 3 (Finish):
   ✓ memory/interfaces.md updated (or skipped)
   ✓ DOC-004 updated
   ✓ DOC-009 updated
   ✓ DOC-010 checked (or skipped)
   ✓ Brief archived
+  ✓ `.claude/briefs/current.md` rewritten as **Ship session record** (§3.7)
   ✓ Gate 3: lint clean
 
 Files changed: [total count]

@@ -1,163 +1,325 @@
-You are executing the /finish workflow for PolyScalper AI.
+---
+description: Verify, doc updates, archive brief, commit and push (PolyScalper AI)
+---
 
-## Your job
+You are executing the **/finish** workflow for **PolyScalper AI** (this repo).
+Align with `CLAUDE.md` and the brief contract written by `/plan-feature`.
 
-Wrap up a completed feature: confirm tests pass, update all project docs, refresh the
-interface registry, and archive the brief.
+`/finish` runs **after** `/implement` and **before** merging the feature branch to
+`main` / `develop`.
 
-## Parallel-agent support
+## Brief path
 
-`/finish` accepts an optional brief path argument:
-- `/finish` (no args) — uses `.claude/briefs/current.md` (single-agent default)
-- `/finish .claude/briefs/hl-pr-11-timestamps-clock.md` — uses the named brief directly
+The user invoked this as: `/finish $ARGUMENTS`
 
-Use the named-brief form when multiple Claude instances are working in parallel.
-The named brief is archived to `.claude/briefs/archive/` after docs are updated;
-`current.md` is NOT touched when a named brief path is given.
+- If `$ARGUMENTS` includes a path ending in `.md`, use that as the brief.
+- Otherwise use `.claude/briefs/current.md`.
 
-## Steps
+If the brief file is missing, **stop** and say:
 
-### 1. Confirm tests pass
+> *No brief found — run `/plan-feature` and `/implement` first.*
 
-Run:
+Use the named-brief form when multiple Claude instances are working in parallel. The
+named brief is archived after docs are updated; `current.md` is NOT touched when a
+named brief path is given.
+
+## 1. Verification (brief contract + four gates — all must pass)
+
+### 1a. Brief test-file contract (TDD enforcement)
+
+Re-open the brief and read its **Files to create** section. Extract every path
+whose filename contains `test` or `spec` (e.g. `tests/unit/test_hl_risk_agent.py`,
+`tests/integration/test_executor_fusion.py`). These are the test files the brief
+promised under Iron Law #2. For each extracted path, verify it exists:
+
 ```bash
-make test
+# Replace the file list with the paths you extracted from the brief
+for f in <path1> <path2> <path3>; do
+  [ -f "$f" ] || { echo "MISSING TEST FILE: $f"; exit 1; }
+done
 ```
 
-If tests fail, stop immediately and say:
-"Tests failing — fix before running /finish. Do not update docs with a broken implementation."
+If **any** promised test file is missing, **stop**:
 
-### 2. Parallel read — brief + doc tails
+> *TDD violation — brief promised test files were not created: [list].*
+> *Iron Law #2 says code written before its test must be deleted and re-done test-first.*
+> *Go back, write the missing tests, watch them fail, then implement. Do not /finish.*
 
-Determine the brief path: if `$ARGUMENTS` ends in `.md`, use that path; otherwise use `.claude/briefs/current.md`.
+**Edge cases:**
+- If the brief's **Files to create** lists no test files at all but DOES list new
+  source files in `src/`, this is a red flag. Pause and ask the user to confirm
+  before proceeding — the brief may have skipped TDD planning.
+- Pure docs-only, config-only, or migration-only briefs (no new `src/` code) are
+  exempt from this check. Note in the completion checklist that the check was
+  skipped and why.
 
-In a **single parallel batch**, read:
-- The brief (full — it is small)
-- Last 40 lines of `memory/interfaces.md` (to confirm append point)
-- Last 30 lines of `Docs/DOC-004-Development_Plan.md`
-- Last 30 lines of `Docs/DOC-009-Lessons_Learned.md`
+### 1b. Four mechanical gates
 
-Only read `Docs/DOC-010-Snag_List.md` if the brief contains a `## Snags` or `## Tech Debt` section.
+From the repo root, run **all** of these and require fresh exit-0 output:
 
-Use `tail -n N <file>` via Bash to read only the tail of large files.
+```bash
+# Pick the right test target based on the brief's track:
+#   HL brief  → make test-hl   (only tests/unit/test_hl_*.py; ~seconds)
+#   Polymarket → make test     (unit + integration, parallel, no slow e2e)
+make test         # or: make test-hl
 
-### 3. Update memory/interfaces.md
+# Lint clean
+make lint
 
-From the brief, extract new and changed interfaces.
+# Type check (only if the repo has a configured type checker — check pyproject.toml /
+# mypy.ini / pyrightconfig.json. If none configured, skip and note it in the checklist.)
+# .venv/bin/python -m mypy src/   # uncomment when mypy is wired up
+# .venv/bin/python -m pyright src/  # uncomment when pyright is wired up
 
-If there are none, skip this step entirely.
+# Optional preflight (env + deps sanity)
+make preflight
+```
 
-Otherwise append to `memory/interfaces.md` (in-repo: `memory/interfaces.md`).
-Format:
-- Functions: `function_name(args) → ReturnType  [YYYY-MM-DD]`
-- Endpoints: `GET /api/path → ResponseType  [YYYY-MM-DD]`
-- Classes: `ClassName(constructor_args)` with methods indented below
+If any required step fails, **stop**:
 
-Do not rewrite existing entries. Append only. If a new module has no section yet, add one.
+> *Tests or checks failing — fix before /finish. Do not commit broken work.*
+
+The four gates exist to catch regressions introduced by this brief. Do not bypass —
+the days of "lint is broken anyway, ignore it" are over.
+
+### 1c. SOLID architecture audit (production-grade gate)
+
+If the brief includes a **SOLID mapping** section, verify that the implementation
+honors it. If the brief pre-dates the SOLID template (no SOLID mapping section),
+perform a lightweight check on any new `src/` modules.
+
+**Automated checks:**
+
+```bash
+# 1. No SDK imports outside the adapter layer.
+#    Adjust globs to match the SDKs the brief actually touches.
+
+# CLOB SDK only in src/venues/polymarket/
+rg "from py_clob_client|import py_clob_client" src/ \
+   --glob '!**/venues/**' --glob '!**/__pycache__/**' -l
+
+# Hyperliquid SDK only in src/venues/hyperliquid/
+rg "from hyperliquid|import hyperliquid" src/ \
+   --glob '!**/venues/**' --glob '!**/__pycache__/**' -l
+
+# OpenAI/OpenRouter only in src/llm/adapters/
+rg "from openai|from openrouter" src/ \
+   --glob '!**/llm/adapters/**' --glob '!**/__pycache__/**' -l
+
+# Raw redis only in src/redis_layer/
+rg "^import redis$|^from redis " src/ \
+   --glob '!**/redis_layer/**' --glob '!**/__pycache__/**' -l
+
+# 2. No type/venue switches in agents
+rg "venue == ['\"](polymarket|hyperliquid|hl)['\"]|isinstance\([^,]+, *HL[A-Z]" src/agents/ -l
+```
+
+If any produces hits in agents or transport files → **stop and fix**.
+
+**Manual checks** (read the diff):
+
+1. **SRP** — Does any new/modified file exceed ~250 lines or mix I/O with logic?
+2. **OCP** — Could a second venue/strategy/provider be added with only a factory change?
+3. **DIP** — Do all call sites depend on `Protocol`s/ABCs, not concrete adapters?
+4. **Barrel exports** — Does the package `__init__.py` expose only interfaces and
+   factories (not adapter classes)?
+5. **Domain purity** — Does `src/domain/` stay free of I/O and SDK imports?
+6. **Track separation** — No Polymarket `contracts/` types in HL code; no HL types
+   leaking into Polymarket agents.
+
+If any check fails:
+
+> *SOLID violation detected — [describe]. Fix before /finish. Production-grade means no AI slop.*
+
+## 2. Update `memory/interfaces.md` (if the brief added public interfaces)
+
+If the brief introduced any new agent, adapter, library export, Redis stream/key
+contract, or REST/WS endpoint listed under **New interfaces**, append a dated entry
+to the in-repo `memory/interfaces.md` using this format:
+
+```
+## <Module> (`src/path/to/file.py`)
+- `function_name(arg: Type)` → `ReturnType` [YYYY-MM-DD]
+- `ClassName(constructor_args)` [YYYY-MM-DD]
+  - `method_name(args) → ReturnType`
+- Redis: `hl:stream:<symbol>:<type>` — domain event payload [YYYY-MM-DD]
+- Endpoint: `GET /api/path → ResponseType` [YYYY-MM-DD]
+```
+
+The registry is **append-only** — never rewrite history. Use today's ISO date.
 
 After writing the in-repo file, sync to auto-memory with one Bash command:
+
 ```bash
+mkdir -p /Users/davehamelink/.claude/projects/-Users-davehamelink-dev-AI-Trading-Bot/memory
 cp memory/interfaces.md /Users/davehamelink/.claude/projects/-Users-davehamelink-dev-AI-Trading-Bot/memory/interfaces.md
 ```
 
-### 4. Update DOC-004
+If the brief's **New interfaces** section is `None`, skip this step.
 
-Append a session entry to `Docs/DOC-004-Development_Plan.md` under the implementation log.
+## 3. Documentation updates
 
-Use this format:
+Read the brief's **Documentation updates** section.
+
+### 3a. DOC-004 (Development Plan)
+
+Append a session entry to `Docs/DOC-004-Development_Plan.md` under the implementation
+log:
+
 ```
 ### [YYYY-MM-DD] — [Feature name]
 - Spec: [SPEC-XXX or N/A]
+- Track: [Polymarket | HL]
 - Files modified: [list]
 - Files created: [list]
 - New interfaces: [list]
 - Tests added: [list]
 ```
 
-### 5. Update DOC-009
+### 3b. DOC-009 (Lessons Learned)
 
-Append to `Docs/DOC-009-Lessons_Learned.md`.
+Append to `Docs/DOC-009-Lessons_Learned.md` only if there are **genuine** new
+learnings (a gotcha about fakeredis, an SDK quirk, an unexpected schema constraint).
+Otherwise:
 
-If genuine new learnings were discovered (e.g. a gotcha about fakeredis, an import pattern,
-an unexpected constraint), write them as short, specific bullets under the feature name.
-
-If nothing new was learned, write:
 ```
 ### [YYYY-MM-DD] — [Feature name]
 No new lessons — implementation matched brief.
 ```
 
-### 6. Update DOC-010 (conditional)
+Do not pad with filler. "We learned that TDD works" is filler.
 
-Only do this step if you read DOC-010 in step 2 (i.e. the brief had a Snags/Tech Debt section).
+### 3c. Other doc files named in the brief
 
-Append the flagged items. If nothing to add, skip entirely.
+If the brief's **Documentation updates** section names additional files
+(e.g. `Docs/HL-Architecture.md`, `Docs/Unified-Agents-Roadmap.md`), update them
+exactly as the brief specifies. Do not invent large new doc systems.
 
-### 7. Archive the brief
+## 3.5. Snag list review (DOC-010)
 
-Detect the track from the brief filename or `# Brief:` heading:
+Review the brief and the work just shipped against `Docs/DOC-010-Snag_List.md`
+(canonical tracker, in-repo).
 
-- **HL brief** (filename or slug starts with `hl-`):
+- If this brief **resolved** any `SNAG-NNN` item, mark it RESOLVED in
+  `DOC-010-Snag_List.md` with today's date and the commit/PR reference. Use the
+  `~~SNAG-NNN: title~~ RESOLVED` strikethrough + note pattern already in the file.
+- If the work **surfaced** new tech debt intentionally left out of scope for this
+  slice, append a new `SNAG-NNN` entry under **Next** (first-available-sprint
+  candidates) or **Later** (backlog). Use the existing entry format: Source / Risk
+  / Proposal / Affected.
+- If neither applies, skip — do **not** invent snags to fill space.
+
+Stage the updated `DOC-010-Snag_List.md` with the rest of the commit in step 5.
+
+## 4. Archive the brief
+
+Detect the track from the brief filename or `# Brief:` heading.
+
+- **HL brief** (slug starts with `hl-`):
   ```bash
-  mv <brief-path> .claude/briefs/Hyperliquid/briefs/Archive/YYYY-MM-DD-[feature-name].md
+  mv <brief-path> .claude/briefs/Hyperliquid/briefs/Archive/YYYY-MM-DD-<kebab-feature-name>.md
   ```
 - **Polymarket brief** (all others):
   ```bash
-  mv <brief-path> .claude/briefs/Polymarket/archive/YYYY-MM-DD-[feature-name].md
+  mv <brief-path> .claude/briefs/Polymarket/archive/YYYY-MM-DD-<kebab-feature-name>.md
   ```
 
-Replace YYYY-MM-DD with today's date. Use the feature name from the brief title,
-lowercased with hyphens (e.g. "hl-pr-11-timestamps-clock").
+- **Named brief mode** (`/finish .claude/briefs/foo.md`): move that file. Do **not**
+  touch `current.md`.
+- **Default mode** (no path): move `.claude/briefs/current.md`.
 
-- **Named brief** (parallel mode): move the named file. Do NOT touch `current.md`.
-- **Default mode** (no args): move `.claude/briefs/current.md`.
+Use **today's date** and derive `<kebab-feature-name>` from the brief's `# Brief:` title.
+Always use `mv`, never Read+Write — the source file must not remain after archiving.
 
-Always use `mv`. The source file must not remain after archiving.
+## 5. Commit and push
 
-### 8. Commit and push
+Stage **only** paths relevant to this feature: the files the brief lists (modify +
+create), the doc updates from step 3, the snag list update from step 3.5, the
+`memory/interfaces.md` append from step 2, and the archived brief destination.
 
-Stage all files changed by this feature (implementation + docs + archived brief) and commit.
+**Avoid `git add -A` / `git add .`** so secrets, unrelated changes, and stray files
+stay out of the commit.
 
-**Commit message format:**
+Commit message — Conventional Commits + co-author:
+
 ```
-feat: [feature name from brief heading]
+feat: [short feature title from brief]
 
-[1-2 sentence summary of what was implemented]
+[One or two sentences on what shipped]
 
 Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
 ```
 
-Use `git add` with specific file paths — do NOT use `git add -A` or `git add .` to avoid
-accidentally staging unrelated changes or secrets. Stage:
-- All files listed under "Files to modify" and "Files to create" in the brief
-- The doc files updated in steps 3-6 (interfaces.md, DOC-004, DOC-009, optionally DOC-010)
-- The archived brief destination (not the old path — it was `mv`'d)
-- CLAUDE.md if it was updated
+Push:
 
-After committing, push to the current branch:
 ```bash
 git push origin HEAD
 ```
 
-If the push fails because the branch doesn't have an upstream, use:
+If there is no upstream yet:
+
 ```bash
 git push -u origin HEAD
 ```
 
-### 9. Print completion checklist
-
-Extract the PR/feature name from the brief's `# Brief:` heading (e.g. "HL-PR-08 Baseline Strategies").
+## 6. Completion checklist (print)
 
 ```
-/finish complete — [PR name from brief heading]
+/finish complete — [title from # Brief: line]
 
-✓ Tests passing (make test)
-✓ memory/interfaces.md updated (or skipped — no new interfaces)
+✓ Brief test-file contract honored — [N] test files verified present
+✓ make test (or test-hl) green
+✓ make lint green
+✓ Type check (skipped — none configured / mypy / pyright)
+✓ make preflight green (or skipped if not relevant)
+✓ SOLID architecture audit — no SDK leaks, dependency arrows inward, SRP holds
+✓ memory/interfaces.md updated (or skipped if no new interfaces)
 ✓ DOC-004 updated
-✓ DOC-009 updated
-✓ DOC-010 checked (or skipped — no snags flagged)
-✓ Brief archived → .claude/briefs/archive/[filename]
-✓ Committed and pushed to [branch name]
+✓ DOC-009 updated (or "no new lessons" entry written)
+✓ DOC-010 updated (or skipped if no snags resolved/surfaced)
+✓ Brief archived → .claude/briefs/<track>/archive/YYYY-MM-DD-<name>.md
+✓ Committed and pushed → [branch name]
 
-Ready for next feature. Run /plan-feature <spec-id> to start.
+Next: open PR or merge feature branch → main/develop, then start the next brief
+with /plan-feature.
+```
+
+## 7. Product Owner summary (print)
+
+After the completion checklist, print a plain-English summary for the product
+owner. No code paths, no test counts, no implementation jargon — this is the
+"what does this mean for the product" view. Every `/finish` run ends with this
+block; the user should never have to ask for it manually.
+
+If a section has nothing genuine to report, write `None.` under that heading —
+do **not** pad with filler. Quality over length.
+
+```
+## Product Owner Summary — [feature title from brief]
+
+**What shipped (plain English):**
+[2–4 sentences describing the user- or product-facing change, framed from the
+trader / product perspective, not the developer perspective. If the change is
+internal infrastructure, say why it mattered to ship now.]
+
+**Deferred (known, intentional):**
+- [Scope the brief explicitly marked out-of-scope]
+- [Snags created or updated during this session — reference SNAG-NNN ids]
+- [Follow-up briefs expected but not yet scheduled]
+
+**Risks & unknowns:**
+- [Edge cases not covered by tests — real-world behavior that will only be
+  validated in paper / staging / mainnet]
+- [Dependencies on external systems: rate limits, exchange uptime, data-volume
+  assumptions]
+- [Spec ambiguities flagged during implementation and how they were resolved]
+
+**Issues encountered (transparency, not blame):**
+- [Test failures that had to be worked around and why]
+- [Root-cause surprises — what you thought was wrong vs. what actually was]
+- [Anything the product owner should know about how this came together]
+
+**Recommended next action:**
+[One line: merge after review / open follow-up brief for X / wait on external
+dependency Y / schedule paper smoke test / promote testnet to mainnet / etc.]
 ```

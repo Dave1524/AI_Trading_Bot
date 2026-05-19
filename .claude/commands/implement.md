@@ -1,49 +1,129 @@
-You are executing the /implement workflow for PolyScalper AI.
+---
+description: Implement from .claude/briefs — TDD, PolyScalper tests only (no spec re-read)
+---
 
-## Your job
+You are executing the **/implement** workflow for **PolyScalper AI** (this repo).
+Align with `CLAUDE.md` and the brief contract written by `/plan-feature`.
 
-Implement the feature described in a brief file. No planning. No spec reading.
-Code and tests only.
+## Brief path
 
-## Parallel-agent support
+The user invoked this as: `/implement $ARGUMENTS`
 
-`/implement` accepts an optional brief path argument:
-- `/implement` (no args) — reads `.claude/briefs/current.md` (single-agent default)
-- `/implement .claude/briefs/hl-pr-11-timestamps-clock.md` — reads the named brief directly
+- If `$ARGUMENTS` includes a path ending in `.md`, use that as the brief file.
+- Otherwise read `.claude/briefs/current.md`.
+
+If the brief file is missing, **stop** and say:
+
+> *No brief found — run `/plan-feature` first, then `/clear`, then `/implement`.*
 
 Use the named-brief form when multiple Claude instances are working in parallel so each
 instance operates on its own brief without touching `current.md`.
 
-## Steps
+## Read scope (minimal)
 
-### 1. Determine and read the brief
+Read **only**:
 
-- If `$ARGUMENTS` ends in `.md`, treat it as the brief file path and read it.
-- Otherwise, read `.claude/briefs/current.md`.
+1. The full brief.
+2. `memory/interfaces.md` — the append-only public-interface registry (in-repo;
+   auto-memory copy at `/Users/davehamelink/.claude/projects/-Users-davehamelink-dev-AI-Trading-Bot/memory/interfaces.md`
+   if the in-repo file is missing). This tells you what agents, adapters, library
+   exports, and Redis stream/key contracts already exist without grepping the
+   codebase. **Read this before opening any source file.**
+3. Every file listed under the brief's **Files to modify** and **Files to create**.
+4. `tests/conftest.py` (and any nested `conftest.py` under the directories you'll touch).
 
-If the target file does not exist, stop immediately and say:
-"No brief found at <path> — run /plan-feature first, then /clear, then /implement [path]."
+Do **not** read DOC-001/002/003/004/006/009/010 or the Architecture/Strategy specs
+unless the brief explicitly tells you to open one snippet. Do not browse the repo for
+"context."
 
-### 2. Read listed source files only
+## Iron Laws
 
-Read ONLY the files listed under "Files to modify" and "Files to create" in the brief.
-Also read `tests/conftest.py` for shared fixtures.
+These are non-negotiable:
 
-Do NOT read spec files. Do NOT read DOC-004, DOC-009, or DOC-010. Do NOT browse any file
-not listed in the brief.
+1. **Verification Before Completion** — `RUN → READ → VERIFY → CLAIM`. Never claim
+   "done" without fresh evidence from the verification command.
+2. **Test-Driven Development** — `TEST → FAIL → CODE → PASS → REFACTOR`. Code written
+   before its test must be deleted and re-done test-first. No exceptions for "simple" code.
+3. **Spec Supremacy** — if code contradicts the brief, the code is wrong. The brief is
+   the contract for this cycle.
+4. **Root Cause First** — never propose a fix without understanding the cause.
+5. **Production-Grade Architecture** — `INTERFACE FIRST. ADAPTER BEHIND. NO FAT MODULES.
+   NO SDK LEAKS.` Every cross-cutting concern gets an interface (a `Protocol` or ABC).
+   Call sites depend on abstractions. Adapters under `src/venues/*/` are the only files
+   that import external SDKs (Polymarket CLOB, Hyperliquid, OpenRouter, Polygon, etc.).
+6. **Risk gates are sacred** — never bypass risk-manager checks, circuit breakers,
+   `system:data_stale`, or `hl:kill_switch`.
+7. **BaseAgent inheritance** — every new long-running agent extends `BaseAgent`; it
+   handles heartbeats automatically. Don't reinvent the heartbeat loop.
 
-### 3. Implement
+## Implementation order
 
-Follow the brief exactly. Work in this order:
+Follow the brief's **Implementation order** section if it has one. Otherwise, build
+**bottom-up** respecting the dependency direction:
 
-1. Write tests first (TDD) — they should fail before implementation
-2. Write the implementation to make tests pass
-3. Never bypass risk management checks or circuit breakers
-4. All new agents must publish heartbeats via BaseAgent (it handles this automatically)
-5. Use absolute imports: `from contracts import ...`, `from redis_layer import ...`
-6. Use the correct test command (see §4) — never raw pytest; the make targets set PYTHONPATH correctly
+1. **Interfaces / domain types first** — define `Protocol`s, ABCs, dataclasses, and
+   event types in `src/domain/` or the relevant interface module before implementations.
+   These have minimal runtime code and serve as TDD anchors.
+2. **Adapters** — implement interfaces against concrete SDKs under `src/venues/*/` (or
+   `src/redis_layer/`, `src/storage/`). This is the ONLY layer that imports
+   third-party packages. Tests mock the SDK or use `fakeredis`/fixtures and assert the
+   interface contract.
+3. **Sources / sinks / factories** — wire adapters to interfaces (`HLSignalSource`,
+   `HLRiskSource`, `HLExecutionAdapter`, `MarketListSource`). Tests verify resolution
+   and routing logic.
+4. **Agents / business logic** — depend on interfaces via constructor injection or a
+   factory. Tests mock the interface, not the SDK. New agents inherit `BaseAgent`.
+5. **Transport / scripts** — `scripts/run_*.py`, FastAPI/Streamlit endpoints, CLI
+   entry points. Thin wrappers that delegate to agents and adapters.
 
-### 4. Run tests
+For each step:
+1. **Tests first (TDD)** — write the test, watch it fail for the right reason, then
+   write the minimal code to make it pass.
+2. **Minimal implementation** to pass the test.
+3. **Architecture check** — before moving to the next step, verify:
+   - No SDK imports leaked into agents or transport layers
+   - Dependency arrows point inward (transport → agent → interface ← adapter)
+   - Each file has one reason to change (SRP)
+   - A hypothetical second venue/provider could be added without touching call sites (OCP)
+4. **Refactor while green** — keep the test passing through every change.
+
+Match existing patterns: absolute imports (`from contracts import ...`,
+`from redis_layer import ...`, `from domain import Trade, L2Book`), no `Any` where a
+real type works, `int` ms for HL exchange timestamps, separate Polymarket and HL types.
+If the brief lists a new public interface (agent class, adapter, library export, Redis
+stream/key contract, REST/WS endpoint), implement it with a stable signature —
+`/finish` will append it to `memory/interfaces.md`.
+
+## SOLID checkpoints (per implementation step)
+
+After completing each step in the implementation order, run this quick mental audit
+before proceeding:
+
+```
+□ Does this file import any third-party SDK (py_clob_client, hyperliquid sdk, openai,
+  websockets, requests against an exchange URL)?
+  → If yes: is it under src/venues/*/ or src/redis_layer/? If not, STOP — move SDK
+    usage behind an interface.
+
+□ Does this function mix I/O with business logic?
+  → If yes: split into separate concerns (adapter does I/O, agent does logic).
+
+□ If I needed to add a second provider/venue/strategy, which files change?
+  → If more than the factory/registry: STOP — the interface boundary is leaking.
+
+□ Does this file return SDK-specific types to its callers?
+  → If yes: define provider-agnostic types in src/domain/; convert at the adapter
+    boundary.
+
+□ Does this file mix Polymarket and Hyperliquid concerns?
+  → If yes: STOP. They share only src/domain/, src/redis_layer/, and the
+    system:data_stale key. Split immediately.
+```
+
+These are not optional. **If a checkpoint fails, fix the architecture before writing
+more code.** It is cheaper to fix now than after 5 more files depend on the wrong shape.
+
+## Tests
 
 **Choose the test command based on the brief's track:**
 
@@ -51,7 +131,7 @@ Follow the brief exactly. Work in this order:
   ```bash
   make test-hl
   ```
-  Runs only `tests/unit/test_hl_*.py`. Fast; does not run the Polymarket suite.
+  Runs only `tests/unit/test_hl_*.py`. Fast; skips the Polymarket suite.
 
 - **Polymarket brief** (all other briefs):
   ```bash
@@ -59,15 +139,63 @@ Follow the brief exactly. Work in this order:
   ```
   Runs unit + integration, parallel, no slow e2e.
 
-All targeted tests must pass before you declare the implementation complete.
-Do not run `make test` for HL briefs — it runs ~900 Polymarket tests unnecessarily.
+Never use raw `pytest` — the make targets set `PYTHONPATH=src` and parallelism
+correctly. Do not run `make test` for HL briefs — it runs ~900 Polymarket tests
+unnecessarily.
 
-Do not update DOC-004, DOC-009, DOC-010, or memory/interfaces.md.
-Those are handled by /finish.
+Do not claim complete until the **targeted** tests from the brief pass with fresh
+command output. Previous test output is stale — rerun before claiming.
 
-### 5. Declare done
+## Final architecture scan
 
-When tests pass, say:
-"Implementation complete. Tests passing.
+Before claiming done, scan **every file you created or modified** against these rules:
 
-→ Review the changes, then run /finish to update docs and the interface registry."
+1. **Grep for SDK imports outside the adapter layer.** Examples — adjust to the SDKs
+   the brief actually touches:
+   ```bash
+   # No CLOB SDK imports outside src/venues/polymarket/
+   rg "from py_clob_client|import py_clob_client" src/ --glob '!**/venues/**' --glob '!**/__pycache__/**'
+
+   # No Hyperliquid SDK imports outside src/venues/hyperliquid/
+   rg "from hyperliquid|import hyperliquid" src/ --glob '!**/venues/**' --glob '!**/__pycache__/**'
+
+   # No openai/openrouter SDK imports outside src/llm/ adapters
+   rg "from openai|from openrouter" src/ --glob '!**/llm/adapters/**' --glob '!**/__pycache__/**'
+
+   # No raw redis usage outside src/redis_layer/
+   rg "^import redis$|^from redis " src/ --glob '!**/redis_layer/**' --glob '!**/__pycache__/**'
+   ```
+   If any matches appear in agents or scripts → **fix before claiming done**.
+
+2. **Check no file exceeds ~250 lines** (SRP heuristic). Long files usually mix
+   concerns. Agents may run longer; adapters and helpers should not.
+
+3. **Verify domain/interface modules contain only types and Protocols** — no I/O,
+   no SDK imports, no Redis calls inside `src/domain/`.
+
+4. **Verify barrel/`__init__.py` exports don't leak adapter classes** — package
+   `__init__.py` should re-export interfaces, factories, and helpers, not concrete
+   adapter classes.
+
+5. **Lint clean:**
+   ```bash
+   make lint
+   ```
+
+## Done message
+
+When the brief's tests pass AND the architecture scan is clean:
+
+```
+Implementation complete. Tests passing. Architecture verified.
+
+SOLID audit:
+  ✓ No SDK imports outside adapter layer (src/venues/*, src/redis_layer/, src/llm/adapters/)
+  ✓ Dependency arrows point inward
+  ✓ Each module has single responsibility
+  ✓ Interface boundary holds — second implementation needs only factory change
+  ✓ Polymarket / Hyperliquid concerns stay separated
+
+→ Review changes, then run /finish
+   (or /finish .claude/briefs/<slug>.md if you used a named brief)
+```

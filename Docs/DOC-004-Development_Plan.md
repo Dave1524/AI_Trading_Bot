@@ -434,3 +434,11 @@ Updated after each session.
 - New interfaces: `apiGet<T>(endpoint, schema?: ZodType<T>) → Promise<T>`, `apiPost<T>(endpoint, body?, schema?: ZodType<T>) → Promise<T>`, `withQuery(path, params)`; 13 schema modules each exporting their schema constants + `z.infer`-derived types; `frontend/types/index.ts` now re-exports inferred types only
 - Tests added: `frontend/api/client.test.ts` (4 cases — parse success, schema mismatch, non-OK response, POST body/headers)
 - Quality gates: `npm run test:ui` → 19/19 pass; `npx tsc --noEmit` → 0 errors; `make test` → 1348 passed, 1 skipped; lint baseline unchanged (11 pre-existing errors in out-of-scope files; no new errors introduced)
+
+### [2026-05-19] — Cleanup-06 (CLAUDE.md slim-down + workflow command refresh)
+- Spec: Memory `feedback_claudemd_scope.md` (project CLAUDE.md = project-specific only; universal/language principles live in user-scope jbuitenhuis `shared` plugin)
+- Files modified: `CLAUDE.md` (414 → 138 lines), `.claude/commands/plan-feature.md`, `.claude/commands/implement.md`, `.claude/commands/finish.md`, `.claude/commands/ship.md`, `Docs/DOC-004-Development_Plan.md`, `Docs/DOC-009-Lessons_Learned.md`
+- Files created: none; brief archived `.claude/briefs/Polymarket/archive/2026-05-19-cleanup-06-claude-md-and-workflow-commands.md`
+- New interfaces: none (docs only)
+- Tests added: none — docs-only change verified via `make lint` + `rg "Phase 6"` / `rg "src/market_data/collector"` returning no matches per brief AC
+- Quality gates: `make lint` clean; CLAUDE.md retains project overview, track boundary rules, critical parameters, Redis schema, contract pitfalls, imports, hl-stack/--pipeline-only operator notes, and session workflow table; `.claude/commands/ship.md` now documents Gate 2.5 (`/review`) and the session-record vs slug-brief contract
