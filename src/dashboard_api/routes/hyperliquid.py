@@ -656,16 +656,38 @@ def _terminal_hints(
                     ),
                 }
             )
+    feed_ms = signals.get("feedLatencyMs")
+    if feed_ms is not None and float(feed_ms) > float(HL_FEATURE_STALE_MS):
+        hints.append(
+            {
+                "kind": "stale_features",
+                "feedLatencyMs": int(float(feed_ms)),
+                "message": (
+                    f"HL feature snapshot is about {float(feed_ms) / 1000.0:.0f}s stale — confirm run_hl.py "
+                    "is running and the pipeline WebSocket is connected."
+                ),
+            }
+        )
+
     age = signals.get("signalAgeSec")
     if age is not None and float(age) > HL_STALE_SIGNAL_AGE_SEC:
+        feed_f = float(feed_ms) if feed_ms is not None else None
+        features_fresh = feed_f is not None and feed_f <= float(HL_FEATURE_STALE_MS)
+        if features_fresh:
+            msg = (
+                f"Last strategy signal is about {float(age):.0f}s old (hl:signals). "
+                "If no setup fired, that is normal while the feature feed still updates."
+            )
+        else:
+            msg = (
+                f"Last strategy signal is about {float(age):.0f}s old — confirm run_hl.py is running with "
+                "TA/strategies and hl:features is updating."
+            )
         hints.append(
             {
                 "kind": "stale_signal",
                 "signalAgeSec": float(age),
-                "message": (
-                    f"Signal snapshot is about {float(age):.0f}s old — confirm run_hl.py is running and "
-                    "the HL feature feed is updating."
-                ),
+                "message": msg,
             }
         )
     return hints
@@ -731,6 +753,22 @@ def _is_halted(ops: RedisOperations | None, feature_snapshot: dict[str, Any]) ->
         return True
 
 
+def _hl_halt_warning(
+    kill_switch: bool,
+    kill_reason: str | None,
+    stale: bool,
+    circuit_breaker: dict[str, Any],
+) -> str | None:
+    """Human-readable halt banner text; enriches generic executor kill reason with CB trip_reason."""
+    base = kill_reason or ("Hyperliquid feature feed is stale" if stale else None)
+    if not kill_switch or not kill_reason or kill_reason != "circuit_breaker_tripped":
+        return base
+    detail = str(circuit_breaker.get("trip_reason") or "").strip()
+    if not detail:
+        return base
+    return f"{kill_reason} ({detail})"
+
+
 def _system_status(ops: RedisOperations | None, feature_snapshot: dict[str, Any]) -> dict[str, Any]:
     metrics = _load_monitoring_metrics(ops)
     poly_stale = False
@@ -757,7 +795,7 @@ def _system_status(ops: RedisOperations | None, feature_snapshot: dict[str, Any]
         "hlFeedStale": hl_feed_stale,
         "polyDataStale": poly_stale,
         "halted": stale or kill_switch,
-        "warning": kill_reason or ("Hyperliquid feature feed is stale" if stale else None),
+        "warning": _hl_halt_warning(kill_switch, kill_reason, stale, circuit_breaker),
         "killSwitchActive": kill_switch,
         "circuitBreaker": {
             "active": bool(circuit_breaker.get("tripped_at")),

@@ -313,6 +313,54 @@ def test_hl_fills_includes_redis_when_db_unavailable(fake_redis_server):
     assert rows[0]["symbol"] == "ETH"
 
 
+def test_fix_hl_terminal_halted_stale_signals_cb_detail_in_warning(fake_redis_server):
+    """Kill reason stays generic in Redis; bootstrap warning should include CB trip_reason for operators."""
+    ops = _make_ops(fake_redis_server)
+    now_ms = int(time.time() * 1000)
+    ops.string_set(
+        "hl:features:BTC:latest",
+        json.dumps({"symbol": "BTC", "mark_px": 65000.0, "updated_ts_ms": now_ms}),
+    )
+    ops.stream_add(
+        "hl:signals:BTC",
+        {
+            "exchange_ts": str(now_ms),
+            "setup_id": "hl_mean_reversion",
+            "side": "BUY",
+            "confidence": "0.65",
+            "symbol": "BTC",
+        },
+    )
+    ops.string_set("hl:kill_switch", "1")
+    ops.string_set("hl:kill_switch:reason", "circuit_breaker_tripped")
+    ops.hash_set(
+        "hl:circuit_breaker:state",
+        {
+            "tripped_at": str(time.time()),
+            "trip_reason": "consecutive_rejects",
+            "consecutive_rejects": "5",
+            "slippage_history": "[]",
+            "ws_disconnect_times": "[]",
+        },
+    )
+    ops.string_set("system:data_stale", "0")
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]):
+        client = TestClient(app)
+        response = client.get("/api/hl/bootstrap?symbol=BTC")
+
+    assert response.status_code == 200
+    warning = response.json()["systemStatus"]["warning"]
+    assert warning is not None
+    assert "consecutive_rejects" in warning
+    assert "circuit_breaker_tripped" in warning
+
+
 def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(fake_redis_server):
     """Viewing BTC with fills only on ETH should surface a terminal hint (no second SCAN)."""
     ops = _make_ops(fake_redis_server)
@@ -368,6 +416,102 @@ def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(fake_redis_server):
     kinds = {h.get("kind") for h in data.get("terminalHints", [])}
     assert "fills_on_other_symbols" in kinds
     assert data["position"] is None
+
+
+def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh(fake_redis_server):
+    """Old last row on hl:signals must not blame the feature feed when hl:features is fresh."""
+    ops = _make_ops(fake_redis_server)
+    frozen_s = 1_800_000_000.0
+    now_ms = int(frozen_s * 1000)
+    ops.string_set(
+        "hl:features:BTC:latest",
+        json.dumps(
+            {
+                "symbol": "BTC",
+                "mark_px": 65000.0,
+                "updated_ts_ms": now_ms - 5_000,
+            }
+        ),
+    )
+    ops.stream_add(
+        "hl:signals:BTC",
+        {
+            "exchange_ts": str(now_ms - 250_000),
+            "setup_id": "hl_trend_continuation",
+            "side": "LONG",
+            "confidence": "0.7",
+            "symbol": "BTC",
+        },
+    )
+    ops.string_set("system:data_stale", "0")
+    ops.string_set("hl:kill_switch", "0")
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/bootstrap?symbol=BTC")
+
+    assert response.status_code == 200
+    hints = response.json().get("terminalHints", [])
+    kinds = {h.get("kind") for h in hints}
+    assert "stale_signal" in kinds
+    assert "stale_features" not in kinds
+    stale = next(h for h in hints if h.get("kind") == "stale_signal")
+    assert "hl:signals" in stale["message"]
+    assert "feature feed is updating" not in stale["message"]
+
+
+def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(fake_redis_server):
+    """Very old hl:features updated_ts_ms should surface stale_features, not conflate with signal age."""
+    ops = _make_ops(fake_redis_server)
+    frozen_s = 1_800_000_000.0
+    now_ms = int(frozen_s * 1000)
+    ops.string_set(
+        "hl:features:BTC:latest",
+        json.dumps(
+            {
+                "symbol": "BTC",
+                "mark_px": 65000.0,
+                "updated_ts_ms": now_ms - 200_000,
+            }
+        ),
+    )
+    ops.stream_add(
+        "hl:signals:BTC",
+        {
+            "exchange_ts": str(now_ms),
+            "setup_id": "hl_trend_continuation",
+            "side": "LONG",
+            "confidence": "0.7",
+            "symbol": "BTC",
+        },
+    )
+    ops.string_set("system:data_stale", "0")
+    ops.string_set("hl:kill_switch", "0")
+
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+        "dashboard_api.routes.hyperliquid._load_symbols",
+        return_value=["BTC", "ETH"],
+    ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None
+    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None), patch(
+        "dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]
+    ):
+        client = TestClient(app)
+        response = client.get("/api/hl/bootstrap?symbol=BTC")
+
+    assert response.status_code == 200
+    hints = response.json().get("terminalHints", [])
+    kinds = {h.get("kind") for h in hints}
+    assert "stale_features" in kinds
+    feat_hint = next(h for h in hints if h.get("kind") == "stale_features")
+    assert "feature snapshot" in feat_hint["message"].lower()
 
 
 def test_hl_manual_order_fills_in_paper_mode(fake_redis_server):
