@@ -1,7 +1,13 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from dashboard_api import main
 
+
+pytestmark = pytest.mark.skipif(
+    not (main._dist / "assets").exists(),
+    reason="frontend dist/ not built — SPA serving is disabled",
+)
 
 client = TestClient(main.app)
 

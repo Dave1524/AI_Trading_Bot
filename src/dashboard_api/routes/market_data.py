@@ -26,8 +26,8 @@ def _candle(time_ts: int, open_: float, high: float, low: float, close: float, v
 
 @router.get("/market-data/{asset}")
 def get_market_data(
-    asset: str = Path(..., regex="^(BTC|ETH|SOL|btc|eth|sol)$"),
-    timeframe: str = Query(default="1m", regex="^(1m|5m)$")
+    asset: str = Path(..., pattern="^(BTC|ETH|SOL|btc|eth|sol)$"),
+    timeframe: str = Query(default="1m", pattern="^(1m|5m)$")
 ) -> dict[str, Any]:
     """
     Get live OHLCV candles for BTC or ETH from data pipeline.

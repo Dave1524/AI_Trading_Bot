@@ -26,7 +26,7 @@ def _get_redis_ops():
 @router.get("/logs")
 def get_system_logs(
     limit: int = Query(default=100, ge=1, le=1000),
-    level: str = Query(default="info", regex="^(debug|info|warn|error)$")
+    level: str = Query(default="info", pattern="^(debug|info|warn|error)$")
 ) -> dict[str, Any]:
     """
     Get recent system logs from Redis (logs:system sorted set).
