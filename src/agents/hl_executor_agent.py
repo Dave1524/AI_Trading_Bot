@@ -85,6 +85,26 @@ class HLExecutorAgent(BaseAgent):
         self._metrics = MetricsEmitter(self.redis_ops)
         for symbol in self._hl_config.symbols:
             self._last_ids[symbol] = "0-0"
+            # Cold start: do not XRANGE the full hl:risk_approved backlog (up to maxlen=1000).
+            # Replaying stale approvals causes paper rejects → consecutive_rejects → kill switch.
+            try:
+                newest = self.redis_ops.stream_rev_range(hl_risk_approved(symbol), count=1)
+                if newest:
+                    entry_id = newest[0][0]
+                    if isinstance(entry_id, bytes):
+                        entry_id = entry_id.decode()
+                    self._last_ids[symbol] = entry_id
+                    logger.info(
+                        "[hl_executor] Seeded risk_approved cursor %s → %s (skip backlog)",
+                        symbol,
+                        entry_id,
+                    )
+            except Exception as e:
+                logger.warning(
+                    "[hl_executor] Could not seed risk_approved cursor for %s: %s",
+                    symbol,
+                    e,
+                )
         logger.info("[hl_executor] Initialized symbols=%s", self._hl_config.symbols)
 
     def run_cycle(self) -> None:

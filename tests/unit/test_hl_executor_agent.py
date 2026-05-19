@@ -135,6 +135,35 @@ class TestHLExecutorAgent:
         keys = [k for k in ops._r.keys("hl:trade_log:*")]
         assert len(keys) >= 1
 
+    def test_init_skips_stale_risk_approved_backlog(self, global_config):
+        """After restart, executor must not replay old stream entries (trips circuit breaker)."""
+        client, ops = _redis()
+        ops.stream_add(
+            hl_risk_approved("BTC"),
+            _approved_payload(setup="old", ts="1"),
+            maxlen=1000,
+        )
+        agent = HLExecutorAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            capital_usd=10_000.0,
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(
+            hl_risk_approved("BTC"),
+            _approved_payload(setup="new", ts="999999"),
+            maxlen=1000,
+        )
+        agent.run_cycle()
+        keys = [k for k in ops._r.keys("hl:trade_log:*")]
+        assert len(keys) >= 1
+        tid = keys[0].split(":")[-1]
+        h = ops.hash_get(hl_trade_log(tid))
+        assert h.get("setup_id") == "new"
+
     def test_position_tracking_redis(self, global_config):
         client, ops = _redis()
         agent = HLExecutorAgent(

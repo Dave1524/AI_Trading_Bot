@@ -505,3 +505,7 @@ No new lessons — docs-only PR, no code changes. Implementation matched brief e
 ### [2026-05-19] — Cleanup-01 (Phase 5 follow-up: MarketDataCollector deletion)
 
 No new lessons — implementation matched brief. (The collector-vs-pipeline staleness semantics gotcha was already captured in the 2026-03-22 PR-Unified-Agents-05 entry above.)
+
+### [2026-05-19] — Cleanup-02 (HL executor cold-start cursor seed)
+
+No new lessons — implementation matched brief. (The cursor-seed-vs-test-instantiation-order gotcha is already captured under "HL executor seeds risk_approved cursor on init" in the 2026-05-19 Unified Agents Phase 5 entry above; this cleanup landed the code + regression test that were deliberately split off c459542.)

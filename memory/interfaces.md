@@ -1113,3 +1113,7 @@ CLI --fully-decomposed → use_ta + pipeline; HLRiskAgent + HLExecutorAgent daem
 test_hl_signal_risk_executor_paper_fill_chain — fakeredis; seeds hl:features:BTC:latest; publish_signal → HLRiskAgent._initialize+run_cycle → hl:risk_approved:BTC; HLExecutorAgent._initialize+run_cycle → hl:trade_log:* with fill_px
 
 NOTE: `market_data/collector.py` (`MarketDataCollector`) removed in UA Phase 5 — superseded by `HLDataPipelineAgent`; staleness covered in `tests/unit/test_hl_data_pipeline.py`.
+
+## agents/hl_executor_agent.py  [2026-05-19 — Cleanup-02]
+HLExecutorAgent._initialize() now seeds `_last_ids[symbol]` from `redis_ops.stream_rev_range(hl_risk_approved(symbol), count=1)` so cold start skips the stale `hl:risk_approved` backlog (paper rejects on stale approvals trip the consecutive-rejects circuit breaker and latch `hl:kill_switch`). Bytes ids are decoded; any exception during seeding logs a warning and leaves the cursor at `"0-0"` (fail-safe). Constructor signature unchanged.
+  Regression test: `tests/unit/test_hl_executor_agent.py::test_init_skips_stale_risk_approved_backlog`
