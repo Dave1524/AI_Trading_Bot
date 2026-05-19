@@ -509,3 +509,10 @@ No new lessons — implementation matched brief. (The collector-vs-pipeline stal
 ### [2026-05-19] — Cleanup-02 (HL executor cold-start cursor seed)
 
 No new lessons — implementation matched brief. (The cursor-seed-vs-test-instantiation-order gotcha is already captured under "HL executor seeds risk_approved cursor on init" in the 2026-05-19 Unified Agents Phase 5 entry above; this cleanup landed the code + regression test that were deliberately split off c459542.)
+
+### [2026-05-19] — Cleanup-03 (HL operator tooling)
+
+- **Persist HL stack mode in a gitignored sidecar, not env:** `.hl/stack_mode` (gitignored) survives shell restarts and is easier to discover than an exported env var. `POLYSCALPER_HL_STACK` still wins as an override so CI / one-off runs can force a mode without writing files. The resolver lives in a sourced `.inc.sh` so `start.sh`, `start_hl.sh`, and `./scripts/hl-stack` share one implementation — adding a new launcher should source the include, not re-implement resolution.
+- **`--stop` is the right hook for halt reset, not `--start`:** Clearing `hl:kill_switch` + `hl:circuit_breaker:state` on stop guarantees the next launch starts clean even if the operator forgets. Doing it on start would mask genuine cross-restart safety state and is harder to reason about.
+- **Dry-run defaults for destructive paper-state wipes:** `scripts/clean_hl_paper_state.py` requires `--yes` to mutate; the default prints what it _would_ do (Redis key counts, SQLite row count). Operators run the script repeatedly during debugging — a dry-run-default + explicit `--yes` avoids accidental loss of in-progress paper traces. Same pattern fits any future "reset" tooling.
+- **`--pipeline-only` keeps the HL terminal "active" without an executor:** Running just `HLDataPipelineAgent` refreshes `hl:features` / `hl:stream:*` between sessions so the dashboard does not show stale data, while leaving `hl:kill_switch` untouched (no PaperSim, no consecutive-rejects path). The argparse mutual-exclusion guard is important — pairing it with `--fully-decomposed` would start two pipelines and confuse the dashboard's "what is producing my data?" reading.

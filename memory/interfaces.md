@@ -1117,3 +1117,16 @@ NOTE: `market_data/collector.py` (`MarketDataCollector`) removed in UA Phase 5 �
 ## agents/hl_executor_agent.py  [2026-05-19 — Cleanup-02]
 HLExecutorAgent._initialize() now seeds `_last_ids[symbol]` from `redis_ops.stream_rev_range(hl_risk_approved(symbol), count=1)` so cold start skips the stale `hl:risk_approved` backlog (paper rejects on stale approvals trip the consecutive-rejects circuit breaker and latch `hl:kill_switch`). Bytes ids are decoded; any exception during seeding logs a warning and leaves the cursor at `"0-0"` (fail-safe). Constructor signature unchanged.
   Regression test: `tests/unit/test_hl_executor_agent.py::test_init_skips_stale_risk_approved_backlog`
+
+## storage/hl_fills_repo.py  [2026-05-19 — Cleanup-03]
+clear_all_hl_fills(db: DatabaseManager) → int  # DELETE all rows from hl_fills; commits; returns rowcount. Used by scripts/clean_hl_paper_state.py.
+  Regression test: `tests/unit/test_hl_fills_repo.py::test_clear_all_hl_fills`
+
+## scripts/run_hl.py  [2026-05-19 — Cleanup-03]
+CLI `--pipeline-only` → runs HLDataPipelineAgent only (no monolith, TA, risk, or executor); mutually exclusive with `--use-pipeline` / `--use-ta-agent` / `--fully-decomposed` (argparse error). Keeps `hl:features` fresh between sessions without an active executor.
+
+## scripts/ operator tooling  [2026-05-19 — Cleanup-03]
+scripts/hl-stack {show|set <mode>}  # persists HL stack mode to .hl/stack_mode; modes: decomposed|unified|monolith|legacy. Resolution: POLYSCALPER_HL_STACK env → .hl/stack_mode → default decomposed.
+scripts/include/polyscalper_hl_stack.inc.sh  # sourced by start.sh / start_hl.sh; exposes polyscalper_hl_stack_mode_resolve / polyscalper_hl_stack_run_extra_args (decomposed/unified → --fully-decomposed; monolith/legacy → no extra flag).
+scripts/reset_hl_trading_halt.py  # HLKillSwitch.deactivate() + HLCircuitBreaker.reset(); run automatically by `scripts/start.sh --stop` so next start does not see a latched halt.
+scripts/clean_hl_paper_state.py [--yes] [--redis-only|--sqlite-only] [--db-path PATH]  # wipes hl:trade_log:*, hl:executor:positions/realized_pnl, hl:monitoring:metrics, hl:circuit_breaker:state, and SQLite hl_fills; dry-run default (mutates only with --yes).

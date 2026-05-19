@@ -6,6 +6,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 TUTORIAL_MARKER="$PROJECT_ROOT/.tutorial_seen"
+# shellcheck source=include/polyscalper_hl_stack.inc.sh
+source "$SCRIPT_DIR/include/polyscalper_hl_stack.inc.sh"
 
 # Resolve Python: prefer project venv, then python3, then python
 if [[ -f "$PROJECT_ROOT/.venv/bin/python" ]]; then
@@ -54,6 +56,10 @@ while [[ $# -gt 0 ]]; do
     --logs)          shift; LOGS_AGENT="${1:-}"; ;;
     -h|--help)
       echo "Usage: $0 [--tutorial] [--no-tutorial] [--no-tui] [--stop] [--build] [--logs <agent>]"
+      echo ""
+      echo "Hyperliquid stack (run_hl.py): default is unified/decomposed agents."
+      echo "  ./scripts/hl-stack show|set decomposed|set monolith"
+      echo "  Or: POLYSCALPER_HL_STACK=monolith $0"
       exit 0 ;;
     *) echo "Unknown flag: $1"; exit 1 ;;
   esac
@@ -87,6 +93,19 @@ if [[ "$DO_STOP" == "yes" ]]; then
       info "HL PID file found but process not running — cleaning up"
     fi
     rm -f "$HL_PID_FILE"
+  fi
+
+  # Redis is still up — clear HL kill switch + circuit breaker so the next Pstart
+  # does not show a latched circuit_breaker_tripped from the prior session.
+  info "Resetting HL kill switch and circuit breaker in Redis..."
+  set +e
+  env PYTHONPATH="src" "$PYTHON" "$SCRIPT_DIR/reset_hl_trading_halt.py"
+  _hl_halt_reset_st=$?
+  set -e
+  if [[ "$_hl_halt_reset_st" -eq 0 ]]; then
+    ok "HL trading halt state cleared"
+  else
+    warn "HL halt reset failed (exit ${_hl_halt_reset_st}). When Redis is up, run: $PYTHON scripts/reset_hl_trading_halt.py"
   fi
 
   docker compose down
@@ -260,9 +279,13 @@ if [[ "$RUNNING_COUNT" -gt 0 ]]; then
   fi
   if [[ "$HL_RUNNING" == "no" && -f "$PROJECT_ROOT/config/hyperliquid.yaml" ]]; then
     mkdir -p "$PROJECT_ROOT/.hl" "$PROJECT_ROOT/logs"
+    HL_EXTRA_FLAG=""
+    HL_EXTRA_FLAG="$(polyscalper_hl_stack_run_extra_args)" || exit 1
+    HL_CMD=( "$SCRIPT_DIR/run_hl.py" --config "config/hyperliquid.yaml" --capital 10000 )
+    [[ -n "$HL_EXTRA_FLAG" ]] && HL_CMD+=("$HL_EXTRA_FLAG")
+    info "Hyperliquid stack mode: $(polyscalper_hl_stack_mode_resolve)"
     set +e
-    env PYTHONPATH="src" "$PYTHON" "$SCRIPT_DIR/run_hl.py" \
-      --config "config/hyperliquid.yaml" --capital 10000 \
+    env PYTHONPATH="src" "$PYTHON" "${HL_CMD[@]}" \
       >>"$PROJECT_ROOT/logs/hl_agent.log" 2>&1 &
     HL_PID=$!
     set -e
@@ -393,9 +416,13 @@ fi
 
 if [[ "$HL_ALREADY_RUNNING" == "no" ]]; then
   if [[ -f "$PROJECT_ROOT/$HL_CONFIG" ]]; then
+    HL_EXTRA_FLAG=""
+    HL_EXTRA_FLAG="$(polyscalper_hl_stack_run_extra_args)" || exit 1
+    HL_CMD=( "$SCRIPT_DIR/run_hl.py" --config "$HL_CONFIG" --capital 10000 )
+    [[ -n "$HL_EXTRA_FLAG" ]] && HL_CMD+=("$HL_EXTRA_FLAG")
+    info "Hyperliquid stack mode: $(polyscalper_hl_stack_mode_resolve)"
     set +e
-    env PYTHONPATH="src" "$PYTHON" "$SCRIPT_DIR/run_hl.py" \
-      --config "$HL_CONFIG" --capital 10000 \
+    env PYTHONPATH="src" "$PYTHON" "${HL_CMD[@]}" \
       >>"$HL_LOG_FILE" 2>&1 &
     HL_PID=$!
     set -e

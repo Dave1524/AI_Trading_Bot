@@ -14,6 +14,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+# shellcheck source=include/polyscalper_hl_stack.inc.sh
+source "$SCRIPT_DIR/include/polyscalper_hl_stack.inc.sh"
 
 PID_DIR="$PROJECT_ROOT/.hl"
 PID_FILE="$PID_DIR/hl_agent.pid"
@@ -76,6 +78,12 @@ Examples:
 
   $0 --stop
       Stop the running HL trading agent (if any).
+
+  HL stack (decomposed vs monolith):
+      ./scripts/hl-stack show
+      ./scripts/hl-stack set decomposed
+      ./scripts/hl-stack set monolith
+      Or: POLYSCALPER_HL_STACK=monolith $0
 EOF
 }
 
@@ -244,6 +252,11 @@ if [[ "${#SYMBOLS[@]}" -gt 0 ]]; then
   done
 fi
 
+HL_EXTRA_FLAG=""
+HL_EXTRA_FLAG="$(polyscalper_hl_stack_run_extra_args)" || exit 1
+[[ -n "$HL_EXTRA_FLAG" ]] && RUN_ARGS+=("$HL_EXTRA_FLAG")
+
+info "HL stack mode: $(polyscalper_hl_stack_mode_resolve)"
 info "Command: $PYTHON scripts/run_hl.py ${RUN_ARGS[*]}"
 info "Logs:    $LOG_FILE"
 

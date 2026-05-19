@@ -174,3 +174,10 @@ def get_hl_performance_summary(
         "by_symbol": get_hl_fills_by_symbol(db, since_ts),
         "by_setup": get_hl_fills_by_setup(db, since_ts),
     }
+
+
+def clear_all_hl_fills(db: DatabaseManager) -> int:
+    """DELETE all rows from hl_fills. Safe if table is empty. Returns rowcount."""
+    cur = db.execute("DELETE FROM hl_fills")
+    db.commit()
+    return int(cur.rowcount or 0)

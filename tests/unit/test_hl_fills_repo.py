@@ -142,6 +142,15 @@ def test_insert_idempotent(mem_db: DatabaseManager) -> None:
     assert len(rows) == 1
 
 
+def test_clear_all_hl_fills(mem_db: DatabaseManager) -> None:
+    hl_fills_repo.insert_hl_fill(mem_db, _make_fill(trade_id="a"))
+    hl_fills_repo.insert_hl_fill(mem_db, _make_fill(trade_id="b"))
+    mem_db.commit()
+    n = hl_fills_repo.clear_all_hl_fills(mem_db)
+    assert n == 2
+    assert hl_fills_repo.get_hl_fills(mem_db) == []
+
+
 def test_insert_with_pre_trade_fields(mem_db: DatabaseManager) -> None:
     """Pre-trade framework fields are persisted when provided."""
     fill = _make_fill(trade_id="pt_001")

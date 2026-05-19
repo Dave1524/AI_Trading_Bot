@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Show or persist Hyperliquid stack mode for pstart / start.sh / start_hl.sh.
+#
+# Usage:
+#   ./scripts/hl-stack              # same as show
+#   ./scripts/hl-stack show
+#   ./scripts/hl-stack set decomposed
+#   ./scripts/hl-stack set monolith
+#
+# Modes:
+#   decomposed | unified  — HLDataPipeline + HLTAAgent + HLRiskAgent + HLExecutorAgent (default)
+#   monolith   | legacy   — legacy HLTradingAgent with in-process WS (not recommended)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# shellcheck source=scripts/include/polyscalper_hl_stack.inc.sh
+source "$SCRIPT_DIR/include/polyscalper_hl_stack.inc.sh"
+
+print_help() {
+  cat <<EOF
+Hyperliquid stack mode (used by scripts/start.sh and scripts/start_hl.sh)
+
+  ./scripts/hl-stack show              Print effective mode and sources
+  ./scripts/hl-stack set <mode>        Write .hl/stack_mode (persists; directory is gitignored)
+  ./scripts/hl-stack help
+
+Modes:
+  decomposed, unified   Pipeline + HL TA + HL Risk + HL Executor (unified HL track; default)
+  monolith, legacy      Single HLTradingAgent process with embedded WS/features
+
+Override without a file:
+  export POLYSCALPER_HL_STACK=monolith
+  pstart
+
+EOF
+}
+
+cmd="${1:-show}"
+case "$cmd" in
+  help|-h|--help)
+    print_help
+    exit 0
+    ;;
+  show)
+    effective="$(polyscalper_hl_stack_mode_resolve)"
+    echo "Effective HL stack mode: ${effective}"
+    if [[ -n "${POLYSCALPER_HL_STACK:-}" ]]; then
+      echo "  (from POLYSCALPER_HL_STACK env)"
+    elif [[ -f "$PROJECT_ROOT/.hl/stack_mode" ]]; then
+      echo "  (from .hl/stack_mode)"
+    else
+      echo "  (default — no env, no .hl/stack_mode file)"
+    fi
+    extra="$(polyscalper_hl_stack_run_extra_args)" || exit 1
+    if [[ -n "$extra" ]]; then
+      echo "run_hl.py extra args: ${extra}"
+    else
+      echo "run_hl.py extra args: (none — monolith)"
+    fi
+    ;;
+  set)
+    shift
+    raw="${1:-}"
+    if [[ -z "$raw" ]]; then
+      echo "usage: ./scripts/hl-stack set <decomposed|unified|monolith|legacy>" >&2
+      exit 1
+    fi
+    mode_lc="$(echo "$raw" | tr '[:upper:]' '[:lower:]')"
+    case "$mode_lc" in
+      decomposed|unified|monolith|legacy) ;;
+      *)
+        echo "Invalid mode: $raw" >&2
+        exit 1
+        ;;
+    esac
+    mkdir -p "$PROJECT_ROOT/.hl"
+    echo "$mode_lc" >"$PROJECT_ROOT/.hl/stack_mode"
+    echo "Wrote .hl/stack_mode → $mode_lc (restart HL / pstart to apply)"
+    ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    print_help >&2
+    exit 1
+    ;;
+esac

@@ -3,6 +3,7 @@
 
 Usage:
     python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config config/hyperliquid.yaml]
+    python scripts/run_hl.py --pipeline-only   # feed Redis only; use after clearing hl:kill_switch for a quiet terminal
 """
 
 import argparse
@@ -82,7 +83,16 @@ def main() -> None:
         default=False,
         help="Run HLDataPipeline + HLTAAgent + HLRiskAgent + HLExecutorAgent; monolith is health shell only",
     )
+    parser.add_argument(
+        "--pipeline-only",
+        action="store_true",
+        default=False,
+        help="Only HLDataPipelineAgent (WS → Redis streams/features). No monolith trading, TA, risk, or executor.",
+    )
     args = parser.parse_args()
+
+    if args.pipeline_only and (args.use_pipeline or args.use_ta_agent or args.fully_decomposed):
+        parser.error("--pipeline-only cannot be combined with --use-pipeline / --use-ta-agent / --fully-decomposed")
 
     if args.fully_decomposed:
         args.use_ta_agent = True
@@ -127,6 +137,27 @@ def main() -> None:
     redis_client = RedisClient(RedisConfig())
     redis_client.connect()
     redis_ops = RedisOperations(redis_client)
+
+    if args.pipeline_only:
+        from agents.hl_data_pipeline import HLDataPipelineAgent
+        from config.loader import load_config
+
+        global_cfg = load_config()
+        pipeline = HLDataPipelineAgent(
+            global_cfg, cfg, meta, redis_client, raw_data_dir="data/raw"
+        )
+        threading.Thread(
+            target=pipeline.start, daemon=True, name="hl-data-pipeline"
+        ).start()
+        logger.info(
+            "Pipeline-only mode: updating hl:features / hl:stream:* (no trading loop). Ctrl+C to stop."
+        )
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            logger.info("Stopped by user")
+        return
 
     if args.use_pipeline:
         from config.loader import load_config
