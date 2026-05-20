@@ -458,3 +458,11 @@ Updated after each session.
 - New interfaces: none (docs only)
 - Tests added: none — docs-only change verified via `make lint` + `rg -i "single responsibility principle|liskov|interface segregation|open[/-]closed" .claude/commands/` returning no matches per brief AC
 - Quality gates: `make lint` clean. `plan-feature.md` §5.7 SOLID audit collapsed from 5 principle-explanation paragraphs to a project-specific red-flag list (~13 lines saved); `implement.md` Iron Laws condensed from 7 items to 5 project-specific items (Spec Supremacy, Root Cause First, SDK isolation paths, Risk gates, BaseAgent inheritance) — generic verify-before-claim and TDD restatements removed; `finish.md` §1c manual checks trimmed to 3 project-specific items (domain purity, track separation, OCP fit). All three commands now open with a one-line pointer to the plugin's `standards.md` so universal rules remain discoverable even if the plugin fails to load. All `rg`-based automated checks in `finish.md` §1c kept verbatim — they are concrete commands, not principles.
+
+### [2026-05-20] — Audit #3 (Executor cross-track violation removed)
+- Spec: `Docs/AUDIT-2026-05-19.md` row #3; brief `.claude/briefs/audit-cross-track-violation.md`; GitHub issue #3
+- Files modified: `src/agents/executor_agent.py`, `tests/unit/test_executor_agent_venue_routing.py`, `memory/interfaces.md`, `Docs/DOC-004-Development_Plan.md`, `Docs/DOC-009-Lessons_Learned.md`
+- Files created: none; brief archived `.claude/briefs/Polymarket/archive/2026-05-20-audit-cross-track-violation.md`
+- New interfaces: `ExecutorAgent.__init__` signature shrinks — `hl_executor: HLExecutorAgent | None = None` removed; no new types/methods
+- Tests added: none — `tests/unit/test_executor_agent_venue_routing.py` revised (deleted `test_dual_venue_lifecycle_blocked_still_calls_hl_delegate`; remaining 3 tests updated to drop the `hl_executor=` kwarg)
+- Quality gates: grep `hl_executor|HLExecutorAgent|hyperliquid|venues.hyperliquid` against `src/agents/executor_agent.py` returns empty; `make lint` clean; `make test-unit` → 1234 passed, 1 skipped; `make test` → 1347 passed, 1 skipped; `make test-hl` → 446 passed.

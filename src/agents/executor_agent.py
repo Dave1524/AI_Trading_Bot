@@ -61,7 +61,6 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 
 from agents.base import BaseAgent
-from agents.hl_executor_agent import HLExecutorAgent
 from alerting.sender import LogAlertSender
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -103,12 +102,10 @@ class ExecutorAgent(BaseAgent):
         redis_client: RedisClient,
         clob_adapter: ClobAdapter | None = None,
         storage_db=None,
-        hl_executor: HLExecutorAgent | None = None,
     ) -> None:
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._clob_adapter = clob_adapter  # None -> use Paper when paper_mode
         self._storage_db = storage_db  # Optional SQLite DatabaseManager for dual-write
-        self._hl_executor = hl_executor
         self._venue_router: VenueExecutionRouter | None = None
         self._market_ids: list[str] = []
         self._rejection_counts: dict[str, int] = {}
@@ -293,18 +290,13 @@ class ExecutorAgent(BaseAgent):
         now_ts = time.time()
         venues = self.config.trading.venues
         poly = "polymarket" in venues
-        hl_venue = "hyperliquid" in venues
 
         lc_ok = True
         if poly:
             lc_ok = self._check_lifecycle()
             _dbg("run_cycle lifecycle", {"ok": lc_ok}, "H1")
-            if not lc_ok and not hl_venue:
+            if not lc_ok:
                 return
-            if not lc_ok and hl_venue:
-                logger.info(
-                    "[Executor] Polymarket lifecycle blocked — skipping Poly leg; HL may still run"
-                )
 
         # 1. Data staleness (shared bus — applies before any venue leg)
         try:
@@ -367,8 +359,7 @@ class ExecutorAgent(BaseAgent):
                     reason="risk_veto",
                     extra={"risk_reason": risk_state.reason},
                 )
-                if not hl_venue:
-                    return
+                return
             else:
                 # 4. Learner weights (once per cycle)
                 weights = self._get_weights()
@@ -407,9 +398,6 @@ class ExecutorAgent(BaseAgent):
                             max_slip=max_slip,
                         )
                     self._flush_metrics(now_ts)
-
-        if hl_venue and self._hl_executor is not None:
-            self._hl_executor.run_cycle()
 
     def _get_weights(self) -> LearnerWeights:
         try:

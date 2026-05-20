@@ -1162,3 +1162,6 @@ Regression test: `frontend/api/client.test.ts` (vitest + mocked fetch) — parse
 - On `True` from a cold start (latch not set): leaves the key untouched — does not stomp Polymarket `PipelineAgent`'s authoritative writes.
 Constructor signature unchanged (`redis_ops=None`). New instance field: `_skew_set_stale: bool` (False at init).
 Regression tests: `tests/unit/test_hl_clock.py::test_fix_trading_halted_data_stale_skew_recovery_clears_redis`, `::test_fix_trading_halted_data_stale_skew_does_not_clear_foreign_stale`
+
+## src/agents/executor_agent.py  [2026-05-20 — Audit #3 cross-track fix]
+`ExecutorAgent.__init__(config, redis_client, clob_adapter=None, storage_db=None)` — the `hl_executor: HLExecutorAgent | None = None` parameter has been removed. The agent no longer imports `agents.hl_executor_agent` and no longer co-drives the HL executor; HL execution runs in its own process via `scripts/run_hl.py` (`--fully-decomposed`). `VenueExecutionRouter` remains the venue-neutral dispatch point and continues to register the `polymarket` adapter only — no HL `ExecutionAdapter` is registered.
