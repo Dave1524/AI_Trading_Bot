@@ -1165,3 +1165,20 @@ Regression tests: `tests/unit/test_hl_clock.py::test_fix_trading_halted_data_sta
 
 ## src/agents/executor_agent.py  [2026-05-20 — Audit #3 cross-track fix]
 `ExecutorAgent.__init__(config, redis_client, clob_adapter=None, storage_db=None)` — the `hl_executor: HLExecutorAgent | None = None` parameter has been removed. The agent no longer imports `agents.hl_executor_agent` and no longer co-drives the HL executor; HL execution runs in its own process via `scripts/run_hl.py` (`--fully-decomposed`). `VenueExecutionRouter` remains the venue-neutral dispatch point and continues to register the `polymarket` adapter only — no HL `ExecutionAdapter` is registered.
+
+## src/domain/events.py  [2026-05-20 — Audit #5 Pydantic migration]
+All seven canonical HL event types are now Pydantic v2 `BaseModel` subclasses (frozen) instead of `@dataclass`. External field names, types, defaults, and module-level exports are unchanged — `from domain import Trade, L2Book, Candle, Funding, OI, Fill, OrderAck` still works.
+- `Trade(BaseModel)` — `exchange_ts, market, side, price, qty, trade_id`
+- `L2Book(BaseModel)` — `exchange_ts, market, bids, asks` (lists of `[price, size]`)
+- `Candle(BaseModel)` — `exchange_ts, market, timeframe, open, high, low, close, volume, trades` (`trades: int` count, not a list)
+- `Funding(BaseModel)` — `exchange_ts, market, funding_rate, premium`
+- `OI(BaseModel)` — `exchange_ts, market, open_interest, funding_rate=None, mark_px=None, oracle_px=None`
+- `Fill(BaseModel)` — `exchange_ts, market, side, price, qty, fee, order_id, trade_id`
+- `OrderAck(BaseModel)` — `exchange_ts, market, order_id, side, price, qty, status, error=None`
+**Serialization API change (callers updated):** the hand-rolled `to_dict()` / `from_dict(d)` methods are gone. Use the Pydantic methods instead:
+- `obj.model_dump(mode="json")` — JSON-friendly dict (enum values as strings; replaces `to_dict()`).
+- `Type.model_validate(d)` — reconstruct from dict (accepts both enum members and value strings; replaces `from_dict(d)`).
+- `obj.model_dump_json()` / `Type.model_validate_json(s)` — direct JSON round-trip.
+- `frozen=True` on every event — `event.field = x` now raises `ValidationError` (the existing call graph already treated them as immutable; this enforces it).
+- Equality is structural: `Type.model_validate(obj.model_dump(mode="json")) == obj` for all seven types.
+Production call-site replacements: `src/venues/hyperliquid/stream_writer.py:49`, `src/backtest/simulator.py:221`, `src/agents/hl_data_pipeline.py:114` use `model_dump(mode="json")`; `src/backtest/replay.py:80` uses `model_validate`.

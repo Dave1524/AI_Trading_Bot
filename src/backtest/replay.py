@@ -77,7 +77,7 @@ class ReplayRunner:
             cls = STREAM_EVENT_CLASS.get(stream)
             if cls is None:
                 continue
-            on_event_cb(cls.from_dict(ev))
+            on_event_cb(cls.model_validate(ev))
 
     def _load_stream(self, stream: str, symbol: str, dt: date) -> list[dict]:
         """

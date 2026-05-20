@@ -111,7 +111,7 @@ class HLDataPipelineAgent(BaseAgent):
             if _ts is not None:
                 self._clock.update_from_exchange(_ts)
                 self._clock.skew_ok()
-            d = raw_event.to_dict()
+            d = raw_event.model_dump(mode="json")
             if snapshot:
                 d["_snapshot"] = True
             stream = type(raw_event).__name__.lower()

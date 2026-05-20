@@ -218,7 +218,7 @@ class BacktestSimulator:
         self._attempted_orders += 1
         fill = self._paper_sim.fill(
             Order(market=symbol, side=side, size=qty),
-            book.to_dict(),
+            book.model_dump(mode="json"),
             oracle_px=oracle_px,
             mid_px=mid_px,
         )

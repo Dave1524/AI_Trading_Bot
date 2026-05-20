@@ -46,7 +46,7 @@ class StreamWriter:
             return
 
         key = hl_stream(event.market, event_type)
-        fields = _to_string_fields(event.to_dict())
+        fields = _to_string_fields(event.model_dump(mode="json"))
 
         try:
             self._ops.stream_add(key, fields, maxlen=self._maxlen)

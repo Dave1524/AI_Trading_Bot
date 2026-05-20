@@ -1,9 +1,9 @@
-"""Unit tests for HL-PR-01: canonical domain event schemas.
+"""Unit tests for HL-PR-01: canonical domain event schemas (Pydantic v2).
 
 Covers all 7 event types: Trade, L2Book, Candle, Funding, OI, Fill, OrderAck.
 Each test verifies:
-  - to_dict() produces a JSON-serializable dict
-  - from_dict(to_dict(obj)) == obj  (round-trip equality)
+  - model_dump(mode="json") produces a JSON-serializable dict
+  - Type.model_validate(obj.model_dump(mode="json")) == obj  (round-trip equality)
   - exchange_ts is int after reconstruction
   - Enum fields (Side, Timeframe) round-trip as correct enum types
 """
@@ -78,24 +78,24 @@ class TestTrade:
             trade_id="trade-abc-123",
         )
 
-    def test_to_dict_json_serializable(self, obj):
-        d = obj.to_dict()
+    def test_dump_json_serializable(self, obj):
+        d = obj.model_dump(mode="json")
         assert_json_serializable(d)
 
     def test_round_trip_equality(self, obj):
-        assert Trade.from_dict(obj.to_dict()) == obj
+        assert Trade.model_validate(obj.model_dump(mode="json")) == obj
 
     def test_exchange_ts_is_int(self, obj):
-        reconstructed = Trade.from_dict(obj.to_dict())
+        reconstructed = Trade.model_validate(obj.model_dump(mode="json"))
         assert isinstance(reconstructed.exchange_ts, int)
 
     def test_side_round_trips_as_enum(self, obj):
-        reconstructed = Trade.from_dict(obj.to_dict())
+        reconstructed = Trade.model_validate(obj.model_dump(mode="json"))
         assert isinstance(reconstructed.side, Side)
         assert reconstructed.side is Side.LONG
 
-    def test_to_dict_side_is_string(self, obj):
-        d = obj.to_dict()
+    def test_dump_side_is_string(self, obj):
+        d = obj.model_dump(mode="json")
         assert d["side"] == "LONG"
         assert isinstance(d["side"], str)
 
@@ -108,7 +108,7 @@ class TestTrade:
             qty=0.1,
             trade_id="t2",
         )
-        rt = Trade.from_dict(t.to_dict())
+        rt = Trade.model_validate(t.model_dump(mode="json"))
         assert rt.side is Side.SHORT
 
 
@@ -126,17 +126,17 @@ class TestL2Book:
             asks=[[42001.0, 1.2], [42002.0, 2.0]],
         )
 
-    def test_to_dict_json_serializable(self, obj):
-        assert_json_serializable(obj.to_dict())
+    def test_dump_json_serializable(self, obj):
+        assert_json_serializable(obj.model_dump(mode="json"))
 
     def test_round_trip_equality(self, obj):
-        assert L2Book.from_dict(obj.to_dict()) == obj
+        assert L2Book.model_validate(obj.model_dump(mode="json")) == obj
 
     def test_exchange_ts_is_int(self, obj):
-        assert isinstance(L2Book.from_dict(obj.to_dict()).exchange_ts, int)
+        assert isinstance(L2Book.model_validate(obj.model_dump(mode="json")).exchange_ts, int)
 
     def test_bids_asks_are_lists_not_tuples(self, obj):
-        rt = L2Book.from_dict(obj.to_dict())
+        rt = L2Book.model_validate(obj.model_dump(mode="json"))
         assert isinstance(rt.bids, list)
         assert isinstance(rt.bids[0], list)
         assert isinstance(rt.asks, list)
@@ -144,7 +144,7 @@ class TestL2Book:
 
     def test_empty_book(self):
         book = L2Book(exchange_ts=1700000002000, market="ETH", bids=[], asks=[])
-        rt = L2Book.from_dict(book.to_dict())
+        rt = L2Book.model_validate(book.model_dump(mode="json"))
         assert rt == book
 
 
@@ -167,22 +167,22 @@ class TestCandle:
             trades=320,
         )
 
-    def test_to_dict_json_serializable(self, obj):
-        assert_json_serializable(obj.to_dict())
+    def test_dump_json_serializable(self, obj):
+        assert_json_serializable(obj.model_dump(mode="json"))
 
     def test_round_trip_equality(self, obj):
-        assert Candle.from_dict(obj.to_dict()) == obj
+        assert Candle.model_validate(obj.model_dump(mode="json")) == obj
 
     def test_exchange_ts_is_int(self, obj):
-        assert isinstance(Candle.from_dict(obj.to_dict()).exchange_ts, int)
+        assert isinstance(Candle.model_validate(obj.model_dump(mode="json")).exchange_ts, int)
 
     def test_timeframe_round_trips_as_enum(self, obj):
-        rt = Candle.from_dict(obj.to_dict())
+        rt = Candle.model_validate(obj.model_dump(mode="json"))
         assert isinstance(rt.timeframe, Timeframe)
         assert rt.timeframe is Timeframe.M5
 
-    def test_to_dict_timeframe_is_string(self, obj):
-        d = obj.to_dict()
+    def test_dump_timeframe_is_string(self, obj):
+        d = obj.model_dump(mode="json")
         assert d["timeframe"] == "M5"
         assert isinstance(d["timeframe"], str)
 
@@ -199,11 +199,11 @@ class TestCandle:
                 volume=10.0,
                 trades=50,
             )
-            rt = Candle.from_dict(c.to_dict())
+            rt = Candle.model_validate(c.model_dump(mode="json"))
             assert rt.timeframe is tf
 
     def test_trades_is_int(self, obj):
-        rt = Candle.from_dict(obj.to_dict())
+        rt = Candle.model_validate(obj.model_dump(mode="json"))
         assert isinstance(rt.trades, int)
 
 
@@ -221,18 +221,18 @@ class TestFunding:
             premium=5.25,
         )
 
-    def test_to_dict_json_serializable(self, obj):
-        assert_json_serializable(obj.to_dict())
+    def test_dump_json_serializable(self, obj):
+        assert_json_serializable(obj.model_dump(mode="json"))
 
     def test_round_trip_equality(self, obj):
-        assert Funding.from_dict(obj.to_dict()) == obj
+        assert Funding.model_validate(obj.model_dump(mode="json")) == obj
 
     def test_exchange_ts_is_int(self, obj):
-        assert isinstance(Funding.from_dict(obj.to_dict()).exchange_ts, int)
+        assert isinstance(Funding.model_validate(obj.model_dump(mode="json")).exchange_ts, int)
 
     def test_negative_funding(self):
         f = Funding(exchange_ts=1700000005000, market="ETH", funding_rate=-0.0002, premium=-3.1)
-        assert Funding.from_dict(f.to_dict()) == f
+        assert Funding.model_validate(f.model_dump(mode="json")) == f
 
 
 # ---------------------------------------------------------------------------
@@ -248,14 +248,14 @@ class TestOI:
             open_interest=12345.67,
         )
 
-    def test_to_dict_json_serializable(self, obj):
-        assert_json_serializable(obj.to_dict())
+    def test_dump_json_serializable(self, obj):
+        assert_json_serializable(obj.model_dump(mode="json"))
 
     def test_round_trip_equality(self, obj):
-        assert OI.from_dict(obj.to_dict()) == obj
+        assert OI.model_validate(obj.model_dump(mode="json")) == obj
 
     def test_exchange_ts_is_int(self, obj):
-        assert isinstance(OI.from_dict(obj.to_dict()).exchange_ts, int)
+        assert isinstance(OI.model_validate(obj.model_dump(mode="json")).exchange_ts, int)
 
 
 # ---------------------------------------------------------------------------
@@ -276,22 +276,22 @@ class TestFill:
             trade_id="fill-888",
         )
 
-    def test_to_dict_json_serializable(self, obj):
-        assert_json_serializable(obj.to_dict())
+    def test_dump_json_serializable(self, obj):
+        assert_json_serializable(obj.model_dump(mode="json"))
 
     def test_round_trip_equality(self, obj):
-        assert Fill.from_dict(obj.to_dict()) == obj
+        assert Fill.model_validate(obj.model_dump(mode="json")) == obj
 
     def test_exchange_ts_is_int(self, obj):
-        assert isinstance(Fill.from_dict(obj.to_dict()).exchange_ts, int)
+        assert isinstance(Fill.model_validate(obj.model_dump(mode="json")).exchange_ts, int)
 
     def test_side_round_trips_as_enum(self, obj):
-        rt = Fill.from_dict(obj.to_dict())
+        rt = Fill.model_validate(obj.model_dump(mode="json"))
         assert isinstance(rt.side, Side)
         assert rt.side is Side.SHORT
 
-    def test_to_dict_side_is_string(self, obj):
-        d = obj.to_dict()
+    def test_dump_side_is_string(self, obj):
+        d = obj.model_dump(mode="json")
         assert d["side"] == "SHORT"
 
 
@@ -326,35 +326,35 @@ class TestOrderAck:
             error="insufficient margin",
         )
 
-    def test_to_dict_json_serializable_no_error(self, obj_no_error):
-        assert_json_serializable(obj_no_error.to_dict())
+    def test_dump_json_serializable_no_error(self, obj_no_error):
+        assert_json_serializable(obj_no_error.model_dump(mode="json"))
 
-    def test_to_dict_json_serializable_with_error(self, obj_with_error):
-        assert_json_serializable(obj_with_error.to_dict())
+    def test_dump_json_serializable_with_error(self, obj_with_error):
+        assert_json_serializable(obj_with_error.model_dump(mode="json"))
 
     def test_round_trip_no_error(self, obj_no_error):
-        assert OrderAck.from_dict(obj_no_error.to_dict()) == obj_no_error
+        assert OrderAck.model_validate(obj_no_error.model_dump(mode="json")) == obj_no_error
 
     def test_round_trip_with_error(self, obj_with_error):
-        assert OrderAck.from_dict(obj_with_error.to_dict()) == obj_with_error
+        assert OrderAck.model_validate(obj_with_error.model_dump(mode="json")) == obj_with_error
 
     def test_exchange_ts_is_int(self, obj_no_error):
-        assert isinstance(OrderAck.from_dict(obj_no_error.to_dict()).exchange_ts, int)
+        assert isinstance(OrderAck.model_validate(obj_no_error.model_dump(mode="json")).exchange_ts, int)
 
     def test_side_round_trips_as_enum(self, obj_no_error):
-        rt = OrderAck.from_dict(obj_no_error.to_dict())
+        rt = OrderAck.model_validate(obj_no_error.model_dump(mode="json"))
         assert isinstance(rt.side, Side)
         assert rt.side is Side.LONG
 
     def test_error_none_round_trips(self, obj_no_error):
-        rt = OrderAck.from_dict(obj_no_error.to_dict())
+        rt = OrderAck.model_validate(obj_no_error.model_dump(mode="json"))
         assert rt.error is None
 
     def test_error_string_round_trips(self, obj_with_error):
-        rt = OrderAck.from_dict(obj_with_error.to_dict())
+        rt = OrderAck.model_validate(obj_with_error.model_dump(mode="json"))
         assert rt.error == "insufficient margin"
 
-    def test_to_dict_side_is_string(self, obj_no_error):
-        d = obj_no_error.to_dict()
+    def test_dump_side_is_string(self, obj_no_error):
+        d = obj_no_error.model_dump(mode="json")
         assert d["side"] == "LONG"
         assert isinstance(d["side"], str)
