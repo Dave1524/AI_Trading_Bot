@@ -466,3 +466,13 @@ Updated after each session.
 - New interfaces: `ExecutorAgent.__init__` signature shrinks — `hl_executor: HLExecutorAgent | None = None` removed; no new types/methods
 - Tests added: none — `tests/unit/test_executor_agent_venue_routing.py` revised (deleted `test_dual_venue_lifecycle_blocked_still_calls_hl_delegate`; remaining 3 tests updated to drop the `hl_executor=` kwarg)
 - Quality gates: grep `hl_executor|HLExecutorAgent|hyperliquid|venues.hyperliquid` against `src/agents/executor_agent.py` returns empty; `make lint` clean; `make test-unit` → 1234 passed, 1 skipped; `make test` → 1347 passed, 1 skipped; `make test-hl` → 446 passed.
+
+### [2026-05-20] — Audit-12 (Repo cleanup — untrack stale artifacts, dedupe httpx)
+- Spec: GitHub audit issue #12 (audit §7 process/config); brief `.claude/briefs/audit-repo-cleanup.md`
+- Files modified: `.gitignore`, `requirements.txt`, `requirements-dev.txt`, `Docs/DOC-004-Development_Plan.md`, `Docs/DOC-009-Lessons_Learned.md`
+- Files deleted (git tracked): `paper_monitor.jsonl` (43 KB log), `polyscalper-dashboard.jsx` (45 KB superseded dashboard)
+- Files deleted (untracked, on disk only): `=0.10.0`, `=0.25.0` (leaked pip-install redirects — `pip install httpx >=0.25.0` parsed by shell as redirect into a file)
+- Files created: none; brief archived `.claude/briefs/archive/2026-05-20-audit-repo-cleanup.md`
+- New interfaces: none (repo hygiene only)
+- Tests added: none — config-only change verified via brief gates
+- Quality gates: `make lint` clean; `make test` → 1347 passed, 1 skipped (62.74s); `git ls-files | grep -E "(paper_monitor\.jsonl|polyscalper-dashboard\.jsx|^=)"` empty; `grep -c "^httpx" requirements*.txt` → exactly one declaration (`requirements.txt:1`). `httpx>=0.25.0` → `>=0.27.0` (adopting the dev pin as canonical); `requirements-dev.txt` httpx line removed (dev file inherits via `-r requirements.txt`). `.gitignore` `logs/*.jsonl` → `*.jsonl` (broaden); redundant `=0.10.0`/`=0.25.0` lines dropped (files no longer exist).

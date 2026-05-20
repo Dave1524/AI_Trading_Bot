@@ -36,7 +36,7 @@ htmlcov/
 coverage.xml
 
 # Paper trade monitor logs
-logs/*.jsonl
+*.jsonl
 logs/*.json
 
 # Distribution
@@ -62,8 +62,6 @@ data/
 test_output/
 dist_backup/
 .tutorial_seen
-=0.25.0
-=0.10.0
 .hl/
 dump.rdb
 
