@@ -500,3 +500,11 @@ Updated after each session.
 - New interfaces: none — docs only
 - Tests added: none — docs-only brief; no code changed
 - Quality gates: `make lint` clean; `make test` → 1347 passed, 1 skipped (62.85s). KEY_REGISTRY/CLAUDE.md superset check (Python diff over all 43 registry patterns): 0 missing. Audit issue stated "six keys missing"; actual drift was 26 (KEY_REGISTRY=43, prior CLAUDE.md=17) — reconciled fully per brief AC, not capped at six.
+
+### [2026-05-22] — Audit #10 (Parametrize shape-identical pytest cases)
+- Spec: N/A (audit issue #10); brief `.claude/briefs/audit-pytest-parametrize.md`
+- Files modified: `tests/unit/test_hl_strategies.py` (RegimeFilter trend/range/lockout, TrendContinuation None-cases, MeanReversion None-cases, Breakout None-cases + direction-from-imbalance), `tests/unit/test_hl_features.py` (l2_imbalance bullish/bearish/empty), `tests/unit/test_hl_risk.py` (check_daily_loss below/at/above cap, check_position_size within/at/exceeds cap, compute_size returns 0.0 for invalid inputs), `Docs/DOC-004-Development_Plan.md`, `Docs/DOC-009-Lessons_Learned.md`
+- Files created: none; brief archived `.claude/briefs/archive/2026-05-22-audit-pytest-parametrize.md`
+- New interfaces: none — test-only refactor
+- Tests added: none — refactor preserves case count. Baseline 162 (across the six affected files) = post-refactor 162. Function defs in the three modified files drop 25 → 11 (RegimeFilter 13→3, TrendContinuation 6→3, MeanReversion 7→4, Breakout 10→6 in strategies; l2_imbalance 3→1 in features; daily_loss 4→2 + position_size 3→1 + compute_size invalid 4→1 in risk).
+- Quality gates: `make lint` clean; `make test` → 1347 passed, 1 skipped (62.53s). Grep gate per brief AC: `grep -rln "pytest.mark.parametrize" tests/unit/` returns `test_hl_strategies.py`, `test_hl_features.py`, `test_hl_risk.py` (was empty before). Every `parametrize` uses readable `ids=[...]` so `pytest -v` output and `-k <case-id>` selection stay debuggable. `test_hl_ta_agent.py`, `test_hl_data_pipeline.py`, `test_hl_executor_agent.py` left untouched — no 3+ shape-identical clusters per the brief's threshold (each test has a different act/assert against a similar setup).

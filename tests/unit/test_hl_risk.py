@@ -58,45 +58,45 @@ class TestHLRiskLimits:
         self.limits = HLRiskLimits(self.config)
         self.capital = 10_000.0
 
-    def test_daily_loss_below_cap(self):
-        # Just above limit (loss not yet at cap)
-        cap_usd = 0.03 * self.capital  # 300
-        result = self.limits.check_daily_loss(-(cap_usd - 0.01), self.capital)
-        assert result.approved is True
+    # daily_loss cap: 0.03 * 10_000 = 300 USD
+    @pytest.mark.parametrize(
+        ("pnl_offset_from_cap", "capital", "approved", "reason"),
+        [
+            (0.01, 10_000.0, True, None),                # loss 0.01 inside the cap → approved
+            (0.0, 10_000.0, False, "daily_loss_cap"),    # exactly at cap → vetoed
+            (-1.0, 10_000.0, False, "daily_loss_cap"),   # one dollar past cap → vetoed
+        ],
+        ids=["below_cap", "at_cap", "above_cap"],
+    )
+    def test_check_daily_loss(self, pnl_offset_from_cap, capital, approved, reason):
+        cap_usd = 0.03 * capital
+        pnl_usd = -(cap_usd - pnl_offset_from_cap)
+        result = self.limits.check_daily_loss(pnl_usd, capital)
+        assert result.approved is approved
+        if reason is not None:
+            assert result.reason == reason
 
-    def test_daily_loss_at_cap(self):
-        cap_usd = 0.03 * self.capital  # 300
-        result = self.limits.check_daily_loss(-cap_usd, self.capital)
-        assert result.approved is False
-        assert result.reason == "daily_loss_cap"
-
-    def test_daily_loss_above_cap(self):
-        cap_usd = 0.03 * self.capital
-        result = self.limits.check_daily_loss(-(cap_usd + 1), self.capital)
-        assert result.approved is False
-        assert result.reason == "daily_loss_cap"
-
-    def test_daily_loss_zero_capital(self):
+    def test_check_daily_loss_zero_capital(self):
         result = self.limits.check_daily_loss(-999.0, 0.0)
         assert result.approved is True
         assert result.reason == "no_capital"
 
-    def test_position_size_within_cap(self):
-        max_usd = 0.05 * self.capital  # 500
-        result = self.limits.check_position_size(max_usd - 0.01, self.capital)
-        assert result.approved is True
-
-    def test_position_size_at_cap(self):
-        # Exactly at cap is OK (not strictly greater)
+    # position_size cap: 0.05 * 10_000 = 500 USD; at cap is allowed (not strictly greater)
+    @pytest.mark.parametrize(
+        ("offset_from_cap", "approved", "reason"),
+        [
+            (-0.01, True, None),                  # within cap
+            (0.0, True, None),                    # exactly at cap → still allowed
+            (0.01, False, "position_too_large"),  # one cent over → vetoed
+        ],
+        ids=["within_cap", "at_cap", "exceeds_cap"],
+    )
+    def test_check_position_size(self, offset_from_cap, approved, reason):
         max_usd = 0.05 * self.capital
-        result = self.limits.check_position_size(max_usd, self.capital)
-        assert result.approved is True
-
-    def test_position_size_exceeds_cap(self):
-        max_usd = 0.05 * self.capital
-        result = self.limits.check_position_size(max_usd + 0.01, self.capital)
-        assert result.approved is False
-        assert result.reason == "position_too_large"
+        result = self.limits.check_position_size(max_usd + offset_from_cap, self.capital)
+        assert result.approved is approved
+        if reason is not None:
+            assert result.reason == reason
 
     def test_exposure_within_cap(self):
         # 1000 open + 500 new = 1500, cap = 20% of 10000 = 2000
@@ -309,17 +309,19 @@ class _MockSignal:
 
 
 class TestComputeSize:
-    def test_none_atr(self):
-        sig = _MockSignal(50_000.0)
-        assert compute_size(sig, 10_000.0, None, {}) == 0.0
-
-    def test_zero_atr(self):
-        sig = _MockSignal(50_000.0)
-        assert compute_size(sig, 10_000.0, 0.0, {}) == 0.0
-
-    def test_zero_price(self):
-        sig = _MockSignal(0.0)
-        assert compute_size(sig, 10_000.0, 0.02, {}) == 0.0
+    @pytest.mark.parametrize(
+        ("price", "atr"),
+        [
+            (50_000.0, None),    # None ATR during warmup
+            (50_000.0, 0.0),     # zero ATR
+            (0.0, 0.02),         # zero price
+            (50_000.0, -0.01),   # negative ATR
+        ],
+        ids=["none_atr", "zero_atr", "zero_price", "negative_atr"],
+    )
+    def test_returns_zero_for_invalid_inputs(self, price, atr):
+        sig = _MockSignal(price)
+        assert compute_size(sig, 10_000.0, atr, {}) == 0.0
 
     def test_normal(self):
         # (0.01 * 10000) / (2.0 * 0.02 * 50000) = 100 / 2000 = 0.05
@@ -343,10 +345,6 @@ class TestComputeSize:
         result = compute_size(sig, 10_000.0, 0.02, {})
         assert isinstance(result, float)
         assert result > 0.0
-
-    def test_negative_atr_returns_zero(self):
-        sig = _MockSignal(50_000.0)
-        assert compute_size(sig, 10_000.0, -0.01, {}) == 0.0
 
 
 # ---------------------------------------------------------------------------

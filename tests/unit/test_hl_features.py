@@ -34,24 +34,17 @@ def test_spread_bps_zero_bid():
     assert spread_bps(0.0, 100.0) == 0.0
 
 
-def test_l2_imbalance_bullish():
-    """Heavy bid side → positive imbalance."""
-    bids = [[100.0, 10.0], [99.0, 5.0]]
-    asks = [[101.0, 1.0], [102.0, 1.0]]
-    result = l2_imbalance(bids, asks)
-    assert result > 0
-
-
-def test_l2_imbalance_bearish():
-    """Heavy ask side → negative imbalance."""
-    bids = [[100.0, 1.0]]
-    asks = [[101.0, 10.0], [102.0, 5.0]]
-    result = l2_imbalance(bids, asks)
-    assert result < 0
-
-
-def test_l2_imbalance_empty():
-    assert l2_imbalance([], []) == 0.0
+@pytest.mark.parametrize(
+    ("bids", "asks", "predicate"),
+    [
+        ([[100.0, 10.0], [99.0, 5.0]], [[101.0, 1.0], [102.0, 1.0]], lambda r: r > 0),
+        ([[100.0, 1.0]], [[101.0, 10.0], [102.0, 5.0]], lambda r: r < 0),
+        ([], [], lambda r: r == 0.0),
+    ],
+    ids=["bullish_heavy_bid", "bearish_heavy_ask", "empty"],
+)
+def test_l2_imbalance(bids, asks, predicate):
+    assert predicate(l2_imbalance(bids, asks))
 
 
 def test_ofi_bullish():

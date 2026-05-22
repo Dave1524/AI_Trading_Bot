@@ -71,87 +71,50 @@ def make_features(**overrides) -> dict:
 
 class TestRegimeFilter:
 
-    def test_trend_true(self):
-        """ADX above threshold and EMA slope positive → is_trend True."""
+    @pytest.mark.parametrize(
+        ("adx_first", "ema_first", "adx_second", "ema_second", "expected"),
+        [
+            (30.0, 100.0, 30.0, 101.0, True),   # adx high, slope positive
+            (10.0, 100.0, 10.0, 101.0, False),  # adx below trend threshold
+            (30.0, 100.0, 30.0, 100.0, False),  # ema slope flat
+            (30.0, 101.0, 30.0, 100.0, False),  # ema slope negative
+            (None, None, 30.0, 100.0, False),   # first call only — no prev ema
+            (None, 100.0, None, 101.0, False),  # adx_1m=None during warmup
+        ],
+        ids=["trend_true", "adx_low", "slope_flat", "slope_negative", "first_call", "none_adx"],
+    )
+    def test_is_trend(self, adx_first, ema_first, adx_second, ema_second, expected):
         rf = RegimeFilter({})
         # First call establishes prev; second call computes slope
-        rf.is_trend(make_features(adx_1m=30.0, ema20_15m=100.0))
-        result = rf.is_trend(make_features(adx_1m=30.0, ema20_15m=101.0))
-        assert result is True
+        rf.is_trend(make_features(adx_1m=adx_first, ema20_15m=ema_first))
+        assert rf.is_trend(make_features(adx_1m=adx_second, ema20_15m=ema_second)) is expected
 
-    def test_trend_adx_low(self):
-        """ADX below threshold → is_trend False."""
+    @pytest.mark.parametrize(
+        ("adx", "expected"),
+        [
+            (15.0, True),   # below range_max
+            (25.0, False),  # above range_max
+            (None, False),  # warmup guard
+        ],
+        ids=["range_true", "high_adx", "none_adx"],
+    )
+    def test_is_range(self, adx, expected):
         rf = RegimeFilter({})
-        rf.is_trend(make_features(adx_1m=10.0, ema20_15m=100.0))
-        result = rf.is_trend(make_features(adx_1m=10.0, ema20_15m=101.0))
-        assert result is False
+        assert rf.is_range(make_features(adx_1m=adx)) is expected
 
-    def test_trend_ema_slope_flat(self):
-        """EMA slope not positive → is_trend False."""
-        rf = RegimeFilter({})
-        rf.is_trend(make_features(adx_1m=30.0, ema20_15m=100.0))
-        result = rf.is_trend(make_features(adx_1m=30.0, ema20_15m=100.0))  # no change
-        assert result is False
-
-    def test_trend_ema_slope_negative(self):
-        """EMA declining → is_trend False."""
-        rf = RegimeFilter({})
-        rf.is_trend(make_features(adx_1m=30.0, ema20_15m=101.0))
-        result = rf.is_trend(make_features(adx_1m=30.0, ema20_15m=100.0))
-        assert result is False
-
-    def test_trend_first_call_false(self):
-        """First call always False — no previous EMA value for slope."""
-        rf = RegimeFilter({})
-        result = rf.is_trend(make_features(adx_1m=30.0, ema20_15m=100.0))
-        assert result is False
-
-    def test_trend_none_adx(self):
-        """None adx_1m → is_trend False (warmup guard)."""
-        rf = RegimeFilter({})
-        rf.is_trend(make_features(ema20_15m=100.0))
-        result = rf.is_trend(make_features(ema20_15m=101.0))
-        assert result is False
-
-    def test_range_true(self):
-        """ADX below range_max → is_range True."""
-        rf = RegimeFilter({})
-        assert rf.is_range(make_features(adx_1m=15.0)) is True
-
-    def test_range_false_high_adx(self):
-        """ADX above range_max → is_range False."""
-        rf = RegimeFilter({})
-        assert rf.is_range(make_features(adx_1m=25.0)) is False
-
-    def test_range_none_adx(self):
-        """None adx_1m → is_range False (warmup guard)."""
-        rf = RegimeFilter({})
-        assert rf.is_range(make_features()) is False
-
-    def test_volatility_lockout_spread(self):
-        """Wide spread → lockout True."""
-        rf = RegimeFilter({})
-        assert rf.volatility_lockout(make_features(spread_bps=50.0)) is True
-
-    def test_volatility_lockout_atr(self):
-        """High ATR-based vol proxy → lockout True."""
-        rf = RegimeFilter({"vol_lockout_atr_bps": 50.0})
-        # atr_1m=100, oracle_px=10000 → 100/10000*10000 = 100 bps > 50 cap
-        assert rf.volatility_lockout(
-            make_features(atr_1m=100.0, oracle_px=10_000.0)
-        ) is True
-
-    def test_volatility_lockout_false_normal(self):
-        """Normal conditions → lockout False."""
-        rf = RegimeFilter({})
-        assert rf.volatility_lockout(
-            make_features(spread_bps=5.0, atr_1m=10.0, oracle_px=30_000.0)
-        ) is False
-
-    def test_volatility_lockout_none_values(self):
-        """All None values → lockout False (safe default)."""
-        rf = RegimeFilter({})
-        assert rf.volatility_lockout(make_features()) is False
+    @pytest.mark.parametrize(
+        ("config", "features_kwargs", "expected"),
+        [
+            ({}, {"spread_bps": 50.0}, True),
+            ({"vol_lockout_atr_bps": 50.0}, {"atr_1m": 100.0, "oracle_px": 10_000.0}, True),
+            ({}, {"spread_bps": 5.0, "atr_1m": 10.0, "oracle_px": 30_000.0}, False),
+            ({}, {}, False),
+        ],
+        ids=["wide_spread", "high_atr_ratio", "normal", "all_none"],
+    )
+    def test_volatility_lockout(self, config, features_kwargs, expected):
+        rf = RegimeFilter(config)
+        assert rf.volatility_lockout(make_features(**features_kwargs)) is expected
 
 
 # ---------------------------------------------------------------------------
@@ -186,60 +149,20 @@ class TestTrendContinuationStrategy:
         assert result.setup_id == "hl_trend_continuation"
         assert result.confidence == pytest.approx(0.65)
 
-    def test_returns_none_regime_fail(self):
-        """ADX too low → regime gate rejects → None."""
+    @pytest.mark.parametrize(
+        ("prime_adx", "features_override"),
+        [
+            (5.0, {"adx_1m": 5.0, "ema20_15m": 101.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.3}),
+            (30.0, {"adx_1m": 30.0, "ema20_15m": 101.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.3, "spread_bps": 50.0}),
+            (30.0, {"adx_1m": 30.0, "ema20_15m": 101.0, "ema9_5m": 180.0, "ema21_5m": 190.0, "l2_imbalance": 0.3, "spread_bps": 5.0}),
+            (30.0, {"adx_1m": 30.0, "ema20_15m": 101.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.05, "spread_bps": 5.0}),
+        ],
+        ids=["regime_fail_low_adx", "lockout_wide_spread", "ema_bearish_no_crossover", "low_imbalance"],
+    )
+    def test_returns_none(self, prime_adx, features_override):
         s = _make_trend_strategy()
-        _prime_trend_regime(s, adx=5.0)
-        result = s.on_bar(make_features(
-            adx_1m=5.0,
-            ema20_15m=101.0,
-            ema9_5m=200.0,
-            ema21_5m=190.0,
-            l2_imbalance=0.3,
-        ))
-        assert result is None
-
-    def test_returns_none_lockout(self):
-        """Wide spread triggers lockout → None regardless of other conditions."""
-        s = _make_trend_strategy()
-        _prime_trend_regime(s)
-        result = s.on_bar(make_features(
-            adx_1m=30.0,
-            ema20_15m=101.0,
-            ema9_5m=200.0,
-            ema21_5m=190.0,
-            l2_imbalance=0.3,
-            spread_bps=50.0,   # triggers lockout
-        ))
-        assert result is None
-
-    def test_returns_none_ema_bearish(self):
-        """EMA(9) < EMA(21) → no crossover → None."""
-        s = _make_trend_strategy()
-        _prime_trend_regime(s)
-        result = s.on_bar(make_features(
-            adx_1m=30.0,
-            ema20_15m=101.0,
-            ema9_5m=180.0,    # below EMA21
-            ema21_5m=190.0,
-            l2_imbalance=0.3,
-            spread_bps=5.0,
-        ))
-        assert result is None
-
-    def test_returns_none_low_imbalance(self):
-        """l2_imbalance below threshold → None."""
-        s = _make_trend_strategy()
-        _prime_trend_regime(s)
-        result = s.on_bar(make_features(
-            adx_1m=30.0,
-            ema20_15m=101.0,
-            ema9_5m=200.0,
-            ema21_5m=190.0,
-            l2_imbalance=0.05,  # below default 0.10
-            spread_bps=5.0,
-        ))
-        assert result is None
+        _prime_trend_regime(s, adx=prime_adx)
+        assert s.on_bar(make_features(**features_override)) is None
 
     def test_metadata_populated(self):
         """Signal metadata contains expected keys."""
@@ -306,62 +229,29 @@ class TestMeanReversionStrategy:
         assert result is not None
         assert result.side == Side.SHORT
 
-    def test_returns_none_trend_regime(self):
-        """ADX above range_max → is_range False → None."""
-        s = _make_meanrev_strategy()
+    @pytest.mark.parametrize(
+        ("config", "adx", "oracle_offset_atr", "atr", "spread_bps"),
+        [
+            ({}, 30.0, -2.0, 100.0, None),                       # trend regime → not range
+            ({"vol_cap_bps": 50.0}, 15.0, -2.0, 1_000.0, None),  # vol proxy exceeds cap
+            ({}, 15.0, 0.0, 100.0, None),                        # price at VWAP — within band
+            ({}, 15.0, -2.0, 100.0, 50.0),                       # lockout via wide spread
+        ],
+        ids=["trend_regime", "high_vol", "within_band", "lockout"],
+    )
+    def test_returns_none(self, config, adx, oracle_offset_atr, atr, spread_bps):
+        s = MeanReversionStrategy(config)
         vwap = 30_000.0
-        atr = 100.0
-        result = s.on_bar(make_features(
-            adx_1m=30.0,          # trend regime
-            oracle_px=vwap - 2.0 * atr,
-            vwap_1m=vwap,
-            atr_1m=atr,
-            l2_imbalance=0.2,
-        ))
-        assert result is None
-
-    def test_returns_none_high_vol(self):
-        """Realized vol proxy exceeds cap → None."""
-        s = MeanReversionStrategy({"vol_cap_bps": 50.0})
-        vwap = 30_000.0
-        atr = 1_000.0   # atr/px*10000 = 1000/30000*10000 = 333 bps > 50 cap
-        result = s.on_bar(make_features(
-            adx_1m=15.0,
-            oracle_px=vwap - 2.0 * atr,
-            vwap_1m=vwap,
-            atr_1m=atr,
-            l2_imbalance=0.2,
-        ))
-        assert result is None
-
-    def test_returns_none_within_band(self):
-        """Price within VWAP ± z*ATR → no signal."""
-        s = _make_meanrev_strategy()
-        vwap = 30_000.0
-        atr = 100.0
-        result = s.on_bar(make_features(
-            adx_1m=15.0,
-            oracle_px=vwap,        # at VWAP
-            vwap_1m=vwap,
-            atr_1m=atr,
-            l2_imbalance=0.2,
-        ))
-        assert result is None
-
-    def test_returns_none_lockout(self):
-        """Volatility lockout → None before regime check."""
-        s = _make_meanrev_strategy()
-        vwap = 30_000.0
-        atr = 100.0
-        result = s.on_bar(make_features(
-            adx_1m=15.0,
-            oracle_px=vwap - 2.0 * atr,
-            vwap_1m=vwap,
-            atr_1m=atr,
-            l2_imbalance=0.2,
-            spread_bps=50.0,      # triggers lockout
-        ))
-        assert result is None
+        kwargs = {
+            "adx_1m": adx,
+            "oracle_px": vwap + oracle_offset_atr * atr,
+            "vwap_1m": vwap,
+            "atr_1m": atr,
+            "l2_imbalance": 0.2,
+        }
+        if spread_bps is not None:
+            kwargs["spread_bps"] = spread_bps
+        assert s.on_bar(make_features(**kwargs)) is None
 
     def test_metadata_has_deviation_bps(self):
         """Signal metadata contains deviation_bps."""
@@ -414,88 +304,42 @@ class TestBreakoutStrategy:
         assert result is not None
         assert result.setup_id == "hl_breakout"
 
-    def test_none_insufficient_history(self):
-        """Fewer than atr_window bars → None.
-
-        The evaluation call itself appends to the history, so we prime with
-        n=18 bars; after the evaluation call the deque holds 19 entries (< 20).
-        """
+    @pytest.mark.parametrize(
+        ("warmup_n", "atr_5m", "spread_bps", "l2_imbalance"),
+        [
+            (18, 1.0, 5.0, 0.2),   # insufficient history (18 + eval = 19 < 20)
+            (20, 2.0, 5.0, 0.2),   # ratio=1.0 → no compression
+            (20, 1.0, 20.0, 0.2),  # spread above cap
+            (20, 1.0, 5.0, 0.02),  # imbalance below threshold
+            (20, 1.0, 50.0, 0.3),  # lockout via wide spread
+        ],
+        ids=["insufficient_history", "no_compression", "wide_spread", "neutral_imbalance", "lockout"],
+    )
+    def test_returns_none(self, warmup_n, atr_5m, spread_bps, l2_imbalance):
         s = _make_breakout_strategy()
-        _warmup_breakout(s, n=18, atr_val=2.0)  # 18 entries; +1 on eval call = 19 < 20
+        _warmup_breakout(s, n=warmup_n, atr_val=2.0)
         result = s.on_bar(make_features(
-            atr_5m=1.0,
-            spread_bps=5.0,
-            l2_imbalance=0.2,
+            atr_5m=atr_5m,
+            spread_bps=spread_bps,
+            l2_imbalance=l2_imbalance,
         ))
         assert result is None
 
-    def test_none_no_compression(self):
-        """atr_5m equals rolling mean → ratio=1.0 > 0.7 → None."""
-        s = _make_breakout_strategy()
-        _warmup_breakout(s, n=20, atr_val=2.0)
-        result = s.on_bar(make_features(
-            atr_5m=2.0,           # same as mean → no compression
-            spread_bps=5.0,
-            l2_imbalance=0.2,
-        ))
-        assert result is None
-
-    def test_none_wide_spread(self):
-        """Spread above cap → None even with ATR compression."""
-        s = _make_breakout_strategy()
-        _warmup_breakout(s, n=20, atr_val=2.0)
-        result = s.on_bar(make_features(
-            atr_5m=1.0,
-            spread_bps=20.0,      # above 15 cap
-            l2_imbalance=0.2,
-        ))
-        assert result is None
-
-    def test_long_on_positive_imbalance(self):
-        """Positive imbalance after compression → LONG."""
+    @pytest.mark.parametrize(
+        ("l2_imbalance", "expected_side"),
+        [(0.3, Side.LONG), (-0.3, Side.SHORT)],
+        ids=["long_positive_imbalance", "short_negative_imbalance"],
+    )
+    def test_direction_from_imbalance(self, l2_imbalance, expected_side):
         s = _make_breakout_strategy()
         _warmup_breakout(s, n=20, atr_val=2.0)
         result = s.on_bar(make_features(
             atr_5m=1.0,
             spread_bps=5.0,
-            l2_imbalance=0.3,
+            l2_imbalance=l2_imbalance,
         ))
         assert result is not None
-        assert result.side == Side.LONG
-
-    def test_short_on_negative_imbalance(self):
-        """Negative imbalance after compression → SHORT."""
-        s = _make_breakout_strategy()
-        _warmup_breakout(s, n=20, atr_val=2.0)
-        result = s.on_bar(make_features(
-            atr_5m=1.0,
-            spread_bps=5.0,
-            l2_imbalance=-0.3,
-        ))
-        assert result is not None
-        assert result.side == Side.SHORT
-
-    def test_none_neutral_imbalance(self):
-        """Imbalance within threshold → no directional conviction → None."""
-        s = _make_breakout_strategy()
-        _warmup_breakout(s, n=20, atr_val=2.0)
-        result = s.on_bar(make_features(
-            atr_5m=1.0,
-            spread_bps=5.0,
-            l2_imbalance=0.02,    # below threshold of 0.05
-        ))
-        assert result is None
-
-    def test_none_on_lockout(self):
-        """Volatility lockout triggers before ATR check → None."""
-        s = _make_breakout_strategy()
-        _warmup_breakout(s, n=20, atr_val=2.0)
-        result = s.on_bar(make_features(
-            atr_5m=1.0,
-            spread_bps=50.0,      # triggers lockout (> 20 bps)
-            l2_imbalance=0.3,
-        ))
-        assert result is None
+        assert result.side == expected_side
 
     def test_metadata_keys(self):
         """Signal metadata has expected keys."""
