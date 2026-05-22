@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
 from storage.database import DatabaseManager
 from storage.trade_repo import get_trade_context, insert_trade
-from contracts import TradeLog, TradeOutcome, OrderIntent, ExitReasonCode
+from tests.unit._helpers.trade_log_factories import make_trade_log as _make_trade_log
 
 
 @pytest.fixture
@@ -24,29 +24,6 @@ def db():
     yield mgr
     mgr.close()
     os.unlink(db_path)
-
-
-def _make_trade_log(**overrides) -> TradeLog:
-    defaults = dict(
-        market_id="market_btc_001",
-        direction="YES",
-        size=10.0,
-        outcome=TradeOutcome.WIN,
-        pnl_pct=0.02,
-        timestamp_placed=1700000000.0,
-        expected_cost_bps=50.0,
-        realized_cost_bps=45.0,
-        order_intent=OrderIntent.MAKER_LIMIT,
-        filled=True,
-        timestamp_fill=1700000005.0,
-        setup_id="wyckoff_spring",
-        exit_reason_code=ExitReasonCode.FILLED_TP,
-        gas_usd=0.01,
-        llm_usd=0.0,
-        market_slug="btc-above-100k",
-    )
-    defaults.update(overrides)
-    return TradeLog(**defaults)
 
 
 class TestSchemaMigration:

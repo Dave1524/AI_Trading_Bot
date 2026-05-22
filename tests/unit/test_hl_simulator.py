@@ -10,48 +10,7 @@ from backtest.reports import compute_metrics
 from backtest.simulator import BacktestSimulator
 from backtest.walkforward import WalkForwardRunner
 from domain import Candle, L2Book, OI, Side, Timeframe
-
-
-def make_candle(symbol: str, ts_ms: int, close: float) -> Candle:
-    return Candle(
-        exchange_ts=ts_ms,
-        market=symbol,
-        timeframe=Timeframe.M1,
-        open=close,
-        high=close + 1.0,
-        low=close - 1.0,
-        close=close,
-        volume=100.0,
-        trades=10,
-    )
-
-
-def make_book(
-    symbol: str,
-    ts_ms: int,
-    *,
-    asks: list[list[float]],
-    bids: list[list[float]],
-) -> L2Book:
-    return L2Book(exchange_ts=ts_ms, market=symbol, asks=asks, bids=bids)
-
-
-def make_oi(
-    symbol: str,
-    ts_ms: int,
-    *,
-    funding_rate: float,
-    mark_px: float,
-    oracle_px: float,
-) -> OI:
-    return OI(
-        exchange_ts=ts_ms,
-        market=symbol,
-        open_interest=1_000.0,
-        funding_rate=funding_rate,
-        mark_px=mark_px,
-        oracle_px=oracle_px,
-    )
+from tests.unit._helpers.hl_factories import make_candle, make_l2book as make_book, make_oi
 
 
 @dataclass

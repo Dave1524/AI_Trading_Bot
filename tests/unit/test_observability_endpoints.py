@@ -7,36 +7,22 @@ Tests: GET /api/risk/events, GET /api/signal/narrative/{market_id},
 import json
 from unittest.mock import patch
 
-import fakeredis
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from config.schema import RedisConfig
 from dashboard_api.deps import get_redis_ops
-from redis_layer.client import RedisClient
-from redis_layer.operations import RedisOperations
-
-
-def _make_ops(fake_server) -> RedisOperations:
-    """Build a RedisOperations backed by fakeredis."""
-    config = RedisConfig()
-    client = RedisClient(config)
-    client._client = fakeredis.FakeRedis(server=fake_server, decode_responses=True)
-    client._connected = True
-    return RedisOperations(client)
 
 
 # ── Risk Events ──────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def risk_app(fake_redis_server):
+def risk_app(redis_ops):
     from dashboard_api.routes.risk import router
     app = FastAPI()
     app.include_router(router, prefix="/api")
-    ops = _make_ops(fake_redis_server)
-    app.dependency_overrides[get_redis_ops] = lambda: ops
-    return app, ops
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+    return app, redis_ops
 
 
 def test_risk_events_returns_events(risk_app):
@@ -90,9 +76,8 @@ def test_risk_events_limit_param(risk_app):
 
 # ── Signal Narrative ─────────────────────────────────────────────────────────
 
-def test_narrative_signal_returns_hash(fake_redis_server):
-    fake_ops = _make_ops(fake_redis_server)
-    fake_ops.hash_set("signal:narrative:mkt1", {
+def test_narrative_signal_returns_hash(redis_ops):
+    redis_ops.hash_set("signal:narrative:mkt1", {
         "bias": "YES",
         "confidence": "0.72",
         "summary": "Bullish sentiment",
@@ -104,7 +89,7 @@ def test_narrative_signal_returns_hash(fake_redis_server):
     app = FastAPI()
     app.include_router(router, prefix="/api")
 
-    with patch("dashboard_api.routes.signal.get_redis_ops", return_value=fake_ops):
+    with patch("dashboard_api.routes.signal.get_redis_ops", return_value=redis_ops):
         resp = TestClient(app).get("/api/signal/narrative/mkt1")
 
     assert resp.status_code == 200
@@ -114,14 +99,12 @@ def test_narrative_signal_returns_hash(fake_redis_server):
     assert data["summary"] == "Bullish sentiment"
 
 
-def test_narrative_signal_missing_returns_404(fake_redis_server):
-    fake_ops = _make_ops(fake_redis_server)
-
+def test_narrative_signal_missing_returns_404(redis_ops):
     from dashboard_api.routes.signal import router
     app = FastAPI()
     app.include_router(router, prefix="/api")
 
-    with patch("dashboard_api.routes.signal.get_redis_ops", return_value=fake_ops):
+    with patch("dashboard_api.routes.signal.get_redis_ops", return_value=redis_ops):
         resp = TestClient(app).get("/api/signal/narrative/unknown_market")
 
     assert resp.status_code == 404
@@ -130,13 +113,12 @@ def test_narrative_signal_missing_returns_404(fake_redis_server):
 # ── Executor Metrics ─────────────────────────────────────────────────────────
 
 @pytest.fixture
-def executor_app(fake_redis_server):
+def executor_app(redis_ops):
     from dashboard_api.routes.executor_metrics import router
     app = FastAPI()
     app.include_router(router, prefix="/api")
-    ops = _make_ops(fake_redis_server)
-    app.dependency_overrides[get_redis_ops] = lambda: ops
-    return app, ops
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+    return app, redis_ops
 
 
 def test_executor_metrics_returns_computed(executor_app):

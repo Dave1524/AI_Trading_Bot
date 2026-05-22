@@ -6,21 +6,10 @@ import json
 import time
 from unittest.mock import patch
 
-import fakeredis
 from fastapi.testclient import TestClient
 
-from config.schema import RedisConfig
 from dashboard_api.main import app
-from redis_layer.client import RedisClient
 from redis_layer.operations import RedisOperations
-
-
-def _make_ops(server: fakeredis.FakeServer) -> RedisOperations:
-    cfg = RedisConfig()
-    client = RedisClient(cfg)
-    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
-    client._connected = True
-    return RedisOperations(client)
 
 
 def _seed_hl_data(ops: RedisOperations) -> None:
@@ -122,11 +111,10 @@ def _seed_hl_data(ops: RedisOperations) -> None:
     ops.string_set("hl:kill_switch", "0")
 
 
-def test_hl_bootstrap_normalizes_snapshot(fake_redis_server):
-    ops = _make_ops(fake_redis_server)
-    _seed_hl_data(ops)
+def test_hl_bootstrap_normalizes_snapshot(redis_ops):
+    _seed_hl_data(redis_ops)
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
@@ -145,11 +133,10 @@ def test_hl_bootstrap_normalizes_snapshot(fake_redis_server):
     assert data["systemStatus"]["automationStatus"] == "active"
 
 
-def test_hl_market_candles_returns_filtered_timeframe(fake_redis_server):
-    ops = _make_ops(fake_redis_server)
-    _seed_hl_data(ops)
+def test_hl_market_candles_returns_filtered_timeframe(redis_ops):
+    _seed_hl_data(redis_ops)
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch(
@@ -166,11 +153,10 @@ def test_hl_market_candles_returns_filtered_timeframe(fake_redis_server):
     assert data["candles"][0]["close"] == 65250.0
 
 
-def test_hl_market_candles_falls_back_to_remote_snapshot(fake_redis_server):
-    ops = _make_ops(fake_redis_server)
-    _seed_hl_data(ops)
+def test_hl_market_candles_falls_back_to_remote_snapshot(redis_ops):
+    _seed_hl_data(redis_ops)
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch(
@@ -204,12 +190,11 @@ def test_hl_market_candles_falls_back_to_remote_snapshot(fake_redis_server):
     assert data["candles"][-1]["close"] == 65360.0
 
 
-def test_hl_status_returns_200(fake_redis_server):
+def test_hl_status_returns_200(redis_ops):
     """Regression: GET /hl/status must return 200 with automationStatus field."""
-    ops = _make_ops(fake_redis_server)
-    _seed_hl_data(ops)
+    _seed_hl_data(redis_ops)
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ):
@@ -221,13 +206,12 @@ def test_hl_status_returns_200(fake_redis_server):
     assert "automationStatus" in data, f"Missing 'automationStatus' in response: {data}"
 
 
-def test_hl_status_active_when_poly_stale_but_features_fresh(fake_redis_server):
+def test_hl_status_active_when_poly_stale_but_features_fresh(redis_ops):
     """HL terminal must not show halted solely from Polymarket system:data_stale."""
-    ops = _make_ops(fake_redis_server)
-    _seed_hl_data(ops)
-    ops.string_set("system:data_stale", "1")
+    _seed_hl_data(redis_ops)
+    redis_ops.string_set("system:data_stale", "1")
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ):
@@ -241,19 +225,18 @@ def test_hl_status_active_when_poly_stale_but_features_fresh(fake_redis_server):
     assert data["hlFeedStale"] is False
 
 
-def test_fix_trading_halted_data_stale_hl_features_aged_out(fake_redis_server):
+def test_fix_trading_halted_data_stale_hl_features_aged_out(redis_ops):
     """Stale hl:features updated_ts_ms must halt HL status even if poly key is fresh."""
-    ops = _make_ops(fake_redis_server)
     frozen_s = 1_800_000_000.0
     old_ms = int(frozen_s * 1000) - 200_000
-    ops.string_set(
+    redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps({"symbol": "BTC", "mark_px": 100.0, "updated_ts_ms": old_ms}),
     )
-    ops.string_set("system:data_stale", "0")
-    ops.string_set("hl:kill_switch", "0")
+    redis_ops.string_set("system:data_stale", "0")
+    redis_ops.string_set("hl:kill_switch", "0")
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s):
@@ -267,7 +250,7 @@ def test_fix_trading_halted_data_stale_hl_features_aged_out(fake_redis_server):
     assert data["polyDataStale"] is False
 
 
-def test_hl_meta_returns_symbols(fake_redis_server):
+def test_hl_meta_returns_symbols():
     """Regression: GET /hl/meta must return 200 with symbols, timeframes fields."""
     with patch("dashboard_api.routes.hyperliquid._load_symbols", return_value=["BTC", "ETH"]):
         client = TestClient(app)
@@ -280,10 +263,9 @@ def test_hl_meta_returns_symbols(fake_redis_server):
     assert "timeframes" in data
 
 
-def test_hl_fills_includes_redis_when_db_unavailable(fake_redis_server):
+def test_hl_fills_includes_redis_when_db_unavailable(redis_ops):
     """Paper fills live in Redis hl:trade_log:* when the API process has no local SQLite DB."""
-    ops = _make_ops(fake_redis_server)
-    ops.hash_set(
+    redis_ops.hash_set(
         "hl:trade_log:hl_ETH_9",
         {
             "trade_id": "hl_ETH_9",
@@ -300,7 +282,7 @@ def test_hl_fills_includes_redis_when_db_unavailable(fake_redis_server):
         },
     )
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._get_hl_db", return_value=None
     ):
         client = TestClient(app)
@@ -313,15 +295,14 @@ def test_hl_fills_includes_redis_when_db_unavailable(fake_redis_server):
     assert rows[0]["symbol"] == "ETH"
 
 
-def test_fix_hl_terminal_halted_stale_signals_cb_detail_in_warning(fake_redis_server):
+def test_fix_hl_terminal_halted_stale_signals_cb_detail_in_warning(redis_ops):
     """Kill reason stays generic in Redis; bootstrap warning should include CB trip_reason for operators."""
-    ops = _make_ops(fake_redis_server)
     now_ms = int(time.time() * 1000)
-    ops.string_set(
+    redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps({"symbol": "BTC", "mark_px": 65000.0, "updated_ts_ms": now_ms}),
     )
-    ops.stream_add(
+    redis_ops.stream_add(
         "hl:signals:BTC",
         {
             "exchange_ts": str(now_ms),
@@ -331,9 +312,9 @@ def test_fix_hl_terminal_halted_stale_signals_cb_detail_in_warning(fake_redis_se
             "symbol": "BTC",
         },
     )
-    ops.string_set("hl:kill_switch", "1")
-    ops.string_set("hl:kill_switch:reason", "circuit_breaker_tripped")
-    ops.hash_set(
+    redis_ops.string_set("hl:kill_switch", "1")
+    redis_ops.string_set("hl:kill_switch:reason", "circuit_breaker_tripped")
+    redis_ops.hash_set(
         "hl:circuit_breaker:state",
         {
             "tripped_at": str(time.time()),
@@ -343,9 +324,9 @@ def test_fix_hl_terminal_halted_stale_signals_cb_detail_in_warning(fake_redis_se
             "ws_disconnect_times": "[]",
         },
     )
-    ops.string_set("system:data_stale", "0")
+    redis_ops.string_set("system:data_stale", "0")
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
@@ -361,15 +342,14 @@ def test_fix_hl_terminal_halted_stale_signals_cb_detail_in_warning(fake_redis_se
     assert "circuit_breaker_tripped" in warning
 
 
-def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(fake_redis_server):
+def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(redis_ops):
     """Viewing BTC with fills only on ETH should surface a terminal hint (no second SCAN)."""
-    ops = _make_ops(fake_redis_server)
     now_ms = int(time.time() * 1000)
-    ops.string_set(
+    redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps({"symbol": "BTC", "mark_px": 65000.0, "updated_ts_ms": now_ms}),
     )
-    ops.stream_add(
+    redis_ops.stream_add(
         "hl:signals:BTC",
         {
             "exchange_ts": str(now_ms),
@@ -379,7 +359,7 @@ def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(fake_redis_server):
             "symbol": "BTC",
         },
     )
-    ops.hash_set(
+    redis_ops.hash_set(
         "hl:trade_log:hl_ETH_only",
         {
             "trade_id": "hl_ETH_only",
@@ -395,14 +375,14 @@ def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(fake_redis_server):
             "capital_usd": "10000",
         },
     )
-    ops.hash_set(
+    redis_ops.hash_set(
         "hl:monitoring:metrics",
         {"signals_total": "2", "fills_total": "1", "rejects_total": "0"},
     )
-    ops.string_set("system:data_stale", "0")
-    ops.string_set("hl:kill_switch", "0")
+    redis_ops.string_set("system:data_stale", "0")
+    redis_ops.string_set("hl:kill_switch", "0")
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
@@ -418,12 +398,11 @@ def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(fake_redis_server):
     assert data["position"] is None
 
 
-def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh(fake_redis_server):
+def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh(redis_ops):
     """Old last row on hl:signals must not blame the feature feed when hl:features is fresh."""
-    ops = _make_ops(fake_redis_server)
     frozen_s = 1_800_000_000.0
     now_ms = int(frozen_s * 1000)
-    ops.string_set(
+    redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps(
             {
@@ -433,7 +412,7 @@ def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh
             }
         ),
     )
-    ops.stream_add(
+    redis_ops.stream_add(
         "hl:signals:BTC",
         {
             "exchange_ts": str(now_ms - 250_000),
@@ -443,10 +422,10 @@ def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh
             "symbol": "BTC",
         },
     )
-    ops.string_set("system:data_stale", "0")
-    ops.string_set("hl:kill_switch", "0")
+    redis_ops.string_set("system:data_stale", "0")
+    redis_ops.string_set("hl:kill_switch", "0")
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s), patch(
@@ -467,12 +446,11 @@ def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh
     assert "feature feed is updating" not in stale["message"]
 
 
-def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(fake_redis_server):
+def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(redis_ops):
     """Very old hl:features updated_ts_ms should surface stale_features, not conflate with signal age."""
-    ops = _make_ops(fake_redis_server)
     frozen_s = 1_800_000_000.0
     now_ms = int(frozen_s * 1000)
-    ops.string_set(
+    redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps(
             {
@@ -482,7 +460,7 @@ def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(fake_redis_
             }
         ),
     )
-    ops.stream_add(
+    redis_ops.stream_add(
         "hl:signals:BTC",
         {
             "exchange_ts": str(now_ms),
@@ -492,10 +470,10 @@ def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(fake_redis_
             "symbol": "BTC",
         },
     )
-    ops.string_set("system:data_stale", "0")
-    ops.string_set("hl:kill_switch", "0")
+    redis_ops.string_set("system:data_stale", "0")
+    redis_ops.string_set("hl:kill_switch", "0")
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s), patch(
@@ -514,11 +492,10 @@ def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(fake_redis_
     assert "feature snapshot" in feat_hint["message"].lower()
 
 
-def test_hl_manual_order_fills_in_paper_mode(fake_redis_server):
-    ops = _make_ops(fake_redis_server)
-    _seed_hl_data(ops)
+def test_hl_manual_order_fills_in_paper_mode(redis_ops):
+    _seed_hl_data(redis_ops)
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=ops), patch(
+    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
         "dashboard_api.routes.hyperliquid._load_symbols",
         return_value=["BTC", "ETH"],
     ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(

@@ -11,13 +11,10 @@ Tests cover:
 
 from __future__ import annotations
 
-import fakeredis
 import pytest
 
 from domain.types import Side
-from redis_layer.client import RedisClient
 from redis_layer.keys import hl_signals
-from redis_layer.operations import RedisOperations
 from strategy.base import Signal, publish_signal
 from strategy.breakout import BreakoutStrategy
 from strategy.mean_reversion import MeanReversionStrategy
@@ -66,18 +63,6 @@ def make_features(**overrides) -> dict:
     }
     base.update(overrides)
     return base
-
-
-def make_redis_ops() -> RedisOperations:
-    """Create a RedisOperations instance backed by fakeredis."""
-    server = fakeredis.FakeServer()
-    fr = fakeredis.FakeRedis(server=server, decode_responses=True)
-    config_obj = type("R", (), {"host": "localhost", "port": 6379, "db": 0,
-                                 "password": None, "socket_timeout": 5})()
-    client = RedisClient(config_obj)
-    client._client = fr
-    client._connected = True
-    return RedisOperations(client)
 
 
 # ---------------------------------------------------------------------------
@@ -545,9 +530,8 @@ class TestBreakoutStrategy:
 
 class TestPublishSignal:
 
-    def test_writes_to_stream(self):
+    def test_writes_to_stream(self, redis_ops):
         """publish_signal writes correct fields to hl:signals:{symbol}."""
-        redis_ops = make_redis_ops()
         sig = Signal(
             symbol="BTC",
             side=Side.LONG,
@@ -568,9 +552,8 @@ class TestPublishSignal:
         assert fields["confidence"] == "0.65"
         assert fields["symbol"] == "BTC"
 
-    def test_multiple_symbols_separate_streams(self):
+    def test_multiple_symbols_separate_streams(self, redis_ops):
         """Signals for different symbols go to separate streams."""
-        redis_ops = make_redis_ops()
         for sym in ("BTC", "ETH"):
             publish_signal(redis_ops, Signal(
                 symbol=sym, side=Side.SHORT, size=1.0, confidence=0.6,

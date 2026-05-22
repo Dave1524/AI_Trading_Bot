@@ -4,10 +4,8 @@ from __future__ import annotations
 import logging
 from unittest.mock import MagicMock, patch
 
-import fakeredis
 import pytest
 
-from config.schema import RedisConfig
 from monitoring.alerts import (
     AlertManager,
     AlertThresholds,
@@ -15,20 +13,6 @@ from monitoring.alerts import (
     HLLogAlertSender,
     HLWebhookAlertSender,
 )
-from redis_layer.client import RedisClient
-from redis_layer.operations import RedisOperations
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_redis_ops() -> RedisOperations:
-    fake_server = fakeredis.FakeServer()
-    rc = RedisClient(RedisConfig())
-    rc._client = fakeredis.FakeRedis(server=fake_server, decode_responses=True)
-    rc._connected = True
-    return RedisOperations(rc)
 
 
 # ---------------------------------------------------------------------------
@@ -187,25 +171,24 @@ class TestAlertManager:
 # ---------------------------------------------------------------------------
 
 class TestOMSAlertIntegration:
-    def _make_oms(self, alert_manager=None):
+    def _make_oms(self, redis_ops, alert_manager=None):
         from execution.oms import OrderManagementSystem
         from execution.paper_sim import PaperSim
         from risk.hl_circuit_breakers import HLCircuitBreaker
         from risk.hl_kill_switch import HLKillSwitch
         from risk.hl_limits import HLRiskLimits
 
-        ops = _make_redis_ops()
         paper_sim = PaperSim()
         risk_limits = HLRiskLimits({})
-        kill_switch = HLKillSwitch(ops)
-        circuit_breaker = HLCircuitBreaker(ops, {})
+        kill_switch = HLKillSwitch(redis_ops)
+        circuit_breaker = HLCircuitBreaker(redis_ops, {})
 
         kwargs = dict(
             paper_sim=paper_sim,
             risk_limits=risk_limits,
             kill_switch=kill_switch,
             circuit_breaker=circuit_breaker,
-            redis_ops=ops,
+            redis_ops=redis_ops,
         )
         if alert_manager is not None:
             kwargs["alert_manager"] = alert_manager
@@ -224,10 +207,10 @@ class TestOMSAlertIntegration:
             setup_id="test_setup",
         )
 
-    def test_circuit_breaker_trip_calls_alert(self):
+    def test_circuit_breaker_trip_calls_alert(self, redis_ops):
         """When OMS sees circuit_breaker tripped, it calls alert_manager.alert_circuit_breaker."""
         alert_manager = MagicMock(spec=AlertManager)
-        oms, kill_switch, circuit_breaker = self._make_oms(alert_manager)
+        oms, kill_switch, circuit_breaker = self._make_oms(redis_ops, alert_manager)
 
         # Trip the circuit breaker by setting tripped_at in Redis
         circuit_breaker._trip("test_trip")
@@ -238,10 +221,10 @@ class TestOMSAlertIntegration:
         assert result.reject_reason == "circuit_breaker"
         alert_manager.alert_circuit_breaker.assert_called_once()
 
-    def test_kill_switch_active_calls_alert(self):
+    def test_kill_switch_active_calls_alert(self, redis_ops):
         """When OMS sees kill switch active, it calls alert_manager.alert_kill_switch."""
         alert_manager = MagicMock(spec=AlertManager)
-        oms, kill_switch, circuit_breaker = self._make_oms(alert_manager)
+        oms, kill_switch, circuit_breaker = self._make_oms(redis_ops, alert_manager)
 
         kill_switch.activate("test_reason")
 
@@ -251,9 +234,9 @@ class TestOMSAlertIntegration:
         assert result.reject_reason == "kill_switch"
         alert_manager.alert_kill_switch.assert_called_once()
 
-    def test_no_alert_manager_does_not_crash(self):
+    def test_no_alert_manager_does_not_crash(self, redis_ops):
         """OMS with no alert_manager (default None) should still work normally."""
-        oms, kill_switch, circuit_breaker = self._make_oms()  # no alert_manager
+        oms, kill_switch, circuit_breaker = self._make_oms(redis_ops)  # no alert_manager
 
         circuit_breaker._trip("test_trip")
 

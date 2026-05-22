@@ -4,12 +4,8 @@ from __future__ import annotations
 import time
 from unittest.mock import MagicMock
 
-import fakeredis
 import pytest
 
-from config.schema import RedisConfig
-from redis_layer.client import RedisClient
-from redis_layer.operations import RedisOperations
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
 
@@ -47,14 +43,6 @@ def _make_fill(
         "filled_ts": str(filled_ts if filled_ts is not None else time.time()),
         "capital_usd": "10000.0",
     }
-
-
-def _make_redis_ops() -> RedisOperations:
-    fake_server = fakeredis.FakeServer()
-    client = RedisClient(RedisConfig())
-    client._client = fakeredis.FakeRedis(server=fake_server, decode_responses=True)
-    client._connected = True
-    return RedisOperations(client)
 
 
 _DEFAULT_RISK_CONFIG = {
@@ -269,7 +257,7 @@ def test_performance_summary_structure(mem_db: DatabaseManager) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_oms_writes_to_sqlite(mem_db: DatabaseManager) -> None:
+def test_oms_writes_to_sqlite(mem_db: DatabaseManager, redis_ops) -> None:
     """OMS constructed with db= must persist fills to hl_fills."""
     from domain.types import Side
     from execution.oms import OrderManagementSystem
@@ -278,8 +266,6 @@ def test_oms_writes_to_sqlite(mem_db: DatabaseManager) -> None:
     from risk.hl_kill_switch import HLKillSwitch
     from risk.hl_limits import HLRiskLimits
     from strategy.base import Signal
-
-    redis_ops = _make_redis_ops()
 
     paper_sim = MagicMock(spec=PaperSim)
     paper_result = MagicMock()
@@ -325,7 +311,7 @@ def test_oms_writes_to_sqlite(mem_db: DatabaseManager) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_oms_sqlite_error_doesnt_crash() -> None:
+def test_oms_sqlite_error_doesnt_crash(redis_ops) -> None:
     """A broken DB must not prevent OMS from returning a FillResult."""
     from domain.types import Side
     from execution.oms import FillResult, OrderManagementSystem
@@ -334,8 +320,6 @@ def test_oms_sqlite_error_doesnt_crash() -> None:
     from risk.hl_kill_switch import HLKillSwitch
     from risk.hl_limits import HLRiskLimits
     from strategy.base import Signal
-
-    redis_ops = _make_redis_ops()
 
     paper_sim = MagicMock(spec=PaperSim)
     paper_result = MagicMock()

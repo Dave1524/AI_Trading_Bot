@@ -1182,3 +1182,17 @@ All seven canonical HL event types are now Pydantic v2 `BaseModel` subclasses (f
 - `frozen=True` on every event — `event.field = x` now raises `ValidationError` (the existing call graph already treated them as immutable; this enforces it).
 - Equality is structural: `Type.model_validate(obj.model_dump(mode="json")) == obj` for all seven types.
 Production call-site replacements: `src/venues/hyperliquid/stream_writer.py:49`, `src/backtest/simulator.py:221`, `src/agents/hl_data_pipeline.py:114` use `model_dump(mode="json")`; `src/backtest/replay.py:80` uses `model_validate`.
+
+## tests/unit/_helpers/  [2026-05-21 — Audit #11 test fixture dedup]
+Shared test-only factories. Pytest's default `python_files = test_*.py` collector skips the package (leading underscore in directory name). Not for production import.
+
+`tests.unit._helpers.hl_factories`
+- `make_candle(symbol: str, ts_ms: int, close: float = 100.0, *, open_: float | None = None, high: float | None = None, low: float | None = None, volume: float = 100.0, trades: int = 10, timeframe: Timeframe = Timeframe.M1) → Candle` — OHL default to close-relative (`open=close`, `high=close+1.0`, `low=close-1.0`) when omitted.
+- `make_l2book(symbol: str, ts_ms: int | None = None, *, bids: list[list[float]], asks: list[list[float]]) → L2Book` — `ts_ms` defaults to current wall-clock when omitted.
+- `make_oi(symbol: str, ts_ms: int, *, funding_rate: float, mark_px: float, oracle_px: float, open_interest: float = 1_000.0) → OI`
+
+`tests.unit._helpers.trade_log_factories`
+- `make_trade_log(*, outcome: TradeOutcome = TradeOutcome.WIN, ts: float = 1_700_000_000.0, **overrides) → TradeLog` — `pnl_pct` auto-derived from outcome unless overridden (WIN=+0.01, LOSS=−0.01, ABSTAIN=0.0); accepts any `TradeLog` field as a keyword override.
+- `make_trade_logs(n_wins: int, n_losses: int, *, base_ts: float = 1_700_000_000.0) → list[TradeLog]` — evenly interleaved wins/losses so hold-out validation splits get representative class balance.
+
+Redis-ops setup boilerplate (`_make_redis_ops`, `make_redis_ops`, `_make_ops`, `_make_redis_and_ops`) previously duplicated across 14 test files has been removed — all tests now consume the existing `redis_ops` / `redis_client` / `fake_redis_server` fixtures from `tests/conftest.py`.

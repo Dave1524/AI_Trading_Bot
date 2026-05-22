@@ -4,26 +4,8 @@ import threading
 import time
 
 import pytest
-import fakeredis
-
-from config.schema import RedisConfig
-from redis_layer.client import RedisClient
-from redis_layer.operations import RedisOperations
 
 from domain.clock import SystemClock
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_redis_ops() -> RedisOperations:
-    server = fakeredis.FakeServer()
-    config = RedisConfig()
-    client = RedisClient(config)
-    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
-    client._connected = True
-    return RedisOperations(client)
 
 
 # ---------------------------------------------------------------------------
@@ -84,52 +66,48 @@ def test_skew_ok_true_when_offset_small():
     assert clock.skew_ok(threshold_ms=500) is True
 
 
-def test_skew_ok_sets_data_stale_on_false():
+def test_skew_ok_sets_data_stale_on_false(redis_ops):
     """When skew_ok returns False, data_stale key must be '1'."""
-    ops = _make_redis_ops()
-    clock = SystemClock(redis_ops=ops)
+    clock = SystemClock(redis_ops=redis_ops)
     for _ in range(30):
         clock.update_from_exchange(clock.now_ms() - 600)
     result = clock.skew_ok(threshold_ms=500)
     assert result is False
-    assert ops.string_get("system:data_stale") == "1"
+    assert redis_ops.string_get("system:data_stale") == "1"
 
 
-def test_skew_ok_does_not_set_data_stale_on_true():
+def test_skew_ok_does_not_set_data_stale_on_true(redis_ops):
     """When skew_ok returns True, data_stale key must NOT be '1'."""
-    ops = _make_redis_ops()
-    clock = SystemClock(redis_ops=ops)
+    clock = SystemClock(redis_ops=redis_ops)
     for _ in range(30):
         clock.update_from_exchange(clock.now_ms() - 200)
     result = clock.skew_ok(threshold_ms=500)
     assert result is True
-    val = ops.string_get("system:data_stale")
+    val = redis_ops.string_get("system:data_stale")
     assert val != "1"
 
 
-def test_fix_trading_halted_data_stale_skew_recovery_clears_redis():
+def test_fix_trading_halted_data_stale_skew_recovery_clears_redis(redis_ops):
     """After skew trips system:data_stale=1, recovery must clear to 0 (armed-by-skew only)."""
-    ops = _make_redis_ops()
-    clock = SystemClock(redis_ops=ops)
+    clock = SystemClock(redis_ops=redis_ops)
     for _ in range(30):
         clock.update_from_exchange(clock.now_ms() - 600)
     assert clock.skew_ok(threshold_ms=500) is False
-    assert ops.string_get("system:data_stale") == "1"
+    assert redis_ops.string_get("system:data_stale") == "1"
     for _ in range(30):
         clock.update_from_exchange(clock.now_ms() - 200)
     assert clock.skew_ok(threshold_ms=500) is True
-    assert ops.string_get("system:data_stale") == "0"
+    assert redis_ops.string_get("system:data_stale") == "0"
 
 
-def test_fix_trading_halted_data_stale_skew_does_not_clear_foreign_stale():
+def test_fix_trading_halted_data_stale_skew_does_not_clear_foreign_stale(redis_ops):
     """If another component set stale=1, skew_ok(True) must not overwrite without prior skew trip."""
-    ops = _make_redis_ops()
-    ops.string_set("system:data_stale", "1")
-    clock = SystemClock(redis_ops=ops)
+    redis_ops.string_set("system:data_stale", "1")
+    clock = SystemClock(redis_ops=redis_ops)
     for _ in range(30):
         clock.update_from_exchange(clock.now_ms() - 200)
     assert clock.skew_ok(threshold_ms=500) is True
-    assert ops.string_get("system:data_stale") == "1"
+    assert redis_ops.string_get("system:data_stale") == "1"
 
 
 # ---------------------------------------------------------------------------

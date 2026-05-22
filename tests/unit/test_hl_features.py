@@ -6,7 +6,6 @@ import json
 import math
 import time
 
-import fakeredis
 import pytest
 
 from domain.events import Candle, L2Book, OI
@@ -17,46 +16,8 @@ from features.registry import FEATURE_NAMES
 from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingVWAP
 from market_data.candles import CandleAggregator, ClosedBar
 from market_data.orderbook import OrderBook
-from redis_layer.client import RedisClient
 from redis_layer.keys import hl_features
-from redis_layer.operations import RedisOperations
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def make_candle(
-    symbol: str,
-    ts_ms: int,
-    open_: float = 100.0,
-    high: float = 105.0,
-    low: float = 98.0,
-    close: float = 102.0,
-    volume: float = 1000.0,
-    trades: int = 100,
-) -> Candle:
-    return Candle(
-        exchange_ts=ts_ms,
-        market=symbol,
-        timeframe=Timeframe.M1,
-        open=open_,
-        high=high,
-        low=low,
-        close=close,
-        volume=volume,
-        trades=trades,
-    )
-
-
-def make_redis_ops() -> RedisOperations:
-    from config.schema import RedisConfig
-
-    fake_server = fakeredis.FakeServer()
-    client = RedisClient(RedisConfig())
-    client._client = fakeredis.FakeRedis(server=fake_server, decode_responses=True)
-    client._connected = True
-    return RedisOperations(client)
+from tests.unit._helpers.hl_factories import make_candle, make_l2book
 
 
 # ---------------------------------------------------------------------------
@@ -121,9 +82,8 @@ def test_depth_at_bps():
 # ATR warmup (AC #2)
 # ---------------------------------------------------------------------------
 
-def test_atr_warmup():
+def test_atr_warmup(redis_ops):
     """ATR(14,1m) returns None until 14 complete bars; 14th bar → float > 0."""
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "BTC"
 
@@ -144,7 +104,7 @@ def test_atr_warmup():
 # EMA accuracy (AC #2)
 # ---------------------------------------------------------------------------
 
-def test_ema_values():
+def test_ema_values(redis_ops):
     """EMA(9) matches pre-computed expected value after 15 bars."""
     # Known price sequence
     prices = [100.0, 102.0, 101.0, 103.0, 104.0, 102.0, 105.0, 103.0,
@@ -153,7 +113,6 @@ def test_ema_values():
     # After all 15 values: 317/3 ≈ 105.6667
     expected = 317.0 / 3.0
 
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "ETH"
 
@@ -171,9 +130,8 @@ def test_ema_values():
 # activeAssetCtx fields (AC #3)
 # ---------------------------------------------------------------------------
 
-def test_activeAssetCtx_fields():
+def test_activeAssetCtx_fields(redis_ops):
     """OI event populates funding_rate, mark_px, oracle_px in snapshot."""
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "BTC"
 
@@ -234,9 +192,8 @@ def test_15m_boundary():
 # Redis write (AC #4)
 # ---------------------------------------------------------------------------
 
-def test_redis_write():
+def test_redis_write(redis_ops):
     """After 14 1m bars, hl:features:BTC:latest is written with atr_1m != None."""
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "BTC"
 
@@ -255,9 +212,8 @@ def test_redis_write():
 # Performance benchmark (AC #5)
 # ---------------------------------------------------------------------------
 
-def test_performance():
+def test_performance(redis_ops):
     """Engine processes 1000 Candle events in <5s total (avg <5ms each)."""
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "PERF"
     n = 1000
@@ -268,23 +224,6 @@ def test_performance():
     elapsed = time.perf_counter() - start
 
     assert elapsed < 5.0, f"1000 events took {elapsed:.2f}s, expected <5s"
-
-
-# ---------------------------------------------------------------------------
-# Helpers shared by new tests
-# ---------------------------------------------------------------------------
-
-def make_l2book(
-    symbol: str,
-    bids: list[list[float]],
-    asks: list[list[float]],
-) -> L2Book:
-    return L2Book(
-        exchange_ts=int(time.time() * 1000),
-        market=symbol,
-        bids=bids,
-        asks=asks,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -508,9 +447,8 @@ def test_atr_with_prev_close_uses_true_range():
 # OnlineFeatureEngine — L2Book dispatch
 # ---------------------------------------------------------------------------
 
-def test_engine_l2book_updates_microstructure():
+def test_engine_l2book_updates_microstructure(redis_ops):
     """L2Book event updates spread_bps, l2_imbalance, ofi, depth_* in snapshot."""
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "BTC"
 
@@ -530,14 +468,13 @@ def test_engine_l2book_updates_microstructure():
     assert snapshot["depth_ask_50bps"] is not None
 
 
-def test_engine_l2book_writes_redis():
+def test_engine_l2book_writes_redis(redis_ops):
     """L2Book events must trigger a Redis write with microstructure fields populated.
 
     Updated from the original test_engine_l2book_does_not_write_redis after the RC3 fix:
     _on_l2book now calls _write_snapshot() so spread/imbalance are always fresh.
     """
     import json
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     symbol = "BTC"
 
@@ -555,9 +492,8 @@ def test_engine_l2book_writes_redis():
 # Snapshot schema completeness
 # ---------------------------------------------------------------------------
 
-def test_snapshot_schema_completeness():
+def test_snapshot_schema_completeness(redis_ops):
     """All keys listed in FEATURE_NAMES are present in get_snapshot()."""
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     snapshot = engine.get_snapshot("BTC")
     for name in FEATURE_NAMES:
@@ -569,9 +505,8 @@ def test_feature_names_no_duplicates():
     assert len(FEATURE_NAMES) == len(set(FEATURE_NAMES))
 
 
-def test_snapshot_metadata():
+def test_snapshot_metadata(redis_ops):
     """Snapshot always has symbol and updated_ts_ms populated."""
-    redis_ops = make_redis_ops()
     engine = OnlineFeatureEngine(redis_ops)
     snapshot = engine.get_snapshot("ETH")
     assert snapshot["symbol"] == "ETH"
@@ -608,15 +543,14 @@ def test_candle_agg_simultaneous_5m_and_15m_boundary():
 
 
 class TestGetL2SnapshotCached:
-    def test_fix_get_l2_snapshot_returns_cached_when_book_becomes_empty(self):
+    def test_fix_get_l2_snapshot_returns_cached_when_book_becomes_empty(self, redis_ops):
         """get_l2_snapshot must return last valid snapshot when book is cleared.
 
         Regression for BUG-1: OMS gate 6 rejects all fills with no_market_data
         when bar-close fires between L2Book messages and the book becomes empty
         (e.g. after reconnect gap sending an empty L2 update).
         """
-        ops = make_redis_ops()
-        engine = OnlineFeatureEngine(ops)
+        engine = OnlineFeatureEngine(redis_ops)
 
         # Feed a valid L2Book → book is populated
         l2 = L2Book(

@@ -11,13 +11,10 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
 import pytest
-import fakeredis
 
 from unittest.mock import MagicMock
-from config.schema import RedisConfig
 from domain.types import Side
 from execution.oms import FillResult
-from redis_layer.client import RedisClient
 from redis_layer.operations import RedisOperations
 from strategy.base import Signal
 
@@ -25,14 +22,6 @@ from strategy.base import Signal
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _make_redis_ops() -> RedisOperations:
-    server = fakeredis.FakeServer()
-    client = RedisClient(RedisConfig())
-    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
-    client._connected = True
-    return RedisOperations(client)
 
 
 def _make_default_configs() -> tuple[dict, dict]:
@@ -103,8 +92,7 @@ def _make_agent(redis_ops: RedisOperations):
 
 
 class TestKillSwitchBlocks:
-    def test_kill_switch_active_oms_rejects(self):
-        redis_ops = _make_redis_ops()
+    def test_kill_switch_active_oms_rejects(self, redis_ops):
         agent = _make_agent(redis_ops)
 
         # Activate kill switch
@@ -123,9 +111,8 @@ class TestKillSwitchBlocks:
         assert result.filled is False
         assert result.reject_reason == "kill_switch"
 
-    def test_kill_switch_inactive_oms_proceeds(self):
+    def test_kill_switch_inactive_oms_proceeds(self, redis_ops):
         """With kill switch inactive, OMS should proceed past gate 1."""
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
 
         assert not agent._kill_switch.is_active()
@@ -159,9 +146,8 @@ class TestAtrWarmup:
         size = compute_size(signal, 10_000.0, None, {"risk_pct": 0.01, "k_atr": 2.0, "max_position_pct": 0.05})
         assert size == 0.0
 
-    def test_on_bar_close_atr_none_submits_size_zero(self):
+    def test_on_bar_close_atr_none_submits_size_zero(self, redis_ops):
         """When atr_1m=None in feature snapshot, signal.size is set to 0.0 before OMS submit."""
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
 
         # Make strategy return a signal
@@ -207,9 +193,8 @@ class TestAtrWarmup:
 
 
 class TestCircuitBreakerActivatesKillSwitch:
-    def test_circuit_breaker_trip_activates_kill_switch(self):
+    def test_circuit_breaker_trip_activates_kill_switch(self, redis_ops):
         """When OMS returns reject_reason=circuit_breaker, kill switch is activated."""
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
 
         # Ensure kill switch starts inactive
@@ -253,12 +238,11 @@ class TestCircuitBreakerActivatesKillSwitch:
 
 
 class TestPaperModeDefault:
-    def test_agent_paper_mode_true_by_default(self):
-        redis_ops = _make_redis_ops()
+    def test_agent_paper_mode_true_by_default(self, redis_ops):
         agent = _make_agent(redis_ops)
         assert agent._paper_mode is True
 
-    def test_live_mode_raises_not_implemented(self):
+    def test_live_mode_raises_not_implemented(self, redis_ops):
         from agents.hl_agent import HLTradingAgent
         from venues.hyperliquid.config import HLConfig
         from venues.hyperliquid.meta import HLMeta
@@ -272,7 +256,6 @@ class TestPaperModeDefault:
             symbols=["BTC"],
         )
         meta = HLMeta({})
-        redis_ops = _make_redis_ops()
         risk_config, strategy_config = _make_default_configs()
 
         with pytest.raises(NotImplementedError):
@@ -298,7 +281,7 @@ class TestPaperModeDefault:
 
 
 class TestSnapshotFiltering:
-    def test_fix_snapshot_trade_not_written_to_stream(self):
+    def test_fix_snapshot_trade_not_written_to_stream(self, redis_ops):
         """Snapshot trades (snapshot=True) must not be written to hl:stream:{symbol}:trade.
 
         Regression test for: _on_message ignoring snapshot flag causing stale
@@ -307,7 +290,6 @@ class TestSnapshotFiltering:
         from domain import Trade, Side
         from redis_layer.keys import hl_stream
 
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
 
         trade = Trade(
@@ -324,12 +306,11 @@ class TestSnapshotFiltering:
         entries = redis_ops._r.xrange(hl_stream("BTC", "trade"))
         assert len(entries) == 0, "Snapshot trade must not be written to the stream"
 
-    def test_fix_live_trade_written_to_stream(self):
+    def test_fix_live_trade_written_to_stream(self, redis_ops):
         """Live trades (snapshot=False) must be written to hl:stream:{symbol}:trade."""
         from domain import Trade, Side
         from redis_layer.keys import hl_stream
 
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
 
         trade = Trade(
@@ -353,7 +334,7 @@ class TestSnapshotFiltering:
 
 
 class TestActiveAssetCtxSubscription:
-    def test_fix_agent_subscribes_to_active_asset_ctx(self):
+    def test_fix_agent_subscribes_to_active_asset_ctx(self, redis_ops):
         """run() must register activeAssetCtx subscription (RC1 fix).
 
         Before the fix: _ws._subscriptions only has l2Book, trades, candle.
@@ -362,7 +343,6 @@ class TestActiveAssetCtxSubscription:
         import asyncio
         from unittest.mock import AsyncMock
 
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
 
         # Mock connect so no real WS connection is attempted
@@ -384,19 +364,18 @@ class TestActiveAssetCtxSubscription:
 
 
 class TestSystemClockWired:
-    def test_fix_clock_attribute_exists_on_agent(self):
+    def test_fix_clock_attribute_exists_on_agent(self, redis_ops):
         """HLTradingAgent must expose a _clock attribute (SystemClock).
 
         Regression for BUG-2: SystemClock was never instantiated in the agent,
         meaning system:data_stale was never updated on exchange clock skew.
         """
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
         assert hasattr(agent, "_clock"), (
             "HLTradingAgent must have a _clock (SystemClock) attribute"
         )
 
-    def test_fix_on_message_sets_data_stale_on_large_skew(self):
+    def test_fix_on_message_sets_data_stale_on_large_skew(self, redis_ops):
         """_on_message must call SystemClock.update_from_exchange so that
         system:data_stale is written when clock skew exceeds the threshold.
 
@@ -404,7 +383,6 @@ class TestSystemClockWired:
         """
         from domain.events import L2Book
 
-        redis_ops = _make_redis_ops()
         agent = _make_agent(redis_ops)
 
         # Feed an event with an ancient exchange_ts (epoch=1ms) → skew >> 500ms
@@ -429,12 +407,11 @@ class TestSystemClockWired:
 
 
 class TestModeDRiskExecutor:
-    def test_use_risk_executor_requires_use_ta_agent(self):
+    def test_use_risk_executor_requires_use_ta_agent(self, redis_ops):
         from agents.hl_agent import HLTradingAgent
         from venues.hyperliquid.config import HLConfig
         from venues.hyperliquid.meta import HLMeta
 
-        redis_ops = _make_redis_ops()
         risk_config, strategy_config = _make_default_configs()
         config = HLConfig(
             mainnet_api="http://mainnet",
@@ -457,12 +434,11 @@ class TestModeDRiskExecutor:
                 use_risk_executor=True,
             )
 
-    def test_mode_d_skips_oms_and_risk_stack(self):
+    def test_mode_d_skips_oms_and_risk_stack(self, redis_ops):
         from agents.hl_agent import HLTradingAgent, _KillSwitchReader
         from venues.hyperliquid.config import HLConfig
         from venues.hyperliquid.meta import AssetConfig, HLMeta
 
-        redis_ops = _make_redis_ops()
         risk_config, strategy_config = _make_default_configs()
         config = HLConfig(
             mainnet_api="http://mainnet",

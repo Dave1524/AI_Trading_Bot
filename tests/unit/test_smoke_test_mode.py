@@ -1,35 +1,21 @@
 """Unit tests for PR-O SMOKE_TEST=1 mode in ExecutorAgent."""
 
-import os
 import sqlite3
 import time
-from pathlib import Path
-from unittest.mock import MagicMock
-
-import fakeredis
 
 from config.loader import load_config
 from contracts import (
-    ExitReasonCode,
+    InvalidationRules,
     LearnerWeights,
     MarketState,
     OrderIntent,
     RiskPortfolioState,
     StrategySignal,
     TradeOutcome,
-    InvalidationRules,
 )
-from redis_layer.client import RedisClient
 from redis_layer.operations import RedisOperations
 
 from agents.executor_agent import ExecutorAgent
-
-
-def _make_redis_and_ops(server) -> tuple[RedisClient, RedisOperations]:
-    client = RedisClient(MagicMock())
-    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
-    client._connected = True
-    return client, RedisOperations(client)
 
 
 def _write_minimal_risk_and_signal(ops: RedisOperations, market_id: str) -> None:
@@ -61,18 +47,17 @@ def _write_minimal_risk_and_signal(ops: RedisOperations, market_id: str) -> None
     ops.hash_set("learner:weights:current", lw.to_redis_hash())
 
 
-def test_smoke_writes_redis_entry(fake_redis_server, monkeypatch):
+def test_smoke_writes_redis_entry(redis_client, redis_ops, monkeypatch):
     monkeypatch.setenv("SMOKE_TEST", "1")
     config = load_config()
-    client, ops = _make_redis_and_ops(fake_redis_server)
 
-    agent = ExecutorAgent(config, client, storage_db=None)
+    agent = ExecutorAgent(config, redis_client, storage_db=None)
     agent._initialize()
-    agent.redis_ops = ops
+    agent.redis_ops = redis_ops
 
-    keys = ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
+    keys = redis_ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
     assert len(keys) == 1
-    h = ops.hash_get(keys[0])
+    h = redis_ops.hash_get(keys[0])
     assert h["market_id"] == "smoke_test_market"
     assert h["direction"] == "YES"
     assert h["is_smoke_test"] == "true"
@@ -80,7 +65,7 @@ def test_smoke_writes_redis_entry(fake_redis_server, monkeypatch):
     assert h.get("setup_id") == "smoke_test"
 
 
-def test_smoke_writes_sqlite_when_storage_enabled(tmp_path, fake_redis_server, monkeypatch):
+def test_smoke_writes_sqlite_when_storage_enabled(tmp_path, redis_client, redis_ops, monkeypatch):
     monkeypatch.setenv("SMOKE_TEST", "1")
     config = load_config()
     db_path = tmp_path / "smoke.db"
@@ -88,16 +73,14 @@ def test_smoke_writes_sqlite_when_storage_enabled(tmp_path, fake_redis_server, m
     config.storage.enabled = True
     config.storage.sqlite_path = str(db_path)
 
-    client, ops = _make_redis_and_ops(fake_redis_server)
-
     from storage.database import DatabaseManager
 
     storage_db = DatabaseManager(str(db_path))
     storage_db.initialize()
 
-    agent = ExecutorAgent(config, client, storage_db=storage_db)
+    agent = ExecutorAgent(config, redis_client, storage_db=storage_db)
     agent._initialize()
-    agent.redis_ops = ops
+    agent.redis_ops = redis_ops
 
     conn = sqlite3.connect(db_path)
     try:
@@ -108,40 +91,37 @@ def test_smoke_writes_sqlite_when_storage_enabled(tmp_path, fake_redis_server, m
         conn.close()
 
 
-def test_smoke_does_not_run_in_normal_mode(fake_redis_server, monkeypatch):
+def test_smoke_does_not_run_in_normal_mode(redis_client, redis_ops, monkeypatch):
     monkeypatch.delenv("SMOKE_TEST", raising=False)
     config = load_config()
-    client, ops = _make_redis_and_ops(fake_redis_server)
 
-    agent = ExecutorAgent(config, client, storage_db=None)
+    agent = ExecutorAgent(config, redis_client, storage_db=None)
     agent._initialize()
-    agent.redis_ops = ops
+    agent.redis_ops = redis_ops
 
-    keys = ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
+    keys = redis_ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
     assert keys == []
 
 
-def test_smoke_does_not_affect_run_cycle(fake_redis_server, monkeypatch):
+def test_smoke_does_not_affect_run_cycle(redis_client, redis_ops, monkeypatch):
     monkeypatch.setenv("SMOKE_TEST", "1")
     config = load_config()
-    client, ops = _make_redis_and_ops(fake_redis_server)
 
     from redis_layer.keys import pipeline_active_market_ids, system_data_stale
 
-    ops.string_set(system_data_stale(), "0")
-    ops.string_set(pipeline_active_market_ids(), '["mkt1"]')
-    _write_minimal_risk_and_signal(ops, "mkt1")
+    redis_ops.string_set(system_data_stale(), "0")
+    redis_ops.string_set(pipeline_active_market_ids(), '["mkt1"]')
+    _write_minimal_risk_and_signal(redis_ops, "mkt1")
 
-    agent = ExecutorAgent(config, client, storage_db=None)
+    agent = ExecutorAgent(config, redis_client, storage_db=None)
     agent._initialize()
-    agent.redis_ops = ops
+    agent.redis_ops = redis_ops
 
     # One smoke entry from _initialize
-    initial_keys = ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
+    initial_keys = redis_ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
     assert len(initial_keys) == 1
 
     # run_cycle should not create additional smoke entries
     agent.run_cycle()
-    keys_after = ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
+    keys_after = redis_ops.keys_scan("trade:log:smoke_test_market:*", count=10_000, page_size=500)
     assert len(keys_after) == 1
-
