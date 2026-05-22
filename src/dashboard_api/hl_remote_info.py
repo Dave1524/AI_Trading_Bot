@@ -13,6 +13,7 @@ from typing import Any
 
 import requests
 
+from dashboard_api.services.hl._safe import safe_float, safe_int
 from venues.hyperliquid.config import HLConfig
 
 _HL_INFO_HEADERS = {"Content-Type": "application/json"}
@@ -25,34 +26,16 @@ _TIMEFRAME_TO_MS = {
 }
 
 
-def _safe_float(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _safe_int(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return None
-
-
 def _normalize_book_side(levels: list[Any]) -> list[list[float]]:
     out: list[list[float]] = []
     for item in (levels or [])[:12]:
         if isinstance(item, dict):
-            px = _safe_float(item.get("px"))
-            sz = _safe_float(item.get("sz"))
+            px = safe_float(item.get("px"))
+            sz = safe_float(item.get("sz"))
             if px is not None and sz is not None:
                 out.append([px, sz])
         elif isinstance(item, (list, tuple)) and len(item) >= 2:
-            px, sz = _safe_float(item[0]), _safe_float(item[1])
+            px, sz = safe_float(item[0]), safe_float(item[1])
             if px is not None and sz is not None:
                 out.append([px, sz])
     return out
@@ -96,7 +79,7 @@ class HLRemoteInfo:
             "asks": _format_levels(asks),
             "spread": spread,
             "spreadBps": spread_bps,
-            "lastUpdated": _safe_int(data.get("time")) or int(time.time() * 1000),
+            "lastUpdated": safe_int(data.get("time")) or int(time.time() * 1000),
         }
 
     def fetch_mid(self, symbol: str) -> float | None:
@@ -114,7 +97,7 @@ class HLRemoteInfo:
         except (requests.RequestException, ValueError):
             return None
         if isinstance(data, dict) and symbol in data:
-            return _safe_float(data[symbol])
+            return safe_float(data[symbol])
         return None
 
     def fetch_candles(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
@@ -150,12 +133,12 @@ class HLRemoteInfo:
         for item in payload:
             if not isinstance(item, dict):
                 continue
-            exchange_ts = _safe_int(item.get("t"))
-            open_px = _safe_float(item.get("o"))
-            high_px = _safe_float(item.get("h"))
-            low_px = _safe_float(item.get("l"))
-            close_px = _safe_float(item.get("c"))
-            volume = _safe_float(item.get("v")) or 0.0
+            exchange_ts = safe_int(item.get("t"))
+            open_px = safe_float(item.get("o"))
+            high_px = safe_float(item.get("h"))
+            low_px = safe_float(item.get("l"))
+            close_px = safe_float(item.get("c"))
+            volume = safe_float(item.get("v")) or 0.0
             if None in (exchange_ts, open_px, high_px, low_px, close_px):
                 continue
             candles.append(

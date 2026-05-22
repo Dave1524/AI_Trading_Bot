@@ -18,11 +18,10 @@ import time
 import uuid
 from collections import defaultdict
 from threading import Lock
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
 
 from dashboard_api.deps import (
     get_clock_ms,
@@ -31,6 +30,22 @@ from dashboard_api.deps import (
     get_redis_ops,
 )
 from dashboard_api.hl_remote_info import HLRemoteInfo
+from dashboard_api.models.hl_account_models import (
+    HLAccountResponse,
+    HLFillsResponse,
+    HLFillsSummary,
+    HLOpenOrder,
+    HLOpenOrdersResponse,
+)
+from dashboard_api.models.hl_market_models import HLCandleResponse
+from dashboard_api.models.hl_request_models import HLOrderRequest
+from dashboard_api.models.hl_terminal_models import (
+    HLEventLogResponse,
+    HLMetaResponse,
+    HLSnapshotResponse,
+    HLStatusResponse,
+)
+from dashboard_api.services.hl._safe import safe_float, safe_int, safe_json
 from redis_layer.keys import (
     hl_circuit_breaker_state,
     hl_features,
@@ -58,44 +73,6 @@ _MANUAL_ORDERS: dict[str, dict[str, Any]] = {}
 _MANUAL_ORDERS_LOCK = Lock()
 
 
-class HLOrderRequest(BaseModel):
-    symbol: str
-    side: Literal["buy", "sell"]
-    orderType: Literal["market", "limit"]
-    size: float = Field(gt=0)
-    leverage: float = Field(default=1.0, gt=0)
-    mode: Literal["paper", "live"] = "paper"
-    limitPrice: float | None = Field(default=None, gt=0)
-
-
-def _safe_float(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _safe_int(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return None
-
-
-def _safe_json(raw: str | None) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        value = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
 def _stream_entries(ops: RedisOperations | None, key: str, count: int) -> list[tuple[str, dict[str, Any]]]:
     if ops is None:
         return []
@@ -118,14 +95,14 @@ def _latest_feature_snapshot(ops: RedisOperations | None, symbol: str) -> dict[s
     if ops is None:
         return {}
     try:
-        return _safe_json(ops.string_get(hl_features(symbol)))
+        return safe_json(ops.string_get(hl_features(symbol)))
     except Exception:
         return {}
 
 
 def _hl_feed_stale(feature_snapshot: dict[str, Any], now_ms: int) -> bool:
     """True if HL feature snapshot is missing or older than HL_FEATURE_STALE_MS."""
-    updated = _safe_int(feature_snapshot.get("updated_ts_ms"))
+    updated = safe_int(feature_snapshot.get("updated_ts_ms"))
     if updated is None:
         return True
     return (now_ms - updated) > HL_FEATURE_STALE_MS
@@ -142,12 +119,12 @@ def _load_candles(
     for _, fields in reversed(_stream_entries(ops, hl_stream(symbol, "candle"), count=max(limit * 8, 64))):
         if fields.get("timeframe") != timeframe:
             continue
-        exchange_ts = _safe_int(fields.get("exchange_ts"))
-        open_px = _safe_float(fields.get("open"))
-        high_px = _safe_float(fields.get("high"))
-        low_px = _safe_float(fields.get("low"))
-        close_px = _safe_float(fields.get("close"))
-        volume = _safe_float(fields.get("volume")) or 0.0
+        exchange_ts = safe_int(fields.get("exchange_ts"))
+        open_px = safe_float(fields.get("open"))
+        high_px = safe_float(fields.get("high"))
+        low_px = safe_float(fields.get("low"))
+        close_px = safe_float(fields.get("close"))
+        volume = safe_float(fields.get("volume")) or 0.0
         if None in (exchange_ts, open_px, high_px, low_px, close_px):
             continue
         candles.append(
@@ -196,8 +173,8 @@ def _load_order_book(
         for level in levels[:12]:
             if not isinstance(level, list) or len(level) < 2:
                 continue
-            price = _safe_float(level[0])
-            size = _safe_float(level[1])
+            price = safe_float(level[0])
+            size = safe_float(level[1])
             if price is None or size is None:
                 continue
             normalized.append({"price": price, "size": size, "total": size})
@@ -208,15 +185,15 @@ def _load_order_book(
         "asks": _normalize_side(asks),
         "spread": spread,
         "spreadBps": spread_bps,
-        "lastUpdated": _safe_int(fields.get("exchange_ts")),
+        "lastUpdated": safe_int(fields.get("exchange_ts")),
     }
 
 
 def _load_recent_trades(ops: RedisOperations | None, symbol: str, limit: int = 20) -> list[dict[str, Any]]:
     trades: list[dict[str, Any]] = []
     for _, fields in _stream_entries(ops, hl_stream(symbol, "trade"), count=limit):
-        price = _safe_float(fields.get("price"))
-        size = _safe_float(fields.get("qty"))
+        price = safe_float(fields.get("price"))
+        size = safe_float(fields.get("qty"))
         if price is None or size is None:
             continue
         trades.append(
@@ -225,7 +202,7 @@ def _load_recent_trades(ops: RedisOperations | None, symbol: str, limit: int = 2
                 "price": price,
                 "size": size,
                 "side": str(fields.get("side", "")).lower() or "buy",
-                "timestamp": _safe_int(fields.get("exchange_ts")) or int(time.time() * 1000),
+                "timestamp": safe_int(fields.get("exchange_ts")) or int(time.time() * 1000),
             }
         )
     return trades
@@ -244,15 +221,15 @@ def _latest_signal(
     return {
         "setupId": fields.get("setup_id"),
         "side": str(fields.get("side", "")).lower() if fields.get("side") else None,
-        "confidence": _safe_float(fields.get("confidence")),
+        "confidence": safe_float(fields.get("confidence")),
         "signalAgeSec": ((now_ms - int(fields.get("exchange_ts"))) / 1000.0) if fields and fields.get("exchange_ts") else None,
         "feedLatencyMs": (now_ms - int(updated_ts)) if updated_ts is not None else None,
         "riskState": "halted" if _is_halted(ops, feature_snapshot, now_ms) else "ready",
         "executionStatus": "monitoring",
-        "regime": "trend" if _safe_float(feature_snapshot.get("adx_1m")) and (_safe_float(feature_snapshot.get("adx_1m")) or 0) > 25 else "range",
+        "regime": "trend" if safe_float(feature_snapshot.get("adx_1m")) and (safe_float(feature_snapshot.get("adx_1m")) or 0) > 25 else "range",
         "metrics": {
-            "spreadBps": _safe_float(feature_snapshot.get("spread_bps")),
-            "l2Imbalance": _safe_float(feature_snapshot.get("l2_imbalance")),
+            "spreadBps": safe_float(feature_snapshot.get("spread_bps")),
+            "l2Imbalance": safe_float(feature_snapshot.get("l2_imbalance")),
             "riskUtilizationPct": _derive_risk_utilization(metrics),
             "executionQueue": 0,
         },
@@ -274,20 +251,20 @@ def _filled_ts_to_ms(raw: Any) -> int:
 def _redis_hash_to_hl_fill_row(key: str, data: dict[str, Any]) -> dict[str, Any] | None:
     trade_id = (data.get("trade_id") or "").strip() or key.removeprefix("hl:trade_log:")
     sym = (data.get("symbol") or "").strip()
-    fill_px = _safe_float(data.get("fill_px"))
-    size = _safe_float(data.get("size"))
+    fill_px = safe_float(data.get("fill_px"))
+    size = safe_float(data.get("size"))
     if not trade_id or not sym or fill_px is None or size is None:
         return None
-    conf = _safe_float(data.get("confidence"))
+    conf = safe_float(data.get("confidence"))
     if conf is None:
         conf = 0.0
-    slip = _safe_float(data.get("slippage_bps"))
+    slip = safe_float(data.get("slippage_bps"))
     if slip is None:
         slip = 0.0
-    ex_ts = _safe_int(data.get("exchange_ts"))
+    ex_ts = safe_int(data.get("exchange_ts"))
     if ex_ts is None:
         ex_ts = 0
-    cap = _safe_float(data.get("capital_usd"))
+    cap = safe_float(data.get("capital_usd"))
     if cap is None:
         cap = 0.0
     fts_raw = data.get("filled_ts")
@@ -310,10 +287,10 @@ def _redis_hash_to_hl_fill_row(key: str, data: dict[str, Any]) -> dict[str, Any]
         "confidence": float(conf),
         "exchange_ts": int(ex_ts),
         "capital_usd": float(cap),
-        "pnl_usd": _safe_float(data.get("pnl_usd")),
+        "pnl_usd": safe_float(data.get("pnl_usd")),
         "created_at": float(created_at),
         "pre_trade_context": data.get("pre_trade_context"),
-        "pre_trade_score": _safe_float(data.get("pre_trade_score")),
+        "pre_trade_score": safe_float(data.get("pre_trade_score")),
         "pre_trade_blocked": int(data.get("pre_trade_blocked") or 0),
         "pre_trade_block_reason": data.get("pre_trade_block_reason"),
     }
@@ -442,9 +419,9 @@ def _scan_hl_trade_logs(
             fill_counts[sym] = fill_counts.get(sym, 0) + 1
         if sym != symbol:
             continue
-        timestamp = _safe_float(data.get("filled_ts")) or (_safe_float(data.get("exchange_ts")) or 0.0) / 1000.0
-        fill_px = _safe_float(data.get("fill_px"))
-        size = _safe_float(data.get("size"))
+        timestamp = safe_float(data.get("filled_ts")) or (safe_float(data.get("exchange_ts")) or 0.0) / 1000.0
+        fill_px = safe_float(data.get("fill_px"))
+        size = safe_float(data.get("size"))
         if fill_px is None or size is None:
             continue
         trades.append(
@@ -454,9 +431,9 @@ def _scan_hl_trade_logs(
                 "side": str(data.get("side", "")).lower() or "buy",
                 "size": size,
                 "fillPrice": fill_px,
-                "slippageBps": _safe_float(data.get("slippage_bps")),
+                "slippageBps": safe_float(data.get("slippage_bps")),
                 "setupId": data.get("setup_id"),
-                "confidence": _safe_float(data.get("confidence")),
+                "confidence": safe_float(data.get("confidence")),
                 "timestamp": int(timestamp * 1000),
             }
         )
@@ -477,7 +454,7 @@ def _terminal_hints(
     fill_counts: dict[str, int],
 ) -> list[dict[str, Any]]:
     hints: list[dict[str, Any]] = []
-    fills_total = _safe_int(metrics.get("fills_total")) or 0
+    fills_total = safe_int(metrics.get("fills_total")) or 0
     if fills_total > 0 and not trades:
         others = {s: c for s, c in fill_counts.items() if s and s != symbol and c > 0}
         if others:
@@ -560,8 +537,8 @@ def _current_position(symbol: str, mark_price: float | None, trades: list[dict[s
 
 
 def _derive_risk_utilization(metrics: dict[str, str]) -> float | None:
-    fills = _safe_float(metrics.get("fills_total")) or 0.0
-    rejects = _safe_float(metrics.get("rejects_total")) or 0.0
+    fills = safe_float(metrics.get("fills_total")) or 0.0
+    rejects = safe_float(metrics.get("rejects_total")) or 0.0
     total = fills + rejects
     if total <= 0:
         return None
@@ -627,7 +604,7 @@ def _system_status(
             circuit_breaker = ops.hash_get(hl_circuit_breaker_state())
         except Exception:
             poly_stale = True
-    updated_ts = _safe_int(feature_snapshot.get("updated_ts_ms"))
+    updated_ts = safe_int(feature_snapshot.get("updated_ts_ms"))
     hl_feed_stale = _hl_feed_stale(feature_snapshot, now_ms)
     stale = hl_feed_stale
     return {
@@ -643,12 +620,12 @@ def _system_status(
         "circuitBreaker": {
             "active": bool(circuit_breaker.get("tripped_at")),
             "reason": circuit_breaker.get("trip_reason"),
-            "consecutiveRejects": _safe_int(circuit_breaker.get("consecutive_rejects")) or 0,
+            "consecutiveRejects": safe_int(circuit_breaker.get("consecutive_rejects")) or 0,
         },
         "metrics": {
-            "signalsTotal": _safe_int(metrics.get("signals_total")) or 0,
-            "fillsTotal": _safe_int(metrics.get("fills_total")) or 0,
-            "rejectsTotal": _safe_int(metrics.get("rejects_total")) or 0,
+            "signalsTotal": safe_int(metrics.get("signals_total")) or 0,
+            "fillsTotal": safe_int(metrics.get("fills_total")) or 0,
+            "rejectsTotal": safe_int(metrics.get("rejects_total")) or 0,
             "feedLatencyMs": (now_ms - updated_ts) if updated_ts is not None else None,
         },
     }
@@ -661,7 +638,7 @@ def _top_bar(
     system_status: dict[str, Any],
     display_price: float | None = None,
 ) -> dict[str, Any]:
-    price = display_price if display_price is not None else _safe_float(feature_snapshot.get("mark_px"))
+    price = display_price if display_price is not None else safe_float(feature_snapshot.get("mark_px"))
     if price is None and candles_1m:
         price = candles_1m[-1]["close"]
     high_24h = max((candle["high"] for candle in candles_1m), default=None)
@@ -673,14 +650,14 @@ def _top_bar(
     return {
         "symbol": symbol,
         "price": price,
-        "oraclePrice": _safe_float(feature_snapshot.get("oracle_px")),
+        "oraclePrice": safe_float(feature_snapshot.get("oracle_px")),
         "change24hPct": change_pct,
         "change24hUsd": change_usd,
         "high24h": high_24h,
         "low24h": low_24h,
         "volume24h": volume_24h or None,
-        "openInterest": _safe_float(feature_snapshot.get("open_interest")),
-        "fundingRate": _safe_float(feature_snapshot.get("funding_rate")),
+        "openInterest": safe_float(feature_snapshot.get("open_interest")),
+        "fundingRate": safe_float(feature_snapshot.get("funding_rate")),
         "mode": "paper",
         "automationStatus": system_status["automationStatus"],
     }
@@ -823,8 +800,8 @@ def _build_snapshot(
     if order_book.get("bids") and order_book.get("asks"):
         rest_mid = (order_book["bids"][0]["price"] + order_book["asks"][0]["price"]) / 2.0
     rest_mid_fallback = remote.fetch_mid(symbol) if rest_mid is None else None
-    oracle_px = _safe_float(feature_snapshot.get("oracle_px"))
-    mark_px = _safe_float(feature_snapshot.get("mark_px"))
+    oracle_px = safe_float(feature_snapshot.get("oracle_px"))
+    mark_px = safe_float(feature_snapshot.get("mark_px"))
     display_price = rest_mid if rest_mid is not None else rest_mid_fallback or oracle_px or mark_px
     trades, fill_counts = _scan_hl_trade_logs(ops, symbol, limit=25)
     recent_trades = _load_recent_trades(ops, symbol)
@@ -845,12 +822,12 @@ def _build_snapshot(
         "market": {
             "symbol": symbol,
             "lastPrice": display_price or (candles_1m[-1]["close"] if candles_1m else None),
-            "spreadBps": order_book.get("spreadBps") if order_book.get("spread") is not None else _safe_float(feature_snapshot.get("spread_bps")),
-            "l2Imbalance": _safe_float(feature_snapshot.get("l2_imbalance")),
-            "vwap1m": display_price if display_price is not None else _safe_float(feature_snapshot.get("vwap_1m")),
-            "ema20": _safe_float(feature_snapshot.get("ema20_1m")),
-            "ema50": _safe_float(feature_snapshot.get("ema21_1m")),
-            "updatedTs": order_book.get("lastUpdated") if rest_mid is not None else _safe_int(feature_snapshot.get("updated_ts_ms")),
+            "spreadBps": order_book.get("spreadBps") if order_book.get("spread") is not None else safe_float(feature_snapshot.get("spread_bps")),
+            "l2Imbalance": safe_float(feature_snapshot.get("l2_imbalance")),
+            "vwap1m": display_price if display_price is not None else safe_float(feature_snapshot.get("vwap_1m")),
+            "ema20": safe_float(feature_snapshot.get("ema20_1m")),
+            "ema50": safe_float(feature_snapshot.get("ema21_1m")),
+            "updatedTs": order_book.get("lastUpdated") if rest_mid is not None else safe_int(feature_snapshot.get("updated_ts_ms")),
         },
         "orderBook": order_book,
         "recentTrades": recent_trades,
@@ -865,18 +842,19 @@ def _build_snapshot(
     }
 
 
-@router.get("/hl/bootstrap")
+@router.get("/hl/bootstrap", response_model=HLSnapshotResponse)
 def get_hl_bootstrap(
     symbol: str | None = Query(default=None),
     ops: RedisOperations | None = Depends(get_redis_ops),
     symbols: list[str] = Depends(get_hl_symbol_source),
     remote: HLRemoteInfo = Depends(get_hl_remote_info),
     now_ms: int = Depends(get_clock_ms),
-) -> dict[str, Any]:
-    return _build_snapshot(_ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
+) -> HLSnapshotResponse:
+    snapshot = _build_snapshot(_ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
+    return HLSnapshotResponse.model_validate(snapshot)
 
 
-@router.get("/hl/market/{symbol}/candles")
+@router.get("/hl/market/{symbol}/candles", response_model=HLCandleResponse)
 def get_hl_market_candles(
     symbol: str,
     timeframe: str = Query(default="1m", pattern="^(1m|5m|15m|1h)$"),
@@ -885,45 +863,49 @@ def get_hl_market_candles(
     symbols: list[str] = Depends(get_hl_symbol_source),
     remote: HLRemoteInfo = Depends(get_hl_remote_info),
     now_ms: int = Depends(get_clock_ms),
-) -> dict[str, Any]:
+) -> HLCandleResponse:
     normalized = _ensure_symbol(symbol, symbols)
     candles = _load_candles(normalized, timeframe, limit, ops, remote)
-    return {
-        "symbol": normalized,
-        "timeframe": timeframe,
-        "candles": candles,
-        "count": len(candles),
-        "lastUpdated": now_ms,
-    }
+    return HLCandleResponse.model_validate(
+        {
+            "symbol": normalized,
+            "timeframe": timeframe,
+            "candles": candles,
+            "count": len(candles),
+            "lastUpdated": now_ms,
+        }
+    )
 
 
-@router.get("/hl/account")
+@router.get("/hl/account", response_model=HLAccountResponse)
 def get_hl_account(
     symbol: str | None = Query(default=None),
     ops: RedisOperations | None = Depends(get_redis_ops),
     symbols: list[str] = Depends(get_hl_symbol_source),
     remote: HLRemoteInfo = Depends(get_hl_remote_info),
     now_ms: int = Depends(get_clock_ms),
-) -> dict[str, Any]:
+) -> HLAccountResponse:
     snapshot = _build_snapshot(_ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
-    return {
-        "account": snapshot["account"],
-        "position": snapshot["position"],
-        "systemStatus": snapshot["systemStatus"],
-    }
+    return HLAccountResponse.model_validate(
+        {
+            "account": snapshot["account"],
+            "position": snapshot["position"],
+            "systemStatus": snapshot["systemStatus"],
+        }
+    )
 
 
-@router.get("/hl/open-orders")
+@router.get("/hl/open-orders", response_model=HLOpenOrdersResponse)
 def get_hl_open_orders(
     symbol: str | None = Query(default=None),
     symbols: list[str] = Depends(get_hl_symbol_source),
-) -> dict[str, Any]:
+) -> HLOpenOrdersResponse:
     normalized = _ensure_symbol(symbol, symbols) if symbol else None
     orders = [order for order in _manual_orders(normalized) if order["status"] in {"open", "pending"}]
-    return {"orders": orders, "count": len(orders)}
+    return HLOpenOrdersResponse.model_validate({"orders": orders, "count": len(orders)})
 
 
-@router.get("/hl/event-log")
+@router.get("/hl/event-log", response_model=HLEventLogResponse)
 def get_hl_event_log(
     symbol: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
@@ -931,20 +913,20 @@ def get_hl_event_log(
     symbols: list[str] = Depends(get_hl_symbol_source),
     remote: HLRemoteInfo = Depends(get_hl_remote_info),
     now_ms: int = Depends(get_clock_ms),
-) -> dict[str, Any]:
+) -> HLEventLogResponse:
     snapshot = _build_snapshot(_ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
     events = snapshot["eventLog"][:limit]
-    return {"events": events, "count": len(events)}
+    return HLEventLogResponse.model_validate({"events": events, "count": len(events)})
 
 
-@router.post("/hl/orders")
+@router.post("/hl/orders", response_model=HLOpenOrder)
 def create_hl_order(
     order: HLOrderRequest,
     ops: RedisOperations | None = Depends(get_redis_ops),
     symbols: list[str] = Depends(get_hl_symbol_source),
     remote: HLRemoteInfo = Depends(get_hl_remote_info),
     now_ms: int = Depends(get_clock_ms),
-) -> dict[str, Any]:
+) -> HLOpenOrder:
     symbol = _ensure_symbol(order.symbol, symbols)
     snapshot = _build_snapshot(symbol, ops, symbols, remote, now_ms)
     market_price = snapshot["topBar"]["price"]
@@ -973,14 +955,14 @@ def create_hl_order(
     }
     with _MANUAL_ORDERS_LOCK:
         _MANUAL_ORDERS[order_record["orderId"]] = order_record
-    return order_record
+    return HLOpenOrder.model_validate(order_record)
 
 
-@router.post("/hl/orders/{order_id}/cancel")
+@router.post("/hl/orders/{order_id}/cancel", response_model=HLOpenOrder)
 def cancel_hl_order(
     order_id: str,
     now_ms: int = Depends(get_clock_ms),
-) -> dict[str, Any]:
+) -> HLOpenOrder:
     with _MANUAL_ORDERS_LOCK:
         order = _MANUAL_ORDERS.get(order_id)
         if order is None:
@@ -990,33 +972,35 @@ def cancel_hl_order(
         order["status"] = "cancelled"
         order["updatedAt"] = now_ms
         _MANUAL_ORDERS[order_id] = order
-        return order
+        return HLOpenOrder.model_validate(order)
 
 
-@router.get("/hl/status")
+@router.get("/hl/status", response_model=HLStatusResponse)
 def get_hl_status(
     symbol: str | None = Query(default=None),
     ops: RedisOperations | None = Depends(get_redis_ops),
     symbols: list[str] = Depends(get_hl_symbol_source),
     now_ms: int = Depends(get_clock_ms),
-) -> dict[str, Any]:
+) -> HLStatusResponse:
     """System status: halted/active, circuit breaker, feed latency."""
     sym = _ensure_symbol(symbol, symbols) if symbol else symbols[0]
     feature_snapshot = _latest_feature_snapshot(ops, sym)
-    return _system_status(ops, feature_snapshot, now_ms)
+    return HLStatusResponse.model_validate(_system_status(ops, feature_snapshot, now_ms))
 
 
-@router.get("/hl/meta")
+@router.get("/hl/meta", response_model=HLMetaResponse)
 def get_hl_meta(
     symbols: list[str] = Depends(get_hl_symbol_source),
-) -> dict[str, Any]:
+) -> HLMetaResponse:
     """Asset metadata: tracked symbols, supported timeframes, config."""
-    return {
-        "symbols": list(symbols),
-        "timeframes": list(_DEFAULT_TIMEFRAMES),
-        "paperMode": True,
-        "liveModeEnabled": False,
-    }
+    return HLMetaResponse.model_validate(
+        {
+            "symbols": list(symbols),
+            "timeframes": list(_DEFAULT_TIMEFRAMES),
+            "paperMode": True,
+            "liveModeEnabled": False,
+        }
+    )
 
 
 _hl_db_instance: DatabaseManager | None = None
@@ -1035,12 +1019,12 @@ def _get_hl_db() -> DatabaseManager | None:
         return None
 
 
-@router.get("/hl/fills")
+@router.get("/hl/fills", response_model=HLFillsResponse)
 def get_hl_fills(
     since_ts: int | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     ops: RedisOperations | None = Depends(get_redis_ops),
-) -> list[dict]:
+) -> HLFillsResponse:
     """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper)."""
     db = _get_hl_db()
     db_rows: list[dict[str, Any]] = []
@@ -1051,16 +1035,17 @@ def get_hl_fills(
             db_rows = []
     redis_rows = _hl_fills_rows_from_redis(ops) if ops else []
     try:
-        return _merge_hl_fill_rows(db_rows, redis_rows, since_ts, limit)
+        rows = _merge_hl_fill_rows(db_rows, redis_rows, since_ts, limit)
     except Exception:
-        return []
+        rows = []
+    return HLFillsResponse.model_validate(rows)
 
 
-@router.get("/hl/fills/summary")
+@router.get("/hl/fills/summary", response_model=HLFillsSummary)
 def get_hl_fills_summary(
     since_ts: int | None = Query(default=None),
     ops: RedisOperations | None = Depends(get_redis_ops),
-) -> dict:
+) -> HLFillsSummary:
     """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
     db = _get_hl_db()
     db_rows: list[dict[str, Any]] = []
@@ -1072,15 +1057,16 @@ def get_hl_fills_summary(
     redis_rows = _hl_fills_rows_from_redis(ops) if ops else []
     try:
         merged = _merge_hl_fill_rows(db_rows, redis_rows, since_ts, 10_000)
-        return _hl_performance_summary_from_rows(merged)
+        summary = _hl_performance_summary_from_rows(merged)
     except Exception:
-        return {
+        summary = {
             "total_fills": 0,
             "avg_slippage_bps": None,
             "total_pnl_usd": None,
             "by_symbol": [],
             "by_setup": [],
         }
+    return HLFillsSummary.model_validate(summary)
 
 
 @router.get("/hl/stream")
@@ -1098,7 +1084,8 @@ async def hl_stream_snapshot(
             if await request.is_disconnected():
                 break
             now_ms = int(time.time() * 1000)
-            payload = json.dumps(_build_snapshot(normalized, ops, symbols, remote, now_ms))
+            snapshot = _build_snapshot(normalized, ops, symbols, remote, now_ms)
+            payload = HLSnapshotResponse.model_validate(snapshot).model_dump_json()
             yield f"event: snapshot\ndata: {payload}\n\n"
             await asyncio.sleep(1.5)
 

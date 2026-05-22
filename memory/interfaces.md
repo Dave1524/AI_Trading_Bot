@@ -1230,3 +1230,72 @@ All 11 route handlers now declare `ops` / `symbols` / `remote` / `now_ms` via `D
 - `_is_halted(ops, feature_snapshot, now_ms)` — `now_ms` added.
 - `_system_status(ops, feature_snapshot, now_ms)` — `now_ms` added.
 Tests inject fakes via `app.dependency_overrides`; `tests/unit/test_hl_dashboard_api.py` contains zero `@patch` / `mock.patch` calls.
+
+## src/dashboard_api/services/hl/_safe.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
+Shared type-coercion helpers consumed by both `routes/hyperliquid.py` and `hl_remote_info.py` (DRY consolidation — both previously held their own copies).
+- `safe_float(value: Any) → float | None` — returns `None` for `None`, `""`, or non-numeric input; otherwise `float(value)`.
+- `safe_int(value: Any) → int | None` — `None` for `None`/`""`/non-numeric; otherwise `int(float(value))` (truncates).
+- `safe_json(raw: str | None) → dict[str, Any]` — returns `{}` for `None`, empty string, invalid JSON, or any non-dict top-level JSON value.
+
+## src/dashboard_api/models/hl_request_models.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
+HL dashboard request bodies. camelCase field names match the existing wire shape 1:1 — no alias config required.
+- `class HLOrderRequest(BaseModel)` — `symbol: str`, `side: Literal["buy","sell"]`, `orderType: Literal["market","limit"]`, `size: float (>0)`, `leverage: float (>0, default 1.0)`, `mode: Literal["paper","live"] (default "paper")`, `limitPrice: float | None (>0)`. Moved verbatim from `routes/hyperliquid.py`.
+
+## src/dashboard_api/models/hl_market_models.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
+Market-data response models — candles, order book, top bar, market snapshot. camelCase fields.
+- `class HLCandle(BaseModel)` — `time: int`, `open: float`, `high: float`, `low: float`, `close: float`, `volume: float`.
+- `class HLCandleResponse(BaseModel)` — `symbol: str`, `timeframe: str`, `candles: list[HLCandle]`, `count: int`, `lastUpdated: int`.
+- `class HLOrderBookLevel(BaseModel)` — `price: float`, `size: float`, `total: float`.
+- `class HLOrderBook(BaseModel)` — `bids: list[HLOrderBookLevel]`, `asks: list[HLOrderBookLevel]`, `spread: float | None`, `spreadBps: float | None`, `lastUpdated: int | None`.
+- `class HLRecentTrade(BaseModel)` — `id: str`, `price: float`, `size: float`, `side: str`, `timestamp: int`.
+- `class HLTopBarState(BaseModel)` — `symbol`, `price`, `oraclePrice`, `change24hPct`, `change24hUsd`, `high24h`, `low24h`, `volume24h`, `openInterest`, `fundingRate` (all nullable floats except `symbol`), `mode: Literal["paper","live"]`, `automationStatus: str`.
+- `class HLMarketSnapshot(BaseModel)` — `symbol: str`, `lastPrice`, `spreadBps`, `l2Imbalance`, `vwap1m`, `ema20`, `ema50`, `updatedTs` (all nullable).
+
+## src/dashboard_api/models/hl_account_models.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
+Account/position/order/fills response models. camelCase for terminal-facing fields; snake_case for SQLite-backed `HLFillRow` to mirror existing wire/DB shape. `HLAccountResponse` references `HLSystemStatus` from `hl_terminal_models` via late-import + `model_rebuild()` (cycle-safe in either load order).
+- `class HLPositionState(BaseModel)` — `symbol`, `side`, `size`, `entryPrice`, `markPrice`, `unrealizedPnlUsd`, `unrealizedPnlPct`, `marginUsedUsd`, `leverage`, `lastUpdated`, `source`.
+- `class HLOpenOrder(BaseModel)` — `orderId`, `symbol`, `side: Literal["buy","sell"]`, `orderType: Literal["market","limit"]`, `size`, `leverage`, `mode: Literal["paper","live"]`, `limitPrice: float | None`, `status`, `createdAt`, `updatedAt`, `executedPrice: float | None`, `source`.
+- `class HLOpenOrdersResponse(BaseModel)` — `orders: list[HLOpenOrder]`, `count: int`.
+- `class HLAccountState(BaseModel)` — `symbol`, `paperMode`, `liveModeEnabled`, `equityUsd`, `availableUsd`, `marginUsedUsd`, `unrealizedPnlUsd`, `realizedPnlUsd`, `openPositionCount`, `killSwitchActive`, `automationStatus`.
+- `class HLAccountResponse(BaseModel)` — `account: HLAccountState`, `position: HLPositionState | None`, `systemStatus: HLSystemStatus`.
+- `class HLFillRow(BaseModel)` — `id: int | None`, `trade_id`, `ts`, `symbol`, `side`, `size`, `fill_px`, `slippage_bps`, `setup_id`, `confidence`, `exchange_ts`, `capital_usd`, `pnl_usd: float | None`, `created_at`, `pre_trade_context: str | None`, `pre_trade_score: float | None`, `pre_trade_blocked: int`, `pre_trade_block_reason: str | None`.
+- `class HLFillsResponse(RootModel[list[HLFillRow]])` — serializes as a bare JSON array (matches existing `list[dict]` return from `GET /api/hl/fills`).
+- `class HLFillsSummaryBySymbol(BaseModel)` — `symbol`, `fills: int`, `avg_slip: float | None`, `pnl: float | None`.
+- `class HLFillsSummaryBySetup(BaseModel)` — `setup_id`, `fills: int`, `avg_slip: float | None`, `pnl: float | None`.
+- `class HLFillsSummary(BaseModel)` — `total_fills: int`, `avg_slippage_bps: float | None`, `total_pnl_usd: float | None`, `by_symbol: list[HLFillsSummaryBySymbol]`, `by_setup: list[HLFillsSummaryBySetup]`.
+
+## src/dashboard_api/models/hl_terminal_models.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
+Terminal-domain response models — system status, signals, events, snapshot, hints. `HLSnapshotResponse` references models from `hl_market_models` + `hl_account_models` via forward refs + late-import + `model_rebuild()` (cycle-safe).
+- `class HLCircuitBreaker(BaseModel)` — `active: bool`, `reason: str | None`, `consecutiveRejects: int`.
+- `class HLSystemMetrics(BaseModel)` — `signalsTotal: int`, `fillsTotal: int`, `rejectsTotal: int`, `feedLatencyMs: int | None`.
+- `class HLSystemStatus(BaseModel)` — `automationStatus`, `paperMode`, `liveModeEnabled`, `stale`, `hlFeedStale`, `polyDataStale`, `halted`, `warning: str | None`, `killSwitchActive`, `circuitBreaker: HLCircuitBreaker`, `metrics: HLSystemMetrics`.
+- `HLStatusResponse = HLSystemStatus` — alias for the `GET /api/hl/status` response model (same shape).
+- `class HLSignalMetrics(BaseModel)` — `spreadBps: float | None`, `l2Imbalance: float | None`, `riskUtilizationPct: float | None`, `executionQueue: int`.
+- `class HLSignalSummary(BaseModel)` — `setupId: str | None`, `side: str | None`, `confidence: float | None`, `signalAgeSec: float | None`, `feedLatencyMs: int | None`, `riskState: str`, `executionStatus: str`, `regime: str`, `metrics: HLSignalMetrics`.
+- `class HLEventLogEntry(BaseModel)` — `id: str`, `timestamp: int`, `kind: Literal["signal","fill","order","system"]`, `level: Literal["info","success","warn","error"]`, `title: str`, `detail: str | None`, `status: str | None`.
+- `class HLEventLogResponse(BaseModel)` — `events: list[HLEventLogEntry]`, `count: int`.
+- `class HLChartMarker(BaseModel)` — `id: str`, `time: int`, `label: str`, `text: str`, `color: str`.
+- `class HLMetaResponse(BaseModel)` — `symbols: list[str]`, `timeframes: list[str]`, `paperMode: bool`, `liveModeEnabled: bool`.
+- `class HLTerminalHintFillsOnOtherSymbols(BaseModel)` — `kind: Literal["fills_on_other_symbols"]`, `symbols: list[str]`, `counts: dict[str, int]`, `message: str`.
+- `class HLTerminalHintStaleFeatures(BaseModel)` — `kind: Literal["stale_features"]`, `feedLatencyMs: int`, `message: str`.
+- `class HLTerminalHintStaleSignal(BaseModel)` — `kind: Literal["stale_signal"]`, `signalAgeSec: float`, `message: str`.
+- `HLTerminalHint = Annotated[Union[...three variants...], Field(discriminator="kind")]` — discriminated union; consumers parse via `TypeAdapter(HLTerminalHint)`.
+- `class HLSnapshotResponse(BaseModel)` — top-level bootstrap/stream payload: `symbol`, `symbols`, `timeframes`, `topBar: HLTopBarState`, `market: HLMarketSnapshot`, `orderBook: HLOrderBook`, `recentTrades: list[HLRecentTrade]`, `signals: HLSignalSummary`, `account: HLAccountState`, `position: HLPositionState | None`, `openOrders: list[HLOpenOrder]`, `eventLog: list[HLEventLogEntry]`, `chartMarkers: list[HLChartMarker]`, `systemStatus: HLSystemStatus`, `terminalHints: list[HLTerminalHint]`.
+
+## src/dashboard_api/routes/hyperliquid.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
+Every route decorator now declares `response_model=` against a Pydantic model from the four new model modules; every handler wraps its dict return in `Model.model_validate(...)` at the boundary (helpers like `_build_snapshot` stay untouched — PR2 extracts them). Local `HLOrderRequest` + `_safe_float` / `_safe_int` / `_safe_json` deleted; imported from `models/hl_request_models` and `services/hl/_safe`.
+- `GET /api/hl/bootstrap → HLSnapshotResponse`
+- `GET /api/hl/market/{symbol}/candles → HLCandleResponse`
+- `GET /api/hl/account → HLAccountResponse`
+- `GET /api/hl/open-orders → HLOpenOrdersResponse`
+- `GET /api/hl/event-log → HLEventLogResponse`
+- `POST /api/hl/orders → HLOpenOrder`
+- `POST /api/hl/orders/{order_id}/cancel → HLOpenOrder`
+- `GET /api/hl/status → HLStatusResponse` (= `HLSystemStatus`)
+- `GET /api/hl/meta → HLMetaResponse`
+- `GET /api/hl/fills → HLFillsResponse` (RootModel — bare JSON array)
+- `GET /api/hl/fills/summary → HLFillsSummary`
+- `GET /api/hl/stream → StreamingResponse` (SSE; each tick yields `HLSnapshotResponse.model_validate(snapshot).model_dump_json()` — replaces prior `json.dumps(...)`).
+
+## src/dashboard_api/hl_remote_info.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
+Local `_safe_float` / `_safe_int` removed — now imports `safe_float`, `safe_int` from `dashboard_api.services.hl._safe`. Public surface (`HLRemoteInfo.fetch_order_book` / `fetch_mid` / `fetch_candles`) unchanged.
