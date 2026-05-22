@@ -24,7 +24,7 @@ Master index for project documentation. All core docs use the **DOC-XXX** number
 | **DOC-020** | [Terminal Launcher & TUI](DOC-020-Terminal-Launcher-TUI.md) | `start.sh` launcher and `tui_dashboard.py` live monitoring dashboard |
 | — | [Architecture_Specs](Architecture_Specs/README.md) | SPEC-000 through SPEC-008 (agents, pipeline, infra) |
 | — | [Strategy_Specs](Strategy_Specs/README.md) | STRAT-001 through STRAT-005 (signal contract, playbook, metrics) |
-| — | [ADRs](ADRs/README.md) | Architecture Decision Records (ADR-001 … ADR-004) |
+| — | [ADRs](ADRs/README.md) | Architecture Decision Records (ADR-001 … ADR-005) |
 
 ## Use When Writing Specs
 

@@ -26,18 +26,52 @@ Shared only: `src/domain/`, `src/redis_layer/`, `src/config/`, `system:data_stal
 
 ## Redis Key Schema
 
+Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern below comes from a helper there — never build keys manually.
+
 **Polymarket:**
-- `market:{id}:odds`, `market:{id}:liquidity` — market state
-- `price:btc:1m` — price history (sorted sets)
-- `signal:ta:{market_id}`, `signal:narrative:{market_id}` — agent signals
-- `risk:portfolio` — risk approval/veto
-- `trade:log:{trade_id}` — trade execution log
-- `learner:weights:current` — current learner weights
+- `pipeline:active_market_ids` — pipeline-published market ID list (JSON array)
+- `market:{id}:odds` — market odds (hash)
+- `market:{id}:liquidity` — market liquidity (string)
+- `market:{id}:resolution` — resolution result for a market
+- `price:{symbol}:{interval}` (e.g. `price:btc:1m`) — price history (sorted set)
+- `signal:ta:{market_id}` — TA agent signal (hash)
+- `signal:narrative:{market_id}` — narrative agent signal (hash)
+- `risk:portfolio` — risk approval/veto state (hash)
+- `risk:events` — sorted set of risk veto events (last 500, score=ts)
+- `trade:log:{trade_id}` — trade execution log (hash)
+- `trade:pending:{market_id}` — lightweight pending position snapshot for dashboard visibility (hash)
+- `executor:last_trade:{market_id}` — TTL marker that market was traded this cycle
+- `executor:metrics` — fill/reject/slippage counters (hash)
+- `executor:decisions` — stream of executor trade decisions (taken/skipped + reasons)
+- `paper:position:{market_id}` — open paper trade pending settlement (hash, TTL = time_horizon_sec × 2)
+- `ta:calibration:{market_id}` — per-bucket wins/totals for probability calibration (hash)
+- `learner:weights:current` — current learner weights (hash)
+- `learner:weights:history` — historical learner weights (list)
+- `learner:weights:per_setup:{setup_id}` — per-setup learner weight vector (hash)
+- `learner:baseline` — learner baseline metrics (hash)
+- `learner:health` — learner health status (hash)
+- `system:regime:current` — current market regime (JSON: regime, volatility_bucket, confidence, atr_pct, timestamp)
+- `strategist:overrides` — strategist parameter overrides (JSON hash)
+- `pipeline:lifecycle` — market lifecycle state (JSON: state, market_id, next_market_id, resolution_time)
+- `latency:events` — Redis Stream of agent latency events (rolling 1000-entry window)
+- `metrics:latency:cycle` — sorted set of cycle latency samples (cap 1000)
+- `metrics:latency:settlement` — sorted set of settlement latency samples (cap 1000)
 
 **Hyperliquid:**
-- `hl:stream:{symbol}:{type}`, `hl:features:{symbol}:latest`
-- `hl:signals:{symbol}`, `hl:risk_approved:{symbol}`, `hl:trade_log:*`
-- `hl:executor:positions`, `hl:executor:realized_pnl`, `hl:kill_switch`, `hl:bar_close:*`
+- `hl:stream:{symbol}:{event_type}` — Redis Stream for HL domain events
+- `hl:dedupe:{stream}:{symbol}` — Redis SET for trade deduplication (TTL 3600s)
+- `hl:features:{symbol}:latest` — latest feature snapshot for a symbol (JSON)
+- `hl:bar_close:{symbol}` — pub/sub channel for M1 bar close notifications
+- `hl:signals:{symbol}` — Redis Stream of trading signals (strategy layer → risk)
+- `hl:risk_approved:{symbol}` — Redis Stream of risk-approved signals (HLRiskAgent → HLExecutorAgent)
+- `hl:executor:positions` — JSON dict of open positions per symbol
+- `hl:executor:realized_pnl` — daily realized PnL in USD
+- `hl:trade_log:{trade_id}` — HL paper trade execution record (hash; mirrors Polymarket trade:log fields)
+- `hl:kill_switch` — "1" = halt trading, "0" = inactive
+- `hl:kill_switch:reason` — human-readable reason for kill switch activation
+- `hl:circuit_breaker:state` — circuit breaker state (consecutive_rejects, slippage_history, ws_disconnect_times, tripped_at, trip_reason)
+- `hl:latency:{stage}` — sorted set of per-stage latency samples (score=latency_ms, cap 1000)
+- `hl:monitoring:metrics` — HL monitoring counters (fills_total, rejects_total, signals_total, etc.)
 
 **Shared:**
 - `system:health:{agent}` — heartbeats (1s; all agents publish)

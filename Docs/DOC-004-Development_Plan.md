@@ -492,3 +492,11 @@ Updated after each session.
 - New interfaces: 5 test-only factories under `tests.unit._helpers.*` (see `memory/interfaces.md`). No production code (`src/`) touched.
 - Tests added: none — refactor preserves test count (baseline 1235 = post 1234 + 1 skipped). Behavior unchanged; this is a dedup of test boilerplate, not a behavior change.
 - Quality gates: `make lint` clean; `make test-unit` → 1234 passed, 1 skipped (4.25s); `make test-hl` → 446 passed; `make test` → 1347 passed, 1 skipped (62.78s). Grep gates per brief AC: `grep -rnE "^def (_make_redis_ops|make_redis_ops|_make_ops|_make_redis_and_ops)" tests/unit/` empty; `grep -rnE "^def (make_candle|make_l2book|make_book|make_oi)" tests/unit/*.py` empty. 14 local Redis-ops helpers + 2 sets of HL event factories + 3 trade-log builders collapsed into 5 shared factories under `tests/unit/_helpers/` plus the existing `redis_ops` fixture.
+
+### [2026-05-22] — Audit #13 (ADR-005 + CLAUDE.md Redis schema sync)
+- Spec: N/A (audit issue #13); brief `.claude/briefs/audit-adr-005-docs.md`
+- Files modified: `Docs/ADRs/README.md` (append ADR-005 row), `Docs/DOC-000-PRD-Index.md` (line 27: `ADR-001 … ADR-004` → `ADR-001 … ADR-005`), `CLAUDE.md` (Redis Key Schema section: full reconciliation against `KEY_REGISTRY`), `Docs/DOC-004-Development_Plan.md`, `Docs/DOC-009-Lessons_Learned.md`
+- Files created: `Docs/ADRs/ADR-005-decompose-hl-trading-agent.md` (Status/Date/Deciders/Context/Decision/Consequences; six locked points from the 2026-03-20 design interview verbatim); brief archived `.claude/briefs/archive/2026-05-22-audit-adr-005-docs.md`
+- New interfaces: none — docs only
+- Tests added: none — docs-only brief; no code changed
+- Quality gates: `make lint` clean; `make test` → 1347 passed, 1 skipped (62.85s). KEY_REGISTRY/CLAUDE.md superset check (Python diff over all 43 registry patterns): 0 missing. Audit issue stated "six keys missing"; actual drift was 26 (KEY_REGISTRY=43, prior CLAUDE.md=17) — reconciled fully per brief AC, not capped at six.
