@@ -1299,3 +1299,41 @@ Every route decorator now declares `response_model=` against a Pydantic model fr
 
 ## src/dashboard_api/hl_remote_info.py  [2026-05-22 — Audit #1 HL routes decompose PR1]
 Local `_safe_float` / `_safe_int` removed — now imports `safe_float`, `safe_int` from `dashboard_api.services.hl._safe`. Public surface (`HLRemoteInfo.fetch_order_book` / `fetch_mid` / `fetch_candles`) unchanged.
+
+## frontend/schemas/hyperliquid.ts  [2026-05-22 — Audit #2 HL Zod schemas]
+Zod schemas for the HL frontend API surface (boundary validation). Every schema co-exports a derived TypeScript type via `z.infer`. Mirrors the existing `trade.ts` / `latency.ts` / `agent-observability.ts` pattern. Consumers import types from `../schemas/hyperliquid` (replaces the deleted `../types/hyperliquid`). Discriminated-union schemas + their three variants live in the co-located `frontend/schemas/hyperliquid-hints.ts` and re-export through this module, so the public import surface stays one file.
+- `hlTimeframeSchema` → `HLTimeframe` (`z.union([z.literal('1m'), ..., z.literal('1h')])`).
+- `hlCandleSchema` → `HLCandle` — `time`, `open`, `high`, `low`, `close`, `volume` (all `number`).
+- `hlTopBarStateSchema` → `HLTopBarState` — nullable price/oracle/24h-stats; `mode: 'paper'|'live'`; `automationStatus: 'active'|'halted'`.
+- `hlMarketSnapshotSchema` → `HLMarketSnapshot` — nullable spread / l2-imbalance / vwap / ema / updatedTs.
+- `hlOrderBookLevelSchema` → `HLOrderBookLevel`; `hlOrderBookSchema` → `HLOrderBook` (nullable spread/spreadBps/lastUpdated).
+- `hlRecentTradeSchema` → `HLRecentTrade` — `side: z.string()` (wire shape preserved; not narrowed to a literal union).
+- `hlSignalMetricsSchema` → `HLSignalMetrics`; `hlSignalSummarySchema` → `HLSignalSummary`.
+- `hlPositionStateSchema` → `HLPositionState` — `side: 'long'|'short'`.
+- `hlOpenOrderSchema` → `HLOpenOrder` — `side: 'buy'|'sell'`; `orderType: 'market'|'limit'`; `mode: 'paper'|'live'`; `status: 'open'|'pending'|'filled'|'cancelled'|'rejected'`; nullable `limitPrice` / `executedPrice`.
+- `hlEventLogEntrySchema` → `HLEventLogEntry` — `kind: 'signal'|'fill'|'order'|'system'`; `level: 'info'|'warn'|'error'|'success'`; nullable `status`.
+- `hlCircuitBreakerSchema` → `HLCircuitBreaker`; `hlSystemMetricsSchema` → `HLSystemMetrics`.
+- `hlSystemStatusSchema` → `HLSystemStatus` — optional `polyDataStale` / `hlFeedStale` (truly absent, not nullable); nullable `warning`.
+- `hlChartMarkerSchema` → `HLChartMarker`; `hlAccountStateSchema` → `HLAccountState`.
+- `hlSnapshotResponseSchema` → `HLSnapshotResponse` — top-level bootstrap + SSE-tick payload. Optional `terminalHints`. Nullable `position`.
+- `hlBootstrapResponseSchema = hlSnapshotResponseSchema` — alias (same wire shape).
+- `hlCandleResponseSchema` → `HLCandleResponse`; `hlAccountResponseSchema` → `HLAccountResponse`; `hlOpenOrdersResponseSchema` → `HLOpenOrdersResponse`; `hlEventLogResponseSchema` → `HLEventLogResponse`.
+- `hlOrderRequestSchema` → `HLOrderRequest` — outbound payload for `POST /hl/orders`; `limitPrice` is `z.number().optional()` (request side; the response field of the same name is nullable).
+
+## frontend/schemas/hyperliquid-hints.ts  [2026-05-22 — Audit #2 HL Zod schemas]
+Discriminated union for in-app terminal hints (split from `hyperliquid.ts` to keep the main file under the brief's LOC budget; re-exported from `hyperliquid.ts`).
+- `hlTerminalHintFillsSchema` → `HLTerminalHintFills` — `kind: 'fills_on_other_symbols'`, `symbols: string[]`, `counts: Record<string, number>`, `message`.
+- `hlTerminalHintStaleSignalSchema` → `HLTerminalHintStaleSignal` — `kind: 'stale_signal'`, `signalAgeSec`, `message`.
+- `hlTerminalHintStaleFeaturesSchema` → `HLTerminalHintStaleFeatures` — `kind: 'stale_features'`, `feedLatencyMs`, `message`.
+- `hlTerminalHintSchema` → `HLTerminalHint` — `z.discriminatedUnion('kind', [fills, staleSignal, staleFeatures])`. Wrong-`kind` payloads rejected.
+
+## frontend/api/hyperliquid.ts  [2026-05-22 — Audit #2 HL Zod schemas]
+Rewritten (70 → 53 LOC). Local `request<T>` helper deleted; all eight endpoints now route through `apiGet` / `apiPost` from `frontend/api/client.ts` with the appropriate response schema. No raw `as` casts on JSON. `createHLStream` wraps `hlSnapshotResponseSchema.parse(JSON.parse(...))` in try/catch — schema mismatch logs `console.error` and the listener returns without invoking `onSnapshot` or closing `EventSource`. Public exports unchanged from caller perspective.
+- `getHLBootstrap(symbol: string) → Promise<HLBootstrapResponse>` (validates against `hlBootstrapResponseSchema`)
+- `getHLCandles(symbol: string, timeframe: HLTimeframe) → Promise<HLCandleResponse>`
+- `getHLAccount(symbol: string) → Promise<HLAccountResponse>`
+- `getHLOpenOrders(symbol: string) → Promise<HLOpenOrdersResponse>`
+- `getHLEventLog(symbol: string) → Promise<HLEventLogResponse>`
+- `createHLOrder(payload: HLOrderRequest) → Promise<HLOpenOrder>` (response shape; request body is `HLOrderRequest`)
+- `cancelHLOrder(orderId: string) → Promise<HLOpenOrder>`
+- `createHLStream(symbol, onSnapshot) → EventSource` (SSE; validates per tick, swallows + logs schema-mismatch ticks)
