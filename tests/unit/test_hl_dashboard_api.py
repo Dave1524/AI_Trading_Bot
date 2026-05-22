@@ -1,15 +1,73 @@
-"""Unit tests for Hyperliquid dashboard routes."""
+"""Unit tests for Hyperliquid dashboard routes.
+
+Tests inject fakes via FastAPI's `app.dependency_overrides` rather than patching
+module-internal helpers; the autouse fixture clears overrides between tests.
+"""
 
 from __future__ import annotations
 
 import json
 import time
-from unittest.mock import patch
+from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+from dashboard_api.deps import (
+    get_clock_ms,
+    get_hl_remote_info,
+    get_hl_symbol_source,
+    get_redis_ops,
+)
 from dashboard_api.main import app
 from redis_layer.operations import RedisOperations
+
+
+class _FakeHLRemoteInfo:
+    """Test double for HLRemoteInfo; returns canned values or `None`/`[]` by default."""
+
+    def __init__(
+        self,
+        *,
+        order_book: dict[str, Any] | None = None,
+        mid: float | None = None,
+        candles: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self._order_book = order_book
+        self._mid = mid
+        self._candles = candles
+
+    def fetch_order_book(self, symbol: str) -> dict[str, Any] | None:
+        return self._order_book
+
+    def fetch_mid(self, symbol: str) -> float | None:
+        return self._mid
+
+    def fetch_candles(self, symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
+        return list(self._candles) if self._candles is not None else []
+
+
+def _override(
+    *,
+    ops: RedisOperations | None = None,
+    symbols: list[str] | None = None,
+    remote: _FakeHLRemoteInfo | None = None,
+    now_ms: int | None = None,
+) -> None:
+    if ops is not None:
+        app.dependency_overrides[get_redis_ops] = lambda: ops
+    if symbols is not None:
+        app.dependency_overrides[get_hl_symbol_source] = lambda: symbols
+    if remote is not None:
+        app.dependency_overrides[get_hl_remote_info] = lambda: remote
+    if now_ms is not None:
+        app.dependency_overrides[get_clock_ms] = lambda: now_ms
+
+
+@pytest.fixture(autouse=True)
+def _clear_overrides():
+    yield
+    app.dependency_overrides.clear()
 
 
 def _seed_hl_data(ops: RedisOperations) -> None:
@@ -113,15 +171,10 @@ def _seed_hl_data(ops: RedisOperations) -> None:
 
 def test_hl_bootstrap_normalizes_snapshot(redis_ops):
     _seed_hl_data(redis_ops)
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/bootstrap?symbol=BTC")
+    client = TestClient(app)
+    response = client.get("/api/hl/bootstrap?symbol=BTC")
 
     assert response.status_code == 200
     data = response.json()
@@ -135,16 +188,10 @@ def test_hl_bootstrap_normalizes_snapshot(redis_ops):
 
 def test_hl_market_candles_returns_filtered_timeframe(redis_ops):
     _seed_hl_data(redis_ops)
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo(candles=[]))
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_candles",
-        return_value=[],
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/market/BTC/candles?timeframe=5m")
+    client = TestClient(app)
+    response = client.get("/api/hl/market/BTC/candles?timeframe=5m")
 
     assert response.status_code == 200
     data = response.json()
@@ -155,13 +202,8 @@ def test_hl_market_candles_returns_filtered_timeframe(redis_ops):
 
 def test_hl_market_candles_falls_back_to_remote_snapshot(redis_ops):
     _seed_hl_data(redis_ops)
-
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_candles",
-        return_value=[
+    remote = _FakeHLRemoteInfo(
+        candles=[
             {
                 "time": 1710000600000,
                 "open": 65240.0,
@@ -179,9 +221,11 @@ def test_hl_market_candles_falls_back_to_remote_snapshot(redis_ops):
                 "volume": 28.0,
             },
         ],
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/market/BTC/candles?timeframe=1m")
+    )
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=remote)
+
+    client = TestClient(app)
+    response = client.get("/api/hl/market/BTC/candles?timeframe=1m")
 
     assert response.status_code == 200
     data = response.json()
@@ -193,13 +237,10 @@ def test_hl_market_candles_falls_back_to_remote_snapshot(redis_ops):
 def test_hl_status_returns_200(redis_ops):
     """Regression: GET /hl/status must return 200 with automationStatus field."""
     _seed_hl_data(redis_ops)
+    _override(ops=redis_ops, symbols=["BTC", "ETH"])
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/status")
+    client = TestClient(app)
+    response = client.get("/api/hl/status")
 
     assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
     data = response.json()
@@ -210,13 +251,10 @@ def test_hl_status_active_when_poly_stale_but_features_fresh(redis_ops):
     """HL terminal must not show halted solely from Polymarket system:data_stale."""
     _seed_hl_data(redis_ops)
     redis_ops.string_set("system:data_stale", "1")
+    _override(ops=redis_ops, symbols=["BTC", "ETH"])
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/status")
+    client = TestClient(app)
+    response = client.get("/api/hl/status")
 
     assert response.status_code == 200
     data = response.json()
@@ -227,21 +265,18 @@ def test_hl_status_active_when_poly_stale_but_features_fresh(redis_ops):
 
 def test_fix_trading_halted_data_stale_hl_features_aged_out(redis_ops):
     """Stale hl:features updated_ts_ms must halt HL status even if poly key is fresh."""
-    frozen_s = 1_800_000_000.0
-    old_ms = int(frozen_s * 1000) - 200_000
+    frozen_ms = 1_800_000_000_000
+    old_ms = frozen_ms - 200_000
     redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps({"symbol": "BTC", "mark_px": 100.0, "updated_ts_ms": old_ms}),
     )
     redis_ops.string_set("system:data_stale", "0")
     redis_ops.string_set("hl:kill_switch", "0")
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], now_ms=frozen_ms)
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s):
-        client = TestClient(app)
-        response = client.get("/api/hl/status")
+    client = TestClient(app)
+    response = client.get("/api/hl/status")
 
     assert response.status_code == 200
     data = response.json()
@@ -252,9 +287,10 @@ def test_fix_trading_halted_data_stale_hl_features_aged_out(redis_ops):
 
 def test_hl_meta_returns_symbols():
     """Regression: GET /hl/meta must return 200 with symbols, timeframes fields."""
-    with patch("dashboard_api.routes.hyperliquid._load_symbols", return_value=["BTC", "ETH"]):
-        client = TestClient(app)
-        response = client.get("/api/hl/meta")
+    _override(symbols=["BTC", "ETH"])
+
+    client = TestClient(app)
+    response = client.get("/api/hl/meta")
 
     assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
     data = response.json()
@@ -263,7 +299,7 @@ def test_hl_meta_returns_symbols():
     assert "timeframes" in data
 
 
-def test_hl_fills_includes_redis_when_db_unavailable(redis_ops):
+def test_hl_fills_includes_redis_when_db_unavailable(redis_ops, monkeypatch):
     """Paper fills live in Redis hl:trade_log:* when the API process has no local SQLite DB."""
     redis_ops.hash_set(
         "hl:trade_log:hl_ETH_9",
@@ -281,12 +317,11 @@ def test_hl_fills_includes_redis_when_db_unavailable(redis_ops):
             "capital_usd": "10000",
         },
     )
+    monkeypatch.setattr("dashboard_api.routes.hyperliquid._get_hl_db", lambda: None)
+    _override(ops=redis_ops)
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._get_hl_db", return_value=None
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/fills?limit=10")
+    client = TestClient(app)
+    response = client.get("/api/hl/fills?limit=10")
 
     assert response.status_code == 200
     rows = response.json()
@@ -325,15 +360,10 @@ def test_fix_hl_terminal_halted_stale_signals_cb_detail_in_warning(redis_ops):
         },
     )
     redis_ops.string_set("system:data_stale", "0")
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]):
-        client = TestClient(app)
-        response = client.get("/api/hl/bootstrap?symbol=BTC")
+    client = TestClient(app)
+    response = client.get("/api/hl/bootstrap?symbol=BTC")
 
     assert response.status_code == 200
     warning = response.json()["systemStatus"]["warning"]
@@ -381,15 +411,10 @@ def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(redis_ops):
     )
     redis_ops.string_set("system:data_stale", "0")
     redis_ops.string_set("hl:kill_switch", "0")
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]):
-        client = TestClient(app)
-        response = client.get("/api/hl/bootstrap?symbol=BTC")
+    client = TestClient(app)
+    response = client.get("/api/hl/bootstrap?symbol=BTC")
 
     assert response.status_code == 200
     data = response.json()
@@ -400,22 +425,21 @@ def test_hl_bootstrap_terminal_hint_fills_on_other_symbol(redis_ops):
 
 def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh(redis_ops):
     """Old last row on hl:signals must not blame the feature feed when hl:features is fresh."""
-    frozen_s = 1_800_000_000.0
-    now_ms = int(frozen_s * 1000)
+    frozen_ms = 1_800_000_000_000
     redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps(
             {
                 "symbol": "BTC",
                 "mark_px": 65000.0,
-                "updated_ts_ms": now_ms - 5_000,
+                "updated_ts_ms": frozen_ms - 5_000,
             }
         ),
     )
     redis_ops.stream_add(
         "hl:signals:BTC",
         {
-            "exchange_ts": str(now_ms - 250_000),
+            "exchange_ts": str(frozen_ms - 250_000),
             "setup_id": "hl_trend_continuation",
             "side": "LONG",
             "confidence": "0.7",
@@ -424,17 +448,15 @@ def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh
     )
     redis_ops.string_set("system:data_stale", "0")
     redis_ops.string_set("hl:kill_switch", "0")
+    _override(
+        ops=redis_ops,
+        symbols=["BTC", "ETH"],
+        remote=_FakeHLRemoteInfo(),
+        now_ms=frozen_ms,
+    )
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/bootstrap?symbol=BTC")
+    client = TestClient(app)
+    response = client.get("/api/hl/bootstrap?symbol=BTC")
 
     assert response.status_code == 200
     hints = response.json().get("terminalHints", [])
@@ -448,22 +470,21 @@ def test_hl_bootstrap_stale_signal_hint_clarifies_hl_signals_when_features_fresh
 
 def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(redis_ops):
     """Very old hl:features updated_ts_ms should surface stale_features, not conflate with signal age."""
-    frozen_s = 1_800_000_000.0
-    now_ms = int(frozen_s * 1000)
+    frozen_ms = 1_800_000_000_000
     redis_ops.string_set(
         "hl:features:BTC:latest",
         json.dumps(
             {
                 "symbol": "BTC",
                 "mark_px": 65000.0,
-                "updated_ts_ms": now_ms - 200_000,
+                "updated_ts_ms": frozen_ms - 200_000,
             }
         ),
     )
     redis_ops.stream_add(
         "hl:signals:BTC",
         {
-            "exchange_ts": str(now_ms),
+            "exchange_ts": str(frozen_ms),
             "setup_id": "hl_trend_continuation",
             "side": "LONG",
             "confidence": "0.7",
@@ -472,17 +493,15 @@ def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(redis_ops):
     )
     redis_ops.string_set("system:data_stale", "0")
     redis_ops.string_set("hl:kill_switch", "0")
+    _override(
+        ops=redis_ops,
+        symbols=["BTC", "ETH"],
+        remote=_FakeHLRemoteInfo(),
+        now_ms=frozen_ms,
+    )
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch("dashboard_api.routes.hyperliquid.time.time", return_value=frozen_s), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_candles", return_value=[]
-    ):
-        client = TestClient(app)
-        response = client.get("/api/hl/bootstrap?symbol=BTC")
+    client = TestClient(app)
+    response = client.get("/api/hl/bootstrap?symbol=BTC")
 
     assert response.status_code == 200
     hints = response.json().get("terminalHints", [])
@@ -494,25 +513,20 @@ def test_hl_bootstrap_stale_features_hint_when_feature_snapshot_aged(redis_ops):
 
 def test_hl_manual_order_fills_in_paper_mode(redis_ops):
     _seed_hl_data(redis_ops)
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
 
-    with patch("dashboard_api.routes.hyperliquid._get_redis_ops", return_value=redis_ops), patch(
-        "dashboard_api.routes.hyperliquid._load_symbols",
-        return_value=["BTC", "ETH"],
-    ), patch("dashboard_api.routes.hyperliquid._fetch_remote_order_book", return_value=None), patch(
-        "dashboard_api.routes.hyperliquid._fetch_remote_mid", return_value=None
-    ):
-        client = TestClient(app)
-        response = client.post(
-            "/api/hl/orders",
-            json={
-                "symbol": "BTC",
-                "side": "buy",
-                "orderType": "market",
-                "size": 0.05,
-                "leverage": 3,
-                "mode": "paper",
-            },
-        )
+    client = TestClient(app)
+    response = client.post(
+        "/api/hl/orders",
+        json={
+            "symbol": "BTC",
+            "side": "buy",
+            "orderType": "market",
+            "size": 0.05,
+            "leverage": 3,
+            "mode": "paper",
+        },
+    )
 
     assert response.status_code == 200
     data = response.json()

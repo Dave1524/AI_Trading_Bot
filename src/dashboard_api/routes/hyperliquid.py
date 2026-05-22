@@ -17,16 +17,20 @@ import json
 import time
 import uuid
 from collections import defaultdict
-from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
-import requests
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from dashboard_api.deps import get_redis_ops
+from dashboard_api.deps import (
+    get_clock_ms,
+    get_hl_remote_info,
+    get_hl_symbol_source,
+    get_redis_ops,
+)
+from dashboard_api.hl_remote_info import HLRemoteInfo
 from redis_layer.keys import (
     hl_circuit_breaker_state,
     hl_features,
@@ -41,23 +45,15 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
-from venues.hyperliquid.config import HLConfig, load_hl_config
 
 router = APIRouter()
 
-_DEFAULT_SYMBOLS = ["BTC", "ETH"]
 _DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h"]
 # HL terminal status uses feature snapshot freshness, not system:data_stale (Polymarket pipeline).
 # Redis persists across container restarts; poly staleness was incorrectly halting the HL UI.
 HL_FEATURE_STALE_MS = 120_000
 # Signal age (seconds) above which the terminal shows a stale-signal hint.
 HL_STALE_SIGNAL_AGE_SEC = 120.0
-_TIMEFRAME_TO_MS = {
-    "1m": 60_000,
-    "5m": 5 * 60_000,
-    "15m": 15 * 60_000,
-    "1h": 60 * 60_000,
-}
 _MANUAL_ORDERS: dict[str, dict[str, Any]] = {}
 _MANUAL_ORDERS_LOCK = Lock()
 
@@ -70,31 +66,6 @@ class HLOrderRequest(BaseModel):
     leverage: float = Field(default=1.0, gt=0)
     mode: Literal["paper", "live"] = "paper"
     limitPrice: float | None = Field(default=None, gt=0)
-
-
-def _hl_config_paths() -> list[Path]:
-    """Paths to try for hyperliquid.yaml (cwd-relative and project-root from this file)."""
-    here = Path(__file__).resolve()
-    # dashboard_api/routes/hyperliquid.py -> project root = here.parent.parent.parent
-    project_root = here.parent.parent.parent
-    return [
-        Path("config/hyperliquid.yaml"),
-        project_root / "config" / "hyperliquid.yaml",
-    ]
-
-
-def _load_hl_config_safe() -> HLConfig | None:
-    for path in _hl_config_paths():
-        try:
-            if path.exists():
-                return load_hl_config(str(path))
-        except Exception:
-            continue
-    return None
-
-
-def _get_redis_ops() -> RedisOperations | None:
-    return get_redis_ops()
 
 
 def _safe_float(value: Any) -> float | None:
@@ -134,15 +105,7 @@ def _stream_entries(ops: RedisOperations | None, key: str, count: int) -> list[t
         return []
 
 
-def _load_symbols() -> list[str]:
-    cfg = _load_hl_config_safe()
-    if cfg and cfg.symbols:
-        return [symbol.upper() for symbol in cfg.symbols]
-    return list(_DEFAULT_SYMBOLS)
-
-
-def _ensure_symbol(symbol: str | None) -> str:
-    symbols = _load_symbols()
+def _ensure_symbol(symbol: str | None, symbols: list[str]) -> str:
     if not symbol:
         return symbols[0]
     normalized = symbol.upper()
@@ -168,10 +131,15 @@ def _hl_feed_stale(feature_snapshot: dict[str, Any], now_ms: int) -> bool:
     return (now_ms - updated) > HL_FEATURE_STALE_MS
 
 
-def _load_candles(symbol: str, timeframe: str, limit: int, ops: RedisOperations | None = None) -> list[dict[str, Any]]:
-    active_ops = ops or _get_redis_ops()
+def _load_candles(
+    symbol: str,
+    timeframe: str,
+    limit: int,
+    ops: RedisOperations | None,
+    remote: HLRemoteInfo,
+) -> list[dict[str, Any]]:
     candles: list[dict[str, Any]] = []
-    for _, fields in reversed(_stream_entries(active_ops, hl_stream(symbol, "candle"), count=max(limit * 8, 64))):
+    for _, fields in reversed(_stream_entries(ops, hl_stream(symbol, "candle"), count=max(limit * 8, 64))):
         if fields.get("timeframe") != timeframe:
             continue
         exchange_ts = _safe_int(fields.get("exchange_ts"))
@@ -196,152 +164,17 @@ def _load_candles(symbol: str, timeframe: str, limit: int, ops: RedisOperations 
     if len(candles) >= min(limit, 20):
         return candles
 
-    remote_candles = _fetch_remote_candles(symbol, timeframe, limit)
+    remote_candles = remote.fetch_candles(symbol, timeframe, limit)
     return remote_candles or candles
 
 
-def _fetch_remote_candles(symbol: str, timeframe: str, limit: int) -> list[dict[str, Any]]:
-    """Fetch candles from Info API candleSnapshot. Docs: Candle snapshot (type=candleSnapshot, req: coin, interval, startTime, endTime). Response: list of {t,o,h,l,c,v,s,i,n,T}."""
-    cfg = _load_hl_config_safe()
-    if cfg is None:
-        return []
-
-    interval_ms = _TIMEFRAME_TO_MS.get(timeframe)
-    if interval_ms is None:
-        return []
-
-    end_time = int(time.time() * 1000)
-    start_time = end_time - (interval_ms * limit)
-
-    try:
-        response = requests.post(
-            cfg.api_url,
-            json={
-                "type": "candleSnapshot",
-                "req": {
-                    "coin": symbol,
-                    "interval": timeframe,
-                    "startTime": start_time,
-                    "endTime": end_time,
-                },
-            },
-            headers=_HL_INFO_HEADERS,
-            timeout=10,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError):
-        return []
-
-    if not isinstance(payload, list):
-        return []
-
-    candles: list[dict[str, Any]] = []
-    for item in payload:
-        if not isinstance(item, dict):
-            continue
-        exchange_ts = _safe_int(item.get("t"))
-        open_px = _safe_float(item.get("o"))
-        high_px = _safe_float(item.get("h"))
-        low_px = _safe_float(item.get("l"))
-        close_px = _safe_float(item.get("c"))
-        volume = _safe_float(item.get("v")) or 0.0
-        if None in (exchange_ts, open_px, high_px, low_px, close_px):
-            continue
-        candles.append(
-            {
-                "time": exchange_ts,
-                "open": open_px,
-                "high": high_px,
-                "low": low_px,
-                "close": close_px,
-                "volume": volume,
-            }
-        )
-
-    return candles[-limit:]
-
-
-# Request headers required by Hyperliquid Info API (Content-Type: application/json)
-_HL_INFO_HEADERS = {"Content-Type": "application/json"}
-
-
-def _fetch_remote_mid(symbol: str) -> float | None:
-    """Fetch mid from Info API allMids. Docs: Retrieve mids for all coins (type=allMids)."""
-    cfg = _load_hl_config_safe()
-    if cfg is None:
-        return None
-    try:
-        response = requests.post(
-            cfg.api_url,
-            json={"type": "allMids"},
-            headers=_HL_INFO_HEADERS,
-            timeout=5,
-        )
-        response.raise_for_status()
-        data = response.json()
-    except (requests.RequestException, ValueError):
-        return None
-    if isinstance(data, dict) and symbol in data:
-        return _safe_float(data[symbol])
-    return None
-
-
-def _fetch_remote_order_book(symbol: str) -> dict[str, Any] | None:
-    """Fetch L2 from Info API l2Book. Docs: L2 book snapshot (type=l2Book, coin). Response: levels[0]=bids, levels[1]=asks, px/sz/n."""
-    cfg = _load_hl_config_safe()
-    if cfg is None:
-        return None
-    try:
-        response = requests.post(
-            cfg.api_url,
-            json={"type": "l2Book", "coin": symbol},
-            headers=_HL_INFO_HEADERS,
-            timeout=5,
-        )
-        response.raise_for_status()
-        data = response.json()
-    except (requests.RequestException, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    levels = data.get("levels") or [[], []]
-    # Hyperliquid REST: levels[0]=bids, levels[1]=asks; each item { "px": str, "sz": str, "n": int }
-    def from_rest(side: list) -> list[list[float]]:
-        out: list[list[float]] = []
-        for item in (side or [])[:12]:
-            if isinstance(item, dict):
-                px = _safe_float(item.get("px"))
-                sz = _safe_float(item.get("sz"))
-                if px is not None and sz is not None:
-                    out.append([px, sz])
-            elif isinstance(item, (list, tuple)) and len(item) >= 2:
-                px, sz = _safe_float(item[0]), _safe_float(item[1])
-                if px is not None and sz is not None:
-                    out.append([px, sz])
-        return out
-    bids = from_rest(levels[0] if isinstance(levels, (list, tuple)) and len(levels) > 0 else [])
-    asks = from_rest(levels[1] if isinstance(levels, (list, tuple)) and len(levels) > 1 else [])
-    best_bid = bids[0][0] if bids else None
-    best_ask = asks[0][0] if asks else None
-    spread = (best_ask - best_bid) if best_bid is not None and best_ask is not None else None
-    spread_bps = ((spread / best_bid) * 10_000) if spread is not None and best_bid else None
-
-    def _normalize_side(lev: list[list[float]]) -> list[dict[str, float]]:
-        return [{"price": p, "size": s, "total": s} for p, s in lev]
-
-    return {
-        "bids": _normalize_side(bids),
-        "asks": _normalize_side(asks),
-        "spread": spread,
-        "spreadBps": spread_bps,
-        "lastUpdated": _safe_int(data.get("time")) or int(time.time() * 1000),
-    }
-
-
-def _load_order_book(ops: RedisOperations | None, symbol: str) -> dict[str, Any]:
+def _load_order_book(
+    ops: RedisOperations | None,
+    symbol: str,
+    remote: HLRemoteInfo,
+) -> dict[str, Any]:
     # Prefer REST so order book and price match the exchange (e.g. app.hyperliquid.xyz)
-    rest_book = _fetch_remote_order_book(symbol)
+    rest_book = remote.fetch_order_book(symbol)
     if rest_book is not None:
         return rest_book
     entries = _stream_entries(ops, hl_stream(symbol, "l2book"), count=1)
@@ -398,11 +231,15 @@ def _load_recent_trades(ops: RedisOperations | None, symbol: str, limit: int = 2
     return trades
 
 
-def _latest_signal(ops: RedisOperations | None, symbol: str, feature_snapshot: dict[str, Any]) -> dict[str, Any]:
+def _latest_signal(
+    ops: RedisOperations | None,
+    symbol: str,
+    feature_snapshot: dict[str, Any],
+    now_ms: int,
+) -> dict[str, Any]:
     entry = _stream_entries(ops, hl_signals(symbol), count=1)
     fields = entry[0][1] if entry else {}
     updated_ts = feature_snapshot.get("updated_ts_ms")
-    now_ms = int(time.time() * 1000)
     metrics = _load_monitoring_metrics(ops)
     return {
         "setupId": fields.get("setup_id"),
@@ -410,7 +247,7 @@ def _latest_signal(ops: RedisOperations | None, symbol: str, feature_snapshot: d
         "confidence": _safe_float(fields.get("confidence")),
         "signalAgeSec": ((now_ms - int(fields.get("exchange_ts"))) / 1000.0) if fields and fields.get("exchange_ts") else None,
         "feedLatencyMs": (now_ms - int(updated_ts)) if updated_ts is not None else None,
-        "riskState": "halted" if _is_halted(ops, feature_snapshot) else "ready",
+        "riskState": "halted" if _is_halted(ops, feature_snapshot, now_ms) else "ready",
         "executionStatus": "monitoring",
         "regime": "trend" if _safe_float(feature_snapshot.get("adx_1m")) and (_safe_float(feature_snapshot.get("adx_1m")) or 0) > 25 else "range",
         "metrics": {
@@ -740,9 +577,12 @@ def _load_monitoring_metrics(ops: RedisOperations | None) -> dict[str, str]:
         return {}
 
 
-def _is_halted(ops: RedisOperations | None, feature_snapshot: dict[str, Any]) -> bool:
+def _is_halted(
+    ops: RedisOperations | None,
+    feature_snapshot: dict[str, Any],
+    now_ms: int,
+) -> bool:
     """HL automation halted: kill switch or HL feature feed stale (not Polymarket system:data_stale)."""
-    now_ms = int(time.time() * 1000)
     if _hl_feed_stale(feature_snapshot, now_ms):
         return True
     if ops is None:
@@ -769,7 +609,11 @@ def _hl_halt_warning(
     return f"{kill_reason} ({detail})"
 
 
-def _system_status(ops: RedisOperations | None, feature_snapshot: dict[str, Any]) -> dict[str, Any]:
+def _system_status(
+    ops: RedisOperations | None,
+    feature_snapshot: dict[str, Any],
+    now_ms: int,
+) -> dict[str, Any]:
     metrics = _load_monitoring_metrics(ops)
     poly_stale = False
     kill_switch = False
@@ -784,7 +628,6 @@ def _system_status(ops: RedisOperations | None, feature_snapshot: dict[str, Any]
         except Exception:
             poly_stale = True
     updated_ts = _safe_int(feature_snapshot.get("updated_ts_ms"))
-    now_ms = int(time.time() * 1000)
     hl_feed_stale = _hl_feed_stale(feature_snapshot, now_ms)
     stale = hl_feed_stale
     return {
@@ -963,25 +806,30 @@ def _account(symbol: str, position: dict[str, Any] | None, system_status: dict[s
     }
 
 
-def _build_snapshot(symbol: str) -> dict[str, Any]:
-    ops = _get_redis_ops()
-    candles_1m = _load_candles(symbol, "1m", limit=1440, ops=ops)
+def _build_snapshot(
+    symbol: str,
+    ops: RedisOperations | None,
+    symbols: list[str],
+    remote: HLRemoteInfo,
+    now_ms: int,
+) -> dict[str, Any]:
+    candles_1m = _load_candles(symbol, "1m", 1440, ops, remote)
     feature_snapshot = _latest_feature_snapshot(ops, symbol)
-    system_status = _system_status(ops, feature_snapshot)
-    order_book = _load_order_book(ops, symbol)
+    system_status = _system_status(ops, feature_snapshot, now_ms)
+    order_book = _load_order_book(ops, symbol, remote)
     # Use REST-derived price so display matches exchange (e.g. app.hyperliquid.xyz).
     # Prefer: REST order book mid > REST allMids > oracle_px > mark_px (oracle correct when WS mark wrong).
     rest_mid: float | None = None
     if order_book.get("bids") and order_book.get("asks"):
         rest_mid = (order_book["bids"][0]["price"] + order_book["asks"][0]["price"]) / 2.0
-    rest_mid_fallback = _fetch_remote_mid(symbol) if rest_mid is None else None
+    rest_mid_fallback = remote.fetch_mid(symbol) if rest_mid is None else None
     oracle_px = _safe_float(feature_snapshot.get("oracle_px"))
     mark_px = _safe_float(feature_snapshot.get("mark_px"))
     display_price = rest_mid if rest_mid is not None else rest_mid_fallback or oracle_px or mark_px
     trades, fill_counts = _scan_hl_trade_logs(ops, symbol, limit=25)
     recent_trades = _load_recent_trades(ops, symbol)
     position = _current_position(symbol, display_price or mark_px, trades)
-    signals = _latest_signal(ops, symbol, feature_snapshot)
+    signals = _latest_signal(ops, symbol, feature_snapshot, now_ms)
     metrics = _load_monitoring_metrics(ops)
     terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)
     manual_orders = _manual_orders(symbol)
@@ -991,7 +839,7 @@ def _build_snapshot(symbol: str) -> dict[str, Any]:
     account = _account(symbol, position, system_status, trades)
     return {
         "symbol": symbol,
-        "symbols": _load_symbols(),
+        "symbols": list(symbols),
         "timeframes": list(_DEFAULT_TIMEFRAMES),
         "topBar": _top_bar(symbol, feature_snapshot, candles_1m, system_status, display_price=display_price),
         "market": {
@@ -1018,8 +866,14 @@ def _build_snapshot(symbol: str) -> dict[str, Any]:
 
 
 @router.get("/hl/bootstrap")
-def get_hl_bootstrap(symbol: str | None = Query(default=None)) -> dict[str, Any]:
-    return _build_snapshot(_ensure_symbol(symbol))
+def get_hl_bootstrap(
+    symbol: str | None = Query(default=None),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    remote: HLRemoteInfo = Depends(get_hl_remote_info),
+    now_ms: int = Depends(get_clock_ms),
+) -> dict[str, Any]:
+    return _build_snapshot(_ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
 
 
 @router.get("/hl/market/{symbol}/candles")
@@ -1027,21 +881,31 @@ def get_hl_market_candles(
     symbol: str,
     timeframe: str = Query(default="1m", pattern="^(1m|5m|15m|1h)$"),
     limit: int = Query(default=300, ge=10, le=2000),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    remote: HLRemoteInfo = Depends(get_hl_remote_info),
+    now_ms: int = Depends(get_clock_ms),
 ) -> dict[str, Any]:
-    normalized = _ensure_symbol(symbol)
-    candles = _load_candles(normalized, timeframe, limit)
+    normalized = _ensure_symbol(symbol, symbols)
+    candles = _load_candles(normalized, timeframe, limit, ops, remote)
     return {
         "symbol": normalized,
         "timeframe": timeframe,
         "candles": candles,
         "count": len(candles),
-        "lastUpdated": int(time.time() * 1000),
+        "lastUpdated": now_ms,
     }
 
 
 @router.get("/hl/account")
-def get_hl_account(symbol: str | None = Query(default=None)) -> dict[str, Any]:
-    snapshot = _build_snapshot(_ensure_symbol(symbol))
+def get_hl_account(
+    symbol: str | None = Query(default=None),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    remote: HLRemoteInfo = Depends(get_hl_remote_info),
+    now_ms: int = Depends(get_clock_ms),
+) -> dict[str, Any]:
+    snapshot = _build_snapshot(_ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
     return {
         "account": snapshot["account"],
         "position": snapshot["position"],
@@ -1050,8 +914,11 @@ def get_hl_account(symbol: str | None = Query(default=None)) -> dict[str, Any]:
 
 
 @router.get("/hl/open-orders")
-def get_hl_open_orders(symbol: str | None = Query(default=None)) -> dict[str, Any]:
-    normalized = _ensure_symbol(symbol) if symbol else None
+def get_hl_open_orders(
+    symbol: str | None = Query(default=None),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+) -> dict[str, Any]:
+    normalized = _ensure_symbol(symbol, symbols) if symbol else None
     orders = [order for order in _manual_orders(normalized) if order["status"] in {"open", "pending"}]
     return {"orders": orders, "count": len(orders)}
 
@@ -1060,17 +927,26 @@ def get_hl_open_orders(symbol: str | None = Query(default=None)) -> dict[str, An
 def get_hl_event_log(
     symbol: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    remote: HLRemoteInfo = Depends(get_hl_remote_info),
+    now_ms: int = Depends(get_clock_ms),
 ) -> dict[str, Any]:
-    snapshot = _build_snapshot(_ensure_symbol(symbol))
+    snapshot = _build_snapshot(_ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
     events = snapshot["eventLog"][:limit]
     return {"events": events, "count": len(events)}
 
 
 @router.post("/hl/orders")
-def create_hl_order(order: HLOrderRequest) -> dict[str, Any]:
-    symbol = _ensure_symbol(order.symbol)
-    snapshot = _build_snapshot(symbol)
-    now_ms = int(time.time() * 1000)
+def create_hl_order(
+    order: HLOrderRequest,
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    remote: HLRemoteInfo = Depends(get_hl_remote_info),
+    now_ms: int = Depends(get_clock_ms),
+) -> dict[str, Any]:
+    symbol = _ensure_symbol(order.symbol, symbols)
+    snapshot = _build_snapshot(symbol, ops, symbols, remote, now_ms)
     market_price = snapshot["topBar"]["price"]
     if order.mode == "live":
         raise HTTPException(status_code=400, detail="Live manual orders are not enabled")
@@ -1101,7 +977,10 @@ def create_hl_order(order: HLOrderRequest) -> dict[str, Any]:
 
 
 @router.post("/hl/orders/{order_id}/cancel")
-def cancel_hl_order(order_id: str) -> dict[str, Any]:
+def cancel_hl_order(
+    order_id: str,
+    now_ms: int = Depends(get_clock_ms),
+) -> dict[str, Any]:
     with _MANUAL_ORDERS_LOCK:
         order = _MANUAL_ORDERS.get(order_id)
         if order is None:
@@ -1109,25 +988,31 @@ def cancel_hl_order(order_id: str) -> dict[str, Any]:
         if order["status"] not in {"open", "pending"}:
             raise HTTPException(status_code=409, detail=f"Order {order_id!r} is already {order['status']}")
         order["status"] = "cancelled"
-        order["updatedAt"] = int(time.time() * 1000)
+        order["updatedAt"] = now_ms
         _MANUAL_ORDERS[order_id] = order
         return order
 
 
 @router.get("/hl/status")
-def get_hl_status(symbol: str | None = Query(default=None)) -> dict[str, Any]:
+def get_hl_status(
+    symbol: str | None = Query(default=None),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    now_ms: int = Depends(get_clock_ms),
+) -> dict[str, Any]:
     """System status: halted/active, circuit breaker, feed latency."""
-    ops = _get_redis_ops()
-    sym = _ensure_symbol(symbol) if symbol else _load_symbols()[0]
+    sym = _ensure_symbol(symbol, symbols) if symbol else symbols[0]
     feature_snapshot = _latest_feature_snapshot(ops, sym)
-    return _system_status(ops, feature_snapshot)
+    return _system_status(ops, feature_snapshot, now_ms)
 
 
 @router.get("/hl/meta")
-def get_hl_meta() -> dict[str, Any]:
+def get_hl_meta(
+    symbols: list[str] = Depends(get_hl_symbol_source),
+) -> dict[str, Any]:
     """Asset metadata: tracked symbols, supported timeframes, config."""
     return {
-        "symbols": _load_symbols(),
+        "symbols": list(symbols),
         "timeframes": list(_DEFAULT_TIMEFRAMES),
         "paperMode": True,
         "liveModeEnabled": False,
@@ -1154,9 +1039,9 @@ def _get_hl_db() -> DatabaseManager | None:
 def get_hl_fills(
     since_ts: int | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
+    ops: RedisOperations | None = Depends(get_redis_ops),
 ) -> list[dict]:
     """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper)."""
-    ops = _get_redis_ops()
     db = _get_hl_db()
     db_rows: list[dict[str, Any]] = []
     if db is not None:
@@ -1174,9 +1059,9 @@ def get_hl_fills(
 @router.get("/hl/fills/summary")
 def get_hl_fills_summary(
     since_ts: int | None = Query(default=None),
+    ops: RedisOperations | None = Depends(get_redis_ops),
 ) -> dict:
     """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
-    ops = _get_redis_ops()
     db = _get_hl_db()
     db_rows: list[dict[str, Any]] = []
     if db is not None:
@@ -1199,14 +1084,21 @@ def get_hl_fills_summary(
 
 
 @router.get("/hl/stream")
-async def hl_stream_snapshot(request: Request, symbol: str | None = Query(default=None)) -> StreamingResponse:
-    normalized = _ensure_symbol(symbol)
+async def hl_stream_snapshot(
+    request: Request,
+    symbol: str | None = Query(default=None),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    remote: HLRemoteInfo = Depends(get_hl_remote_info),
+) -> StreamingResponse:
+    normalized = _ensure_symbol(symbol, symbols)
 
     async def event_generator() -> Any:
         while True:
             if await request.is_disconnected():
                 break
-            payload = json.dumps(_build_snapshot(normalized))
+            now_ms = int(time.time() * 1000)
+            payload = json.dumps(_build_snapshot(normalized, ops, symbols, remote, now_ms))
             yield f"event: snapshot\ndata: {payload}\n\n"
             await asyncio.sleep(1.5)
 

@@ -1196,3 +1196,37 @@ Shared test-only factories. Pytest's default `python_files = test_*.py` collecto
 - `make_trade_logs(n_wins: int, n_losses: int, *, base_ts: float = 1_700_000_000.0) → list[TradeLog]` — evenly interleaved wins/losses so hold-out validation splits get representative class balance.
 
 Redis-ops setup boilerplate (`_make_redis_ops`, `make_redis_ops`, `_make_ops`, `_make_redis_and_ops`) previously duplicated across 14 test files has been removed — all tests now consume the existing `redis_ops` / `redis_client` / `fake_redis_server` fixtures from `tests/conftest.py`.
+
+## src/dashboard_api/deps.py  [2026-05-22 — Audit #9 HL routes DI]
+Three new FastAPI dependency providers + `_load_hl_config_safe` migrated here (was in `routes/hyperliquid.py`). `get_redis_client` / `get_redis_ops` unchanged.
+- `get_hl_symbol_source() → list[str]` — uppercased HL symbols from `config/hyperliquid.yaml`; falls back to `["BTC", "ETH"]` when config missing.
+- `get_hl_remote_info() → HLRemoteInfo` — constructs the REST client with the loaded HL config (or `None` → no-op client).
+- `get_clock_ms() → int` — wall-clock ms; override via `app.dependency_overrides[get_clock_ms]` to freeze time in tests.
+
+## src/dashboard_api/hl_remote_info.py  [2026-05-22 — Audit #9 HL routes DI]
+`class HLRemoteInfo(config: HLConfig | None)` — REST client for the Hyperliquid Info API (`l2Book` / `allMids` / `candleSnapshot`). All three methods return empty/None when `config is None`.
+- `fetch_order_book(symbol: str) → dict[str, Any] | None` — bids/asks normalized to `{price, size, total}`, with `spread`, `spreadBps`, `lastUpdated`.
+- `fetch_mid(symbol: str) → float | None` — coin mid from `allMids`.
+- `fetch_candles(symbol: str, timeframe: str, limit: int) → list[dict[str, Any]]` — OHLCV; `timeframe` must be one of `1m | 5m | 15m | 1h`.
+
+## src/dashboard_api/routes/hyperliquid.py  [2026-05-22 — Audit #9 HL routes DI]
+All 11 route handlers now declare `ops` / `symbols` / `remote` / `now_ms` via `Depends(...)` (subset per route), matching the pattern already used by `routes/lifecycle.py`, `routes/risk.py`, `routes/executor_metrics.py`, `routes/strategist.py`. Public response shapes unchanged.
+- `GET /api/hl/bootstrap` / `account` / `event-log` — full quartet (`ops`, `symbols`, `remote`, `now_ms`).
+- `GET /api/hl/market/{symbol}/candles` — same quartet; `lastUpdated` now reads `now_ms` (was `int(time.time() * 1000)` inline).
+- `GET /api/hl/status` — `ops`, `symbols`, `now_ms` (no remote needed).
+- `GET /api/hl/meta` / `open-orders` — `symbols` only.
+- `POST /api/hl/orders` — full quartet; order `createdAt` / `updatedAt` use injected `now_ms`.
+- `POST /api/hl/orders/{order_id}/cancel` — `now_ms` only.
+- `GET /api/hl/fills` / `fills/summary` — `ops` only.
+- `GET /api/hl/stream` (SSE) — `ops`, `symbols`, `remote` injected once at request time; generator computes `now_ms` per tick.
+**Removed (private shims and helpers folded into the dependency providers / `HLRemoteInfo`):**
+- `_get_redis_ops()`, `_load_symbols()`, `_fetch_remote_order_book()`, `_fetch_remote_mid()`, `_fetch_remote_candles()`, `_load_hl_config_safe()`, `_hl_config_paths()`, `_HL_INFO_HEADERS`, `_TIMEFRAME_TO_MS`, `_DEFAULT_SYMBOLS`.
+**Helper-signature changes (callers all in-module):**
+- `_ensure_symbol(symbol: str | None, symbols: list[str]) → str` (was `(symbol)`).
+- `_build_snapshot(symbol, ops, symbols, remote, now_ms)` (was `(symbol)`).
+- `_load_candles(symbol, timeframe, limit, ops, remote)` — `ops` now required (was `ops=None`), `remote` added.
+- `_load_order_book(ops, symbol, remote)` — `remote` added.
+- `_latest_signal(ops, symbol, feature_snapshot, now_ms)` — `now_ms` added.
+- `_is_halted(ops, feature_snapshot, now_ms)` — `now_ms` added.
+- `_system_status(ops, feature_snapshot, now_ms)` — `now_ms` added.
+Tests inject fakes via `app.dependency_overrides`; `tests/unit/test_hl_dashboard_api.py` contains zero `@patch` / `mock.patch` calls.
