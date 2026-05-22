@@ -1,69 +1,54 @@
+import { apiGet, apiPost } from './client'
+import {
+  hlAccountResponseSchema,
+  hlBootstrapResponseSchema,
+  hlCandleResponseSchema,
+  hlEventLogResponseSchema,
+  hlOpenOrdersResponseSchema,
+  hlOpenOrderSchema,
+  hlSnapshotResponseSchema,
+} from '../schemas/hyperliquid'
 import type {
-  HLAccountResponse,
-  HLBootstrapResponse,
-  HLCandleResponse,
-  HLEventLogResponse,
-  HLOpenOrdersResponse,
   HLOrderRequest,
-  HLOpenOrder,
   HLSnapshotResponse,
   HLTimeframe,
-} from '../types/hyperliquid'
+} from '../schemas/hyperliquid'
 
 const API_BASE = '/api'
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, init)
-  if (!response.ok) {
-    const detail = await response.text().catch(() => response.statusText)
-    throw new Error(detail || `Request failed with ${response.status}`)
-  }
-  return response.json() as Promise<T>
-}
+export const getHLBootstrap = (symbol: string) =>
+  apiGet(`/hl/bootstrap?${new URLSearchParams({ symbol })}`, hlBootstrapResponseSchema)
 
-export function getHLBootstrap(symbol: string) {
-  const params = new URLSearchParams({ symbol })
-  return request<HLBootstrapResponse>(`/hl/bootstrap?${params.toString()}`)
-}
+export const getHLCandles = (symbol: string, timeframe: HLTimeframe) =>
+  apiGet(`/hl/market/${symbol}/candles?${new URLSearchParams({ timeframe })}`, hlCandleResponseSchema)
 
-export function getHLCandles(symbol: string, timeframe: HLTimeframe) {
-  const params = new URLSearchParams({ timeframe })
-  return request<HLCandleResponse>(`/hl/market/${symbol}/candles?${params.toString()}`)
-}
+export const getHLAccount = (symbol: string) =>
+  apiGet(`/hl/account?${new URLSearchParams({ symbol })}`, hlAccountResponseSchema)
 
-export function getHLAccount(symbol: string) {
-  const params = new URLSearchParams({ symbol })
-  return request<HLAccountResponse>(`/hl/account?${params.toString()}`)
-}
+export const getHLOpenOrders = (symbol: string) =>
+  apiGet(`/hl/open-orders?${new URLSearchParams({ symbol })}`, hlOpenOrdersResponseSchema)
 
-export function getHLOpenOrders(symbol: string) {
-  const params = new URLSearchParams({ symbol })
-  return request<HLOpenOrdersResponse>(`/hl/open-orders?${params.toString()}`)
-}
+export const getHLEventLog = (symbol: string) =>
+  apiGet(`/hl/event-log?${new URLSearchParams({ symbol })}`, hlEventLogResponseSchema)
 
-export function getHLEventLog(symbol: string) {
-  const params = new URLSearchParams({ symbol })
-  return request<HLEventLogResponse>(`/hl/event-log?${params.toString()}`)
-}
+export const createHLOrder = (payload: HLOrderRequest) =>
+  apiPost('/hl/orders', payload, hlOpenOrderSchema)
 
-export function createHLOrder(payload: HLOrderRequest) {
-  return request<HLOpenOrder>('/hl/orders', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-}
+export const cancelHLOrder = (orderId: string) =>
+  apiPost(`/hl/orders/${orderId}/cancel`, undefined, hlOpenOrderSchema)
 
-export function cancelHLOrder(orderId: string) {
-  return request<HLOpenOrder>(`/hl/orders/${orderId}/cancel`, { method: 'POST' })
-}
-
-export function createHLStream(symbol: string, onSnapshot: (snapshot: HLSnapshotResponse) => void) {
-  const params = new URLSearchParams({ symbol })
-  const source = new EventSource(`${API_BASE}/hl/stream?${params.toString()}`)
+export function createHLStream(
+  symbol: string,
+  onSnapshot: (snapshot: HLSnapshotResponse) => void,
+) {
+  const source = new EventSource(`${API_BASE}/hl/stream?${new URLSearchParams({ symbol })}`)
   source.addEventListener('snapshot', (event) => {
-    const data = JSON.parse((event as MessageEvent<string>).data) as HLSnapshotResponse
-    onSnapshot(data)
+    const raw = (event as MessageEvent<string>).data
+    try {
+      onSnapshot(hlSnapshotResponseSchema.parse(JSON.parse(raw)))
+    } catch (error) {
+      console.error('HL snapshot schema mismatch — skipping tick', error)
+    }
   })
   return source
 }

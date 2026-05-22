@@ -29,7 +29,7 @@ import {
   useSignalStore,
   useTradesStore,
 } from '../stores/hyperliquid'
-import type { HLCandle, HLOrderBookLevel, HLOpenOrder, HLTimeframe } from '../types/hyperliquid'
+import type { HLCandle, HLOrderBookLevel, HLOpenOrder, HLTimeframe } from '../schemas/hyperliquid'
 
 const timeframeOptions: HLTimeframe[] = ['1m', '5m', '15m', '1h']
 const mobilePanels = [

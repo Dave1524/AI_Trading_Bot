@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { applyHyperliquidSnapshot, resetHyperliquidStores, useAccountStore, useMarketStore, useSessionStore, useSignalStore, useTradesStore } from './hyperliquid'
-import type { HLSnapshotResponse } from '../types/hyperliquid'
+import type { HLSnapshotResponse } from '../schemas/hyperliquid'
 
 const snapshot: HLSnapshotResponse = {
   symbol: 'BTC',

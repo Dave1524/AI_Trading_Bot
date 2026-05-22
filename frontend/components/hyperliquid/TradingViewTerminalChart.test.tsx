@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { HLCandle, HLChartMarker } from '../../types/hyperliquid'
+import type { HLCandle, HLChartMarker } from '../../schemas/hyperliquid'
 import { TradingViewTerminalChart } from './TradingViewTerminalChart'
 
 // Mock lightweight-charts since jsdom has no canvas

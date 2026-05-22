@@ -15,7 +15,7 @@ import type {
   HLTerminalHint,
   HLTimeframe,
   HLTopBarState,
-} from '../types/hyperliquid'
+} from '../schemas/hyperliquid'
 
 type ConnectionState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
 

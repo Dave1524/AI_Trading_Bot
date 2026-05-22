@@ -1,0 +1,283 @@
+import { z } from 'zod'
+
+import { hlTerminalHintSchema } from './hyperliquid-hints'
+
+export {
+  hlTerminalHintFillsSchema,
+  hlTerminalHintStaleSignalSchema,
+  hlTerminalHintStaleFeaturesSchema,
+  hlTerminalHintSchema,
+} from './hyperliquid-hints'
+export type {
+  HLTerminalHintFills,
+  HLTerminalHintStaleSignal,
+  HLTerminalHintStaleFeatures,
+  HLTerminalHint,
+} from './hyperliquid-hints'
+
+export const hlTimeframeSchema = z.union([
+  z.literal('1m'),
+  z.literal('5m'),
+  z.literal('15m'),
+  z.literal('1h'),
+])
+
+export const hlCandleSchema = z.object({
+  time: z.number(),
+  open: z.number(),
+  high: z.number(),
+  low: z.number(),
+  close: z.number(),
+  volume: z.number(),
+})
+
+export const hlTopBarStateSchema = z.object({
+  symbol: z.string(),
+  price: z.number().nullable(),
+  oraclePrice: z.number().nullable(),
+  change24hPct: z.number().nullable(),
+  change24hUsd: z.number().nullable(),
+  high24h: z.number().nullable(),
+  low24h: z.number().nullable(),
+  volume24h: z.number().nullable(),
+  openInterest: z.number().nullable(),
+  fundingRate: z.number().nullable(),
+  mode: z.union([z.literal('paper'), z.literal('live')]),
+  automationStatus: z.union([z.literal('active'), z.literal('halted')]),
+})
+
+export const hlMarketSnapshotSchema = z.object({
+  symbol: z.string(),
+  lastPrice: z.number().nullable(),
+  spreadBps: z.number().nullable(),
+  l2Imbalance: z.number().nullable(),
+  vwap1m: z.number().nullable(),
+  ema20: z.number().nullable(),
+  ema50: z.number().nullable(),
+  updatedTs: z.number().nullable(),
+})
+
+export const hlOrderBookLevelSchema = z.object({
+  price: z.number(),
+  size: z.number(),
+  total: z.number(),
+})
+
+export const hlOrderBookSchema = z.object({
+  bids: z.array(hlOrderBookLevelSchema),
+  asks: z.array(hlOrderBookLevelSchema),
+  spread: z.number().nullable(),
+  spreadBps: z.number().nullable(),
+  lastUpdated: z.number().nullable(),
+})
+
+export const hlRecentTradeSchema = z.object({
+  id: z.string(),
+  price: z.number(),
+  size: z.number(),
+  side: z.string(),
+  timestamp: z.number(),
+})
+
+export const hlSignalMetricsSchema = z.object({
+  spreadBps: z.number().nullable(),
+  l2Imbalance: z.number().nullable(),
+  riskUtilizationPct: z.number().nullable(),
+  executionQueue: z.number(),
+})
+
+export const hlSignalSummarySchema = z.object({
+  setupId: z.string().nullable(),
+  side: z.string().nullable(),
+  confidence: z.number().nullable(),
+  signalAgeSec: z.number().nullable(),
+  feedLatencyMs: z.number().nullable(),
+  riskState: z.string(),
+  executionStatus: z.string(),
+  regime: z.string(),
+  metrics: hlSignalMetricsSchema,
+})
+
+export const hlPositionStateSchema = z.object({
+  symbol: z.string(),
+  side: z.union([z.literal('long'), z.literal('short')]),
+  size: z.number(),
+  entryPrice: z.number(),
+  markPrice: z.number(),
+  unrealizedPnlUsd: z.number(),
+  unrealizedPnlPct: z.number(),
+  marginUsedUsd: z.number(),
+  leverage: z.number(),
+  lastUpdated: z.number(),
+  source: z.string(),
+})
+
+export const hlOpenOrderSchema = z.object({
+  orderId: z.string(),
+  symbol: z.string(),
+  side: z.union([z.literal('buy'), z.literal('sell')]),
+  orderType: z.union([z.literal('market'), z.literal('limit')]),
+  size: z.number(),
+  leverage: z.number(),
+  mode: z.union([z.literal('paper'), z.literal('live')]),
+  limitPrice: z.number().nullable(),
+  status: z.union([
+    z.literal('open'),
+    z.literal('pending'),
+    z.literal('filled'),
+    z.literal('cancelled'),
+    z.literal('rejected'),
+  ]),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  executedPrice: z.number().nullable(),
+  source: z.string(),
+})
+
+export const hlEventLogEntrySchema = z.object({
+  id: z.string(),
+  timestamp: z.number(),
+  kind: z.union([
+    z.literal('signal'),
+    z.literal('fill'),
+    z.literal('order'),
+    z.literal('system'),
+  ]),
+  level: z.union([
+    z.literal('info'),
+    z.literal('warn'),
+    z.literal('error'),
+    z.literal('success'),
+  ]),
+  title: z.string(),
+  detail: z.string(),
+  status: z.string().nullable(),
+})
+
+export const hlCircuitBreakerSchema = z.object({
+  active: z.boolean(),
+  reason: z.string().nullable(),
+  consecutiveRejects: z.number(),
+})
+
+export const hlSystemMetricsSchema = z.object({
+  signalsTotal: z.number(),
+  fillsTotal: z.number(),
+  rejectsTotal: z.number(),
+  feedLatencyMs: z.number().nullable(),
+})
+
+export const hlSystemStatusSchema = z.object({
+  automationStatus: z.union([z.literal('active'), z.literal('halted')]),
+  paperMode: z.boolean(),
+  liveModeEnabled: z.boolean(),
+  stale: z.boolean(),
+  polyDataStale: z.boolean().optional(),
+  hlFeedStale: z.boolean().optional(),
+  halted: z.boolean(),
+  warning: z.string().nullable(),
+  killSwitchActive: z.boolean(),
+  circuitBreaker: hlCircuitBreakerSchema,
+  metrics: hlSystemMetricsSchema,
+})
+
+export const hlChartMarkerSchema = z.object({
+  id: z.string(),
+  time: z.number(),
+  label: z.string(),
+  text: z.string(),
+  color: z.string(),
+})
+
+export const hlAccountStateSchema = z.object({
+  symbol: z.string(),
+  paperMode: z.boolean(),
+  liveModeEnabled: z.boolean(),
+  equityUsd: z.number(),
+  availableUsd: z.number(),
+  marginUsedUsd: z.number(),
+  unrealizedPnlUsd: z.number(),
+  realizedPnlUsd: z.number(),
+  openPositionCount: z.number(),
+  killSwitchActive: z.boolean(),
+  automationStatus: z.string(),
+})
+
+export const hlSnapshotResponseSchema = z.object({
+  symbol: z.string(),
+  symbols: z.array(z.string()),
+  timeframes: z.array(hlTimeframeSchema),
+  topBar: hlTopBarStateSchema,
+  market: hlMarketSnapshotSchema,
+  orderBook: hlOrderBookSchema,
+  recentTrades: z.array(hlRecentTradeSchema),
+  signals: hlSignalSummarySchema,
+  account: hlAccountStateSchema,
+  position: hlPositionStateSchema.nullable(),
+  openOrders: z.array(hlOpenOrderSchema),
+  eventLog: z.array(hlEventLogEntrySchema),
+  chartMarkers: z.array(hlChartMarkerSchema),
+  systemStatus: hlSystemStatusSchema,
+  terminalHints: z.array(hlTerminalHintSchema).optional(),
+})
+
+export const hlBootstrapResponseSchema = hlSnapshotResponseSchema
+
+export const hlCandleResponseSchema = z.object({
+  symbol: z.string(),
+  timeframe: hlTimeframeSchema,
+  candles: z.array(hlCandleSchema),
+  count: z.number(),
+  lastUpdated: z.number(),
+})
+
+export const hlAccountResponseSchema = z.object({
+  account: hlAccountStateSchema,
+  position: hlPositionStateSchema.nullable(),
+  systemStatus: hlSystemStatusSchema,
+})
+
+export const hlOpenOrdersResponseSchema = z.object({
+  orders: z.array(hlOpenOrderSchema),
+  count: z.number(),
+})
+
+export const hlEventLogResponseSchema = z.object({
+  events: z.array(hlEventLogEntrySchema),
+  count: z.number(),
+})
+
+export const hlOrderRequestSchema = z.object({
+  symbol: z.string(),
+  side: z.union([z.literal('buy'), z.literal('sell')]),
+  orderType: z.union([z.literal('market'), z.literal('limit')]),
+  size: z.number(),
+  leverage: z.number(),
+  mode: z.union([z.literal('paper'), z.literal('live')]),
+  limitPrice: z.number().optional(),
+})
+
+export type HLTimeframe = z.infer<typeof hlTimeframeSchema>
+export type HLCandle = z.infer<typeof hlCandleSchema>
+export type HLTopBarState = z.infer<typeof hlTopBarStateSchema>
+export type HLMarketSnapshot = z.infer<typeof hlMarketSnapshotSchema>
+export type HLOrderBookLevel = z.infer<typeof hlOrderBookLevelSchema>
+export type HLOrderBook = z.infer<typeof hlOrderBookSchema>
+export type HLRecentTrade = z.infer<typeof hlRecentTradeSchema>
+export type HLSignalMetrics = z.infer<typeof hlSignalMetricsSchema>
+export type HLSignalSummary = z.infer<typeof hlSignalSummarySchema>
+export type HLPositionState = z.infer<typeof hlPositionStateSchema>
+export type HLOpenOrder = z.infer<typeof hlOpenOrderSchema>
+export type HLEventLogEntry = z.infer<typeof hlEventLogEntrySchema>
+export type HLCircuitBreaker = z.infer<typeof hlCircuitBreakerSchema>
+export type HLSystemMetrics = z.infer<typeof hlSystemMetricsSchema>
+export type HLSystemStatus = z.infer<typeof hlSystemStatusSchema>
+export type HLChartMarker = z.infer<typeof hlChartMarkerSchema>
+export type HLAccountState = z.infer<typeof hlAccountStateSchema>
+export type HLSnapshotResponse = z.infer<typeof hlSnapshotResponseSchema>
+export type HLBootstrapResponse = z.infer<typeof hlBootstrapResponseSchema>
+export type HLCandleResponse = z.infer<typeof hlCandleResponseSchema>
+export type HLAccountResponse = z.infer<typeof hlAccountResponseSchema>
+export type HLOpenOrdersResponse = z.infer<typeof hlOpenOrdersResponseSchema>
+export type HLEventLogResponse = z.infer<typeof hlEventLogResponseSchema>
+export type HLOrderRequest = z.infer<typeof hlOrderRequestSchema>

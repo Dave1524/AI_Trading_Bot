@@ -18,7 +18,7 @@ import {
 
 import { DISPLAY_LOCALE, DISPLAY_TIME_ZONE } from '../../lib/displayTimezone'
 import { Badge } from '../ui/badge'
-import type { HLCandle, HLChartMarker, HLTimeframe } from '../../types/hyperliquid'
+import type { HLCandle, HLChartMarker, HLTimeframe } from '../../schemas/hyperliquid'
 
 type TradingViewTerminalChartProps = {
   symbol: string
