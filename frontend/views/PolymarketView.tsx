@@ -31,7 +31,7 @@ export function PolymarketView({ botState, paperMode = true }: PolymarketViewPro
 
   const visibleMarkets = allMarkets.filter((m) => {
     const text = m.market.toUpperCase()
-    const slug = ((m as any).slug || '').toUpperCase()
+    const slug = (m.slug || '').toUpperCase()
     if (filter === 'BTC' && !text.includes('BITCOIN') && !text.includes('BTC') && !slug.includes('BTC')) return false
     if (filter === 'ETH' && !text.includes('ETHEREUM') && !text.includes('ETH') && !slug.includes('ETH')) return false
     if (filter === 'SOL' && !text.includes('SOLANA') && !text.includes('SOL') && !slug.includes('SOL')) return false

@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 
+interface TradingViewWidgetConstructor {
+  new (options: Record<string, unknown>): unknown
+}
+
 declare global {
   interface Window {
-    TradingView?: any
+    TradingView?: {
+      widget: TradingViewWidgetConstructor
+    }
   }
 }
 
@@ -21,18 +27,17 @@ export function TradingViewChart({
   height = 280,
   width = '100%',
 }: TradingViewChartProps) {
-  const containerIdRef = useRef<string>(
-    `tradingview_${Math.random().toString(36).slice(2)}`,
+  const [containerId] = useState(
+    () => `tradingview_${Math.random().toString(36).slice(2)}`,
   )
-  const [scriptLoaded, setScriptLoaded] = useState<boolean>(false)
+  const [scriptLoaded, setScriptLoaded] = useState<boolean>(
+    () => Boolean(window.TradingView),
+  )
   const widgetInitializedRef = useRef(false)
 
   // Load TradingView script once
   useEffect(() => {
-    if (window.TradingView) {
-      setScriptLoaded(true)
-      return
-    }
+    if (scriptLoaded) return
 
     const existingScript = document.getElementById(
       'tradingview-widget-script',
@@ -52,7 +57,7 @@ export function TradingViewChart({
     script.async = true
     script.onload = () => setScriptLoaded(true)
     document.head.appendChild(script)
-  }, [])
+  }, [scriptLoaded])
 
   // Initialize / update widget when ready
   useEffect(() => {
@@ -66,9 +71,8 @@ export function TradingViewChart({
     }
 
     try {
-      // eslint-disable-next-line new-cap
       new window.TradingView.widget({
-        container_id: containerIdRef.current,
+        container_id: containerId,
         symbol,
         interval,
         theme,
@@ -89,11 +93,11 @@ export function TradingViewChart({
         },
       })
       widgetInitializedRef.current = true
-    } catch (e) {
+    } catch (_e) {
       // Fail silently – widget is purely visual
-      // console.error('Failed to initialize TradingView widget', e)
+      // console.error('Failed to initialize TradingView widget', _e)
     }
-  }, [scriptLoaded, symbol, interval, theme])
+  }, [scriptLoaded, symbol, interval, theme, containerId])
 
   const styleWidth =
     typeof width === 'number' ? `${width}px` : width || '100%'
@@ -124,7 +128,7 @@ export function TradingViewChart({
           Loading chart...
         </div>
       )}
-      <div id={containerIdRef.current} style={{ width: '100%', height: '100%' }} />
+      <div id={containerId} style={{ width: '100%', height: '100%' }} />
     </div>
   )
 }

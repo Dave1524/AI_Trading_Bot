@@ -189,10 +189,16 @@ export function HyperliquidTerminalView() {
     }
   }, [selectedSymbol, setConnection])
 
-  useEffect(() => {
-    let cancelled = false
+  const candlesKey = `${selectedSymbol}|${selectedTimeframe}`
+  const [prevCandlesKey, setPrevCandlesKey] = useState(candlesKey)
+  if (candlesKey !== prevCandlesKey) {
+    setPrevCandlesKey(candlesKey)
     setCandlesLoading(true)
     setCandlesError(null)
+  }
+
+  useEffect(() => {
+    let cancelled = false
     getHLCandles(selectedSymbol, selectedTimeframe)
       .then((response) => {
         if (!cancelled) {

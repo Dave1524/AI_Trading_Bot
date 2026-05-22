@@ -6,17 +6,19 @@ export function useTradeContext(tradeId: string | undefined) {
   const [data, setData] = useState<TradeContext | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [prevTradeId, setPrevTradeId] = useState<string | undefined>(tradeId)
+
+  if (tradeId !== prevTradeId) {
+    setPrevTradeId(tradeId)
+    setData(null)
+    setError(null)
+    setLoading(Boolean(tradeId))
+  }
 
   useEffect(() => {
-    if (!tradeId) {
-      setData(null)
-      setError(null)
-      setLoading(false)
-      return
-    }
+    if (!tradeId) return
 
     let mounted = true
-    setLoading(true)
 
     API.tradeContext(tradeId)
       .then((result) => {

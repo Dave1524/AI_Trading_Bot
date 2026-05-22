@@ -62,14 +62,12 @@ export function ExitReasonPieChart() {
 
   const total = data.reduce((s, r) => s + r.count, 0)
   const CX = 120, CY = 120, R = 80, IR = 50
-  let cumDeg = 0
 
   const slices = data.map((row, i) => {
     const sweep = (row.count / total) * 360
-    const path = donutPath(CX, CY, R, IR, cumDeg, cumDeg + sweep)
-    const slice = { path, color: COLORS[i % COLORS.length], label: row.exit_reason_code, count: row.count }
-    cumDeg += sweep
-    return slice
+    const startDeg = data.slice(0, i).reduce((a, r) => a + (r.count / total) * 360, 0)
+    const path = donutPath(CX, CY, R, IR, startDeg, startDeg + sweep)
+    return { path, color: COLORS[i % COLORS.length], label: row.exit_reason_code, count: row.count }
   })
 
   return (

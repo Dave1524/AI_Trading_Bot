@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { TradingViewChart } from '../components/TradingViewChart'
 import { EquityCurve } from '../components/EquityCurve'
 import { TradeDetailModal } from '../components/TradeDetailModal'
@@ -90,11 +90,15 @@ export function CommandCenter({ botState, dockerStatus, onBotToggle }: CommandCe
   }
 
   const [lastFetchTime, setLastFetchTime] = useState<string>('—')
-  useEffect(() => {
+  const [prevTradesData, setPrevTradesData] = useState(trades.data)
+  const [prevDiagData, setPrevDiagData] = useState(tradeLogDiagnostics.data)
+  if (trades.data !== prevTradesData || tradeLogDiagnostics.data !== prevDiagData) {
+    setPrevTradesData(trades.data)
+    setPrevDiagData(tradeLogDiagnostics.data)
     if (trades.data != null || tradeLogDiagnostics.data != null) {
       setLastFetchTime(new Date().toLocaleTimeString())
     }
-  }, [trades.data, tradeLogDiagnostics.data])
+  }
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr 300px', gap: 1, height: '100%', background: '#1b2332' }}>

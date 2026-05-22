@@ -8,26 +8,22 @@ interface TradeDetailModalProps {
   onClose: () => void
 }
 
-function get(trade: TradeDetailData, key: string): any {
-  return (trade as any)[key]
-}
-
 export function TradeDetailModal({ trade, onClose }: TradeDetailModalProps) {
-  const tradeId = get(trade, 'trade_id') as string | undefined
+  const tradeId = trade.trade_id
   const ctx = useTradeContext(tradeId)
-  const marketId = get(trade, 'market_id') || '—'
-  const direction = get(trade, 'direction') || '—'
-  const outcome = get(trade, 'outcome') || '—'
-  const pnlPct = Number(get(trade, 'pnl_pct') || 0)
-  const size = Number(get(trade, 'size') || 0)
-  const setupId = get(trade, 'setup_id') || 'unknown'
-  const exitReason = get(trade, 'exit_reason_code') || '—'
-  const expectedBps = Number(get(trade, 'expected_cost_bps') || 0)
-  const realizedBps = Number(get(trade, 'realized_cost_bps') || 0)
-  const gasUsd = Number(get(trade, 'gas_usd') || 0)
-  const llmUsd = Number(get(trade, 'llm_usd') || 0)
-  const tsPlaced = get(trade, 'timestamp_placed')
-  const tsFill = get(trade, 'timestamp_fill')
+  const marketId = trade.market_id || '—'
+  const direction = trade.direction || '—'
+  const outcome = trade.outcome || '—'
+  const pnlPct = Number(trade.pnl_pct || 0)
+  const size = Number(trade.size || 0)
+  const setupId = trade.setup_id || 'unknown'
+  const exitReason = trade.exit_reason_code || '—'
+  const expectedBps = Number(trade.expected_cost_bps || 0)
+  const realizedBps = Number(trade.realized_cost_bps || 0)
+  const gasUsd = Number(trade.gas_usd || 0)
+  const llmUsd = Number(trade.llm_usd || 0)
+  const tsPlaced = trade.timestamp_placed
+  const tsFill = trade.timestamp_fill
 
   const placedTime = tsPlaced ? new Date(tsPlaced * 1000).toLocaleTimeString('nl-NL', { hour12: false, timeZone: 'Europe/Amsterdam' }) : '—'
   const fillTime = tsFill ? new Date(tsFill * 1000).toLocaleTimeString('nl-NL', { hour12: false, timeZone: 'Europe/Amsterdam' }) : '—'
