@@ -11,7 +11,7 @@ from redis_layer.keys import hl_latency
 
 def test_compute_percentiles_empty():
     result = compute_percentiles([])
-    assert result == {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "count": 0}
+    assert result == {"p50": 0.0, "p95": 0.0, "p99": 0.0, "min": 0.0, "max": 0.0, "count": 0}
 
 
 def test_compute_percentiles_three_values():
@@ -90,3 +90,20 @@ def test_get_percentiles_unknown_stage_returns_zero(redis_ops):
     assert p["count"] == 0
     assert p["p50"] == 0.0
     assert p["p95"] == 0.0
+
+
+# ── Regression: dashboard schema requires `min` ─────────────────────────────
+
+
+def test_fix_compute_percentiles_includes_min():
+    """latencySummaryResponseSchema requires `min`; compute_percentiles must emit it."""
+    result = compute_percentiles([30.0, 10.0, 20.0])
+    assert result["min"] == 10.0
+    assert result["max"] == 30.0
+
+
+def test_fix_compute_percentiles_empty_includes_min():
+    """Empty input still returns `min` so the schema parses with count=0."""
+    result = compute_percentiles([])
+    assert result["min"] == 0.0
+    assert result["count"] == 0

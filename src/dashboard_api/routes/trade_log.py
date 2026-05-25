@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 from config.loader import load_config
 from dashboard_api.models.trade_log_models import (
     ExitReasonRow,
+    ExitReasonsResponse,
     MarketSummaryRow,
     SetupSummaryRow,
     TradeContextResponse,
@@ -83,14 +84,16 @@ def get_trade_log_by_setup() -> list[SetupSummaryRow]:
     return [SetupSummaryRow(**row) for row in get_trades_by_setup(db)]
 
 
-@router.get("/trade-log/exit-reasons", response_model=list[ExitReasonRow])
-def get_trade_log_by_exit_reason() -> list[ExitReasonRow]:
+@router.get("/trade-log/exit-reasons", response_model=ExitReasonsResponse)
+def get_trade_log_by_exit_reason() -> ExitReasonsResponse:
     """Aggregated trade stats grouped by exit_reason_code."""
     try:
         db = _get_storage_db()
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Storage unavailable: {e}")
-    return [ExitReasonRow(**row) for row in get_trades_by_exit_reason(db)]
+    return ExitReasonsResponse(
+        exit_reasons=[ExitReasonRow(**row) for row in get_trades_by_exit_reason(db)],
+    )
 
 
 @router.get("/trade-log/{trade_id}/context", response_model=TradeContextResponse)

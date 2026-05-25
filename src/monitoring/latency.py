@@ -25,19 +25,20 @@ DEFAULT_BUDGETS: dict[str, float] = {
 
 
 def compute_percentiles(values: list[float]) -> dict:
-    """Return {p50, p95, p99, max, count} for a list of latency values.
+    """Return {p50, p95, p99, min, max, count} for a list of latency values.
 
     Empty list → all 0.0 with count=0.
     Algorithm: sorted list, statistics.median for p50, index int(0.95*n) for p95/p99.
     """
     if not values:
-        return {"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "count": 0}
+        return {"p50": 0.0, "p95": 0.0, "p99": 0.0, "min": 0.0, "max": 0.0, "count": 0}
     s = sorted(values)
     n = len(s)
     return {
         "p50": statistics.median(s),
         "p95": s[min(int(0.95 * n), n - 1)],
         "p99": s[min(int(0.99 * n), n - 1)],
+        "min": s[0],
         "max": s[-1],
         "count": n,
     }

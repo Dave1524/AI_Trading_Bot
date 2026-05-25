@@ -76,7 +76,9 @@ def test_trade_log_aggregation_endpoints(tmp_path) -> None:
 
         r = client.get("/api/trade-log/exit-reasons")
         assert r.status_code == 200
-        assert isinstance(r.json(), list)
+        payload = r.json()
+        assert isinstance(payload, dict)
+        assert isinstance(payload["exit_reasons"], list)
 
         r = client.get("/api/trade-log?limit=10&offset=0")
         assert r.status_code == 200

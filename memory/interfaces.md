@@ -1364,3 +1364,20 @@ Per-cycle paper settlement orchestration extracted from `ExecutorAgent._settle_o
 ## src/agents/executor_agent.py  [2026-05-25 — Audit #4 executor decomposition]
 Public surface unchanged. `_process_market` / `_settle_open_positions` / `run_cycle` now thin orchestrators that delegate to the four extractions above. New module-private helpers (`_check_consumption`, `_check_slippage`, `_resolve_position_size`, `_passes_order_validation`, `_collect_market_context`, `_is_signal_actionable`, etc.) keep each function to ≤1 nesting level and a single abstraction level. Latency stage names (`signal_fusion`, `order_validation`, `execution`), settlement-latency writes, decision-event reason strings, and `_metrics` counters bit-identical to pre-refactor — verified by the unchanged `tests/integration/test_executor_agent.py` suite.
 - `self._settlement_service: PaperSettlementService | None` — constructed in `_initialize`, used by `_settle_open_positions`.
+
+## src/monitoring/latency.py  [Fix/2026-05-25 — dashboard schema drift]
+`compute_percentiles(values)` now emits a `min` key alongside `p50/p95/p99/max/count`. The frontend `latencySummaryResponseSchema` and `criticalPathStatsSchema` require `min`; previous omission caused a Zod parse error on `/latency` (Polymarket tab → "API response shape mismatch" wall of text). Empty input returns `min=0.0`. HL `compute_percentiles` callers are unaffected — the HL Zod schema (`hlLatencyStageSchema`) does not require `min`.
+- `compute_percentiles(values: list[float]) → dict` — keys `{p50, p95, p99, min, max, count}`. Empty list → all `0.0` (count=0).
+
+## src/monitoring/health.py  [Fix/2026-05-25 — staleness halt gate]
+`HealthChecker` gains a side-effecting sibling to `check()` that enforces CLAUDE.md's "data staleness >30s → halt" rule. `check()` remains a pure observation (dashboard reads); `check_and_halt_if_stale()` activates the kill switch when `system:data_stale == "1"` or `last_event_age_sec > max_event_age_sec`. Kill-switch activation failures are logged at WARNING and do not propagate — keeps the health loop alive even when Redis is degraded.
+- `HealthChecker.check_and_halt_if_stale(max_event_age_sec: float = 30.0) → dict` — returns the same dict shape as `check()`; activates `self._ks` with reason `"data_stale"` when stale.
+
+## src/dashboard_api/models/trade_log_models.py  [Fix/2026-05-25 — exit-reasons wrapper]
+- `ExitReasonsResponse(exit_reasons: list[ExitReasonRow])` — new Pydantic model wrapping the existing `ExitReasonRow` list. Matches the frontend `exitReasonsResponseSchema` (`z.object({ exit_reasons: z.array(exitReasonRowSchema) })`) so the AgentObservabilityView `ExitReasonPieChart` can parse the payload through `apiGet`.
+
+## src/dashboard_api/routes/trade_log.py  [Fix/2026-05-25 — exit-reasons wrapper]
+- `GET /trade-log/exit-reasons` — `response_model` and return type changed from `list[ExitReasonRow]` to `ExitReasonsResponse`. Wire shape is now `{"exit_reasons": [...]}` (was a bare JSON array). Empty DB returns `{"exit_reasons": []}`. Other `/trade-log/*` aggregation routes (`/markets`, `/setups`) keep their bare-array shape because their frontend schemas are `z.array(...)` directly — only exit-reasons had the wrapping schema.
+
+## src/agents/hl_agent.py  [Fix/2026-05-25 — staleness halt gate]
+`_health_loop` now calls `self._health.check_and_halt_if_stale()` (instead of `check()`) when the agent owns a real `HLKillSwitch` (Modes A/B/C). Mode D (`_KillSwitchReader`, read-only) still calls `check()` — it does not own the kill switch and cannot activate it. Detection latency is bounded by `HEALTH_LOG_INTERVAL_SEC` (currently 60s); tightening that constant is tracked separately.

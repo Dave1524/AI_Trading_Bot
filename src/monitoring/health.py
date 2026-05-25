@@ -71,3 +71,21 @@ class HealthChecker:
             "kill_switch_active": kill_switch_active,
             "last_event_age_sec": time.time() - self._last_event_ts,
         }
+
+    def check_and_halt_if_stale(self, max_event_age_sec: float = 30.0) -> dict:
+        """Run check() and activate kill switch when data is stale.
+
+        Implements CLAUDE.md rule: "Data staleness >30s → halt trading".
+        Halts on either system:data_stale="1" or last_event_age_sec > max_event_age_sec.
+        """
+        health = self.check()
+        if health["data_fresh"] and health["last_event_age_sec"] <= max_event_age_sec:
+            return health
+        try:
+            self._ks.activate("data_stale")
+        except Exception:
+            logger.warning(
+                "HealthChecker: failed to activate kill switch on stale data",
+                exc_info=True,
+            )
+        return health

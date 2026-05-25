@@ -511,11 +511,14 @@ class HLTradingAgent:
                 )
 
     async def _health_loop(self) -> None:
-        """Log health status every 60 seconds."""
+        """Log health status every 60 seconds; halt on stale data."""
         while True:
             try:
                 await asyncio.sleep(HEALTH_LOG_INTERVAL_SEC)
-                health = self._health.check()
+                if isinstance(self._kill_switch, HLKillSwitch):
+                    health = self._health.check_and_halt_if_stale()
+                else:
+                    health = self._health.check()
                 level = (
                     logging.WARNING
                     if not health["ws_connected"] or not health["data_fresh"]

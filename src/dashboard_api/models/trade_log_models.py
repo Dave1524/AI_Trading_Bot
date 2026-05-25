@@ -45,6 +45,10 @@ class ExitReasonRow(BaseModel):
     total_pnl_usdc: float
 
 
+class ExitReasonsResponse(BaseModel):
+    exit_reasons: list[ExitReasonRow]
+
+
 class TradeListResponse(BaseModel):
     items: list[TradeRow]
     total: int
