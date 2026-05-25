@@ -1337,3 +1337,30 @@ Rewritten (70 → 53 LOC). Local `request<T>` helper deleted; all eight endpoint
 - `createHLOrder(payload: HLOrderRequest) → Promise<HLOpenOrder>` (response shape; request body is `HLOrderRequest`)
 - `cancelHLOrder(orderId: string) → Promise<HLOpenOrder>`
 - `createHLStream(symbol, onSnapshot) → EventSource` (SSE; validates per tick, swallows + logs schema-mismatch ticks)
+
+## src/executor/ev_rejector.py  [2026-05-25 — Audit #4 executor decomposition]
+EV-after-costs gate extracted from `ExecutorAgent._process_market`. Wraps `executor.consumption_rule.passes_consumption_rule` with a structured rejection payload so the caller writes one `executor:decisions` event without branching.
+- `EV_REJECT_REASON = "ev_below_buffer"` (module constant — verbatim match for the existing decision-event `reason`).
+- `check_ev_after_costs(ev_after_costs_bps: float, min_buffer_bps: float) → tuple[str, dict[str, float]] | None` — `None` on pass; on reject returns `(EV_REJECT_REASON, {"ev_after_costs_bps": ..., "min_edge_buffer_bps": ...})`. The extra-payload field names match what the dashboard already reads from `executor:decisions` — do not rename.
+
+## src/executor/slippage_gate.py  [2026-05-25 — Audit #4 executor decomposition]
+Slippage gate extracted from `ExecutorAgent._process_market`. Wraps `executor.slippage_check.slippage_reject` with the same `(reason, extra)` shape as `ev_rejector` so both gates compose into one decision-event call site.
+- `SLIPPAGE_REJECT_REASON = "slippage_reject"` (module constant — verbatim match for the existing decision-event `reason`).
+- `check_slippage(slippage_pct: float, max_slippage_pct: float) → tuple[str, dict[str, float]] | None` — `None` on pass; on reject returns `(SLIPPAGE_REJECT_REASON, {"estimated_slippage_pct": ..., "max_slippage_pct": ...})`. Dashboard reads the extra fields verbatim.
+
+## src/executor/size_resolver.py  [2026-05-25 — Audit #4 executor decomposition]
+Position-size resolver extracted from `ExecutorAgent._process_market`. Computes `max_size_pct × paper_capital_usd`, applies the PR-R paper-mode min-ticket floor when configured, and surfaces a `size_zero` rejection with the same structured shape as the EV / slippage gates.
+- `SIZE_ZERO_REASON = "size_zero"` (module constant).
+- `@dataclass(frozen=True) SizeResolution(size_usd: float, rejection: tuple[str, dict[str, float]] | None, floor_applied: bool)` — `floor_applied=True` only when the PR-R floor produced the size so the caller can emit `event=min_ticket_floor_applied`.
+- `resolve_size(*, max_size_pct: float, paper_capital_usd: float, paper_mode: bool, risk_status: str, floor_usd: float) → SizeResolution` — keyword-only. Floor applies iff `paper_mode and risk_status == "approved" and floor_usd > 0`. Rejection payload is `{"max_size_pct": max_size_pct}`.
+
+## src/executor/paper_settlement.py  [2026-05-25 — Audit #4 executor decomposition]
+Per-cycle paper settlement orchestration extracted from `ExecutorAgent._settle_open_positions`. Each concern (mid lookup, settle decision, trade-log build, Redis write, SQLite write, `trade:pending` delete, calibration bucket increment, `hypothesis_outcomes` insert) is a named step on the class.
+- `MidReader = Callable[[str], Optional[float]]`, `SlugReader = Callable[[str], Optional[str]]` — collaborators injected as functions (allows `executor_agent._read_market_mid` / `_read_market_slug` to remain agent-private).
+- `PaperSettlementService(*, redis_ops: RedisOperations, position_tracker: PaperPositionTracker, market_mid_reader: MidReader, market_slug_reader: SlugReader, ta_calibration_enabled: bool, ta_calibration_window: int, storage_db=None)` — keyword-only constructor.
+  - `.settle_cycle(now_ts: float, active_market_ids: list[str]) → int` — public entry point. Iterates markets, returns settled count (replaces `self._settled_this_cycle += 1` accumulation).
+- Redis read/write contract unchanged: reads `paper:position:{market_id}` via `PaperPositionTracker`, deletes `trade_pending(market_id)` on settle, increments `ta_calibration(market_id)` buckets, writes `trade:log:{trade_id}` hash + SQLite `trades` row + `hypothesis_outcomes` row (when `storage_db` provided). Stale-odds warning preserved (`current_mid == entry_odds`).
+
+## src/agents/executor_agent.py  [2026-05-25 — Audit #4 executor decomposition]
+Public surface unchanged. `_process_market` / `_settle_open_positions` / `run_cycle` now thin orchestrators that delegate to the four extractions above. New module-private helpers (`_check_consumption`, `_check_slippage`, `_resolve_position_size`, `_passes_order_validation`, `_collect_market_context`, `_is_signal_actionable`, etc.) keep each function to ≤1 nesting level and a single abstraction level. Latency stage names (`signal_fusion`, `order_validation`, `execution`), settlement-latency writes, decision-event reason strings, and `_metrics` counters bit-identical to pre-refactor — verified by the unchanged `tests/integration/test_executor_agent.py` suite.
+- `self._settlement_service: PaperSettlementService | None` — constructed in `_initialize`, used by `_settle_open_positions`.
