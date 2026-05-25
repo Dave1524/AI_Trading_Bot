@@ -1,4 +1,12 @@
+import type { ReactNode } from 'react'
 import { useTradeContext } from '../hooks/useTradeContext'
+import { Badge } from './ui/badge'
+import { Card } from './ui/card'
+import { PanelHeader } from './ui/panel-header'
+import { SectionLabel } from './ui/section-label'
+import { formatDisplayTimeFromSec } from '../lib/displayTimezone'
+import { pnlTone } from '../lib/pnlTone'
+import { formatSignedPct } from '../lib/signedFormatters'
 import type { Trade, TradeEvent } from '../types'
 
 type TradeDetailData = Trade | TradeEvent
@@ -9,8 +17,7 @@ interface TradeDetailModalProps {
 }
 
 export function TradeDetailModal({ trade, onClose }: TradeDetailModalProps) {
-  const tradeId = trade.trade_id
-  const ctx = useTradeContext(tradeId)
+  const ctx = useTradeContext(trade.trade_id)
   const marketId = trade.market_id || '—'
   const direction = trade.direction || '—'
   const outcome = trade.outcome || '—'
@@ -25,125 +32,73 @@ export function TradeDetailModal({ trade, onClose }: TradeDetailModalProps) {
   const tsPlaced = trade.timestamp_placed
   const tsFill = trade.timestamp_fill
 
-  const placedTime = tsPlaced ? new Date(tsPlaced * 1000).toLocaleTimeString('nl-NL', { hour12: false, timeZone: 'Europe/Amsterdam' }) : '—'
-  const fillTime = tsFill ? new Date(tsFill * 1000).toLocaleTimeString('nl-NL', { hour12: false, timeZone: 'Europe/Amsterdam' }) : '—'
+  const placedTime = formatDisplayTimeFromSec(tsPlaced)
+  const fillTime = formatDisplayTimeFromSec(tsFill)
   const latency = tsPlaced && tsFill ? `${((tsFill - tsPlaced) * 1000).toFixed(0)}ms` : '—'
 
   const isWin = outcome === 'win'
-  const outcomeColor = isWin ? '#10b981' : '#ef4444'
+  const isYes = direction.includes('YES')
+  const outcomeTone = pnlTone(pnlPct)
 
   return (
     <div
       onClick={onClose}
-      style={{
-        position: 'fixed',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        background: 'rgba(0,0,0,0.7)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1000,
-      }}
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70"
     >
-      <div
+      <Card
         onClick={(e) => e.stopPropagation()}
-        style={{
-          background: '#0d1117',
-          border: '1px solid #1b2332',
-          borderRadius: 8,
-          width: 420,
-          maxHeight: '80vh',
-          overflowY: 'auto',
-          boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
-        }}
+        className="max-h-[80vh] w-[420px] overflow-y-auto shadow-2xl"
       >
-        {/* Header */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '12px 16px',
-          borderBottom: '1px solid #1b2332',
-          background: '#0f1520',
-        }}>
-          <span style={{ fontSize: 11, fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1.5 }}>
-            Trade Detail
-          </span>
-          <button
-            onClick={onClose}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#6b7280',
-              fontSize: 16,
-              cursor: 'pointer',
-              padding: '0 4px',
-            }}
-          >
-            ×
-          </button>
-        </div>
+        <PanelHeader
+          title="Trade Detail"
+          right={
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close trade detail"
+              className="cursor-pointer border-none bg-transparent px-1 text-base text-[var(--color-text-faint)]"
+            >
+              ×
+            </button>
+          }
+        />
 
-        <div style={{ padding: 16 }}>
-          {/* Market + outcome */}
-          <div style={{ marginBottom: 16, textAlign: 'center' }}>
-            <div style={{ fontSize: 13, color: '#c9d1d9', fontWeight: 600, marginBottom: 6 }}>{marketId}</div>
-            <div style={{ display: 'flex', justifyContent: 'center', gap: 12, alignItems: 'center' }}>
-              <span style={{
-                padding: '3px 10px',
-                borderRadius: 4,
-                fontSize: 11,
-                fontWeight: 700,
-                background: direction.includes('YES') ? '#10b98118' : '#ef444418',
-                color: direction.includes('YES') ? '#10b981' : '#ef4444',
-              }}>
-                {direction}
-              </span>
-              <span style={{ color: '#4a5568' }}>&rarr;</span>
-              <span style={{
-                padding: '3px 10px',
-                borderRadius: 4,
-                fontSize: 11,
-                fontWeight: 700,
-                background: `${outcomeColor}18`,
-                color: outcomeColor,
-              }}>
-                {isWin ? 'WIN' : 'LOSS'} {pnlPct >= 0 ? '+' : ''}{(pnlPct * 100).toFixed(2)}%
-              </span>
+        <div className="p-4">
+          <div className="mb-4 text-center">
+            <div className="mb-1.5 text-[13px] font-semibold text-[var(--color-text)]">{marketId}</div>
+            <div className="flex items-center justify-center gap-3">
+              <Badge variant={isYes ? 'success' : 'danger'}>{direction}</Badge>
+              <span className="text-[var(--color-text-faint)]">→</span>
+              <Badge variant={outcomeTone}>
+                {isWin ? 'WIN' : 'LOSS'} {formatSignedPct(pnlPct * 100)}
+              </Badge>
             </div>
           </div>
 
-          {/* Timing */}
-          <Section title="TIMING">
+          <DetailSection title="Timing">
             <Row label="Placed" value={placedTime} />
             <Row label="Filled" value={fillTime} />
             <Row label="Latency" value={latency} />
             <Row label="Exit" value={exitReason} />
-          </Section>
+          </DetailSection>
 
-          {/* Position */}
-          <Section title="POSITION">
+          <DetailSection title="Position">
             <Row label="Size" value={`$${size.toFixed(2)}`} />
-          </Section>
+          </DetailSection>
 
-          {/* Edge & Costs */}
-          <Section title="EDGE & COSTS">
+          <DetailSection title="Edge & Costs">
             <Row label="Setup" value={setupId} />
             <Row label="Expected" value={`${expectedBps.toFixed(1)} bps`} />
             <Row label="Realized" value={`${realizedBps.toFixed(1)} bps`} />
             <Row label="Gas" value={`$${gasUsd.toFixed(4)}`} />
             <Row label="LLM" value={`$${llmUsd.toFixed(4)}`} />
-          </Section>
+          </DetailSection>
 
-          {/* Decision Context (PR J) */}
-          <Section title="DECISION CONTEXT">
+          <DetailSection title="Decision Context">
             {ctx.loading ? (
-              <div style={{ color: '#6b7280', fontSize: 11, padding: '3px 0' }}>Loading context...</div>
+              <Row label="" value="Loading context..." />
             ) : ctx.error || !ctx.data ? (
-              <div style={{ color: '#6b7280', fontSize: 11, padding: '3px 0' }}>Context not available for this trade.</div>
+              <Row label="" value="Context not available for this trade." />
             ) : (
               <>
                 <Row
@@ -163,31 +118,27 @@ export function TradeDetailModal({ trade, onClose }: TradeDetailModalProps) {
                 )}
               </>
             )}
-          </Section>
+          </DetailSection>
         </div>
-      </div>
+      </Card>
     </div>
   )
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function DetailSection({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div style={{ marginBottom: 14 }}>
-      <div style={{ fontSize: 9, fontWeight: 700, color: '#4a5568', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>
-        {title}
-      </div>
-      <div style={{ background: '#080c14', borderRadius: 4, padding: '8px 12px' }}>
-        {children}
-      </div>
+    <div className="mb-3.5">
+      <SectionLabel className="mb-1.5 block">{title}</SectionLabel>
+      <div className="rounded bg-[var(--color-surface-2)]/40 px-3 py-2">{children}</div>
     </div>
   )
 }
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0', fontSize: 11 }}>
-      <span style={{ color: '#6b7280' }}>{label}</span>
-      <span style={{ color: '#c9d1d9', fontVariantNumeric: 'tabular-nums' }}>{value}</span>
+    <div className="flex justify-between py-0.5 text-[11px]">
+      <span className="text-[var(--color-text-faint)]">{label}</span>
+      <span className="tabular-nums text-[var(--color-text)]">{value}</span>
     </div>
   )
 }

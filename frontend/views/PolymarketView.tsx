@@ -1,8 +1,19 @@
 import { useState } from 'react'
 import { Sparkline } from '../components/Sparkline'
+import { Badge } from '../components/ui/badge'
+import { Card, CardContent } from '../components/ui/card'
+import { Input } from '../components/ui/input'
+import { PanelHeader } from '../components/ui/panel-header'
+import { PillTabs } from '../components/ui/pill-tabs'
+import { StatTile } from '../components/hyperliquid/StatTile'
+import { formatDisplayTimeFromSec } from '../lib/displayTimezone'
+import { pnlTone } from '../lib/pnlTone'
+import { formatSignedPct } from '../lib/signedFormatters'
 import { usePolymarketMarkets } from '../hooks/usePolymarketMarkets'
 import { useCurrentSignal } from '../hooks/useCurrentSignal'
 import { useTrades } from '../hooks/useTrades'
+import type { PolymarketMarket } from '../schemas/polymarket'
+import type { LifecycleState, NarrativeSignalData, RegimeState, RiskState, TASignal } from '../schemas/signal'
 import type { BotState } from '../types'
 
 interface PolymarketViewProps {
@@ -12,6 +23,22 @@ interface PolymarketViewProps {
 
 type Filter = 'All' | 'BTC' | 'ETH' | 'SOL'
 
+const FILTER_OPTIONS: ReadonlyArray<{ value: Filter; label: string }> = [
+  { value: 'All', label: 'All' },
+  { value: 'BTC', label: 'BTC' },
+  { value: 'ETH', label: 'ETH' },
+  { value: 'SOL', label: 'SOL' },
+]
+
+const ASSET_KEYWORDS: Record<Filter, readonly string[]> = {
+  All: [],
+  BTC: ['BITCOIN', 'BTC'],
+  ETH: ['ETHEREUM', 'ETH'],
+  SOL: ['SOLANA', 'SOL'],
+}
+
+const SPARK_OFFSETS = [0.03, -0.02, 0.04, -0.01, 0.02, -0.04, 0.01, 0.03, -0.02, 0.04, -0.03, 0.02] as const
+
 export function PolymarketView({ botState, paperMode = true }: PolymarketViewProps) {
   const markets = usePolymarketMarkets()
   const signal = useCurrentSignal()
@@ -19,296 +46,321 @@ export function PolymarketView({ botState, paperMode = true }: PolymarketViewPro
   const [filter, setFilter] = useState<Filter>('All')
   const [search, setSearch] = useState('')
 
-  const allMarkets = markets.data?.markets || []
+  const allMarkets = markets.data?.markets ?? []
   const sig = signal.data
   const ta = sig?.ta_signal
   const narr = sig?.narrative_signal
   const risk = sig?.risk_state
   const lifecycle = sig?.lifecycle
   const regime = sig?.regime
+  const hasSignal = ta != null
 
-  const hasSignal = ta !== null && ta !== undefined
-
-  const visibleMarkets = allMarkets.filter((m) => {
-    const text = m.market.toUpperCase()
-    const slug = (m.slug || '').toUpperCase()
-    if (filter === 'BTC' && !text.includes('BITCOIN') && !text.includes('BTC') && !slug.includes('BTC')) return false
-    if (filter === 'ETH' && !text.includes('ETHEREUM') && !text.includes('ETH') && !slug.includes('ETH')) return false
-    if (filter === 'SOL' && !text.includes('SOLANA') && !text.includes('SOL') && !slug.includes('SOL')) return false
-    if (search.trim()) {
-      const q = search.trim().toUpperCase()
-      if (!text.includes(q) && !slug.includes(q)) return false
-    }
-    return true
-  })
-
-  // Performance by market — group by stable key (market_slug when present, else market_id)
-  const allTrades = trades.data?.trades || []
-  const perfByMarket: Record<string, { trades: number; wins: number; pnl: number }> = {}
-  for (const t of allTrades) {
-    const key = (t.market_slug as string) || t.market_id || 'unknown'
-    if (!perfByMarket[key]) perfByMarket[key] = { trades: 0, wins: 0, pnl: 0 }
-    perfByMarket[key].trades++
-    if (t.outcome === 'win') perfByMarket[key].wins++
-    perfByMarket[key].pnl += t.pnl_pct || 0
-  }
-  const perfEntries = Object.entries(perfByMarket).sort((a, b) => b[1].trades - a[1].trades)
+  const visibleMarkets = allMarkets.filter((m) => matchesFilter(m.market, m.slug, filter, search))
+  const perfEntries = aggregatePerformance(trades.data?.trades ?? [])
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: 1, height: '100%', background: '#1b2332' }}>
-      {/* Markets Table */}
-      <div style={{ background: '#0d1117', display: 'flex', flexDirection: 'column' }}>
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderBottom: '1px solid #1b2332', background: '#0f1520', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <span style={{ fontSize: 10, fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1.5 }}>
-              Polymarket — Active Binary Markets
-            </span>
-            {paperMode && (
-              <span style={{ padding: '2px 8px', borderRadius: 3, background: '#f59e0b18', border: '1px solid #f59e0b40', color: '#f59e0b', fontSize: 9, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase' }}>
-                PAPER
-              </span>
-            )}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search markets…"
-              style={{
-                background: '#161b22',
-                border: '1px solid #1b2332',
-                borderRadius: 4,
-                padding: '3px 8px',
-                fontSize: 10,
-                color: '#c9d1d9',
-                outline: 'none',
-                width: 160,
-              }}
-            />
-            {(['All', 'BTC', 'ETH', 'SOL'] as Filter[]).map((f) => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                style={{
-                  padding: '2px 10px',
-                  borderRadius: 3,
-                  fontSize: 10,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  background: filter === f ? '#1f6feb30' : 'transparent',
-                  color: filter === f ? '#58a6ff' : '#4a5568',
-                  border: filter === f ? '1px solid #1f6feb60' : '1px solid transparent',
-                }}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Table */}
-        <div style={{ overflowY: 'auto', flex: 1 }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid #1b2332' }}>
-                {['Market', 'YES', 'NO', 'Δ', 'Liquidity', 'Expiry', ''].map((h) => (
-                  <th key={h} style={{ padding: '8px 12px', textAlign: h === 'Market' ? 'left' : 'center', fontSize: 9, color: '#4a5568', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {markets.loading && allMarkets.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ padding: '16px', textAlign: 'center', color: '#6b7280' }}>
-                    Loading markets…
-                  </td>
-                </tr>
-              ) : visibleMarkets.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ padding: '16px', textAlign: 'center', color: '#6b7280' }}>
-                    {allMarkets.length === 0 ? 'No markets tracked by pipeline' : 'No markets match filter'}
-                  </td>
-                </tr>
-              ) : (
-                visibleMarkets.map((m, idx) => {
-                  const marketUrl = m.slug ? `https://polymarket.com/market/${m.slug}` : undefined
-                  return (
-                  <tr
-                    key={m.id || idx}
-                    style={{ borderBottom: '1px solid #1b233230', cursor: 'pointer', transition: 'background 0.15s' }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = '#161b22')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    onClick={() => {
-                      if (marketUrl) {
-                        window.open(marketUrl, '_blank', 'noopener,noreferrer')
-                      }
-                    }}
-                  >
-                    <td style={{ padding: '10px 12px', fontSize: 12, color: '#e6edf3', maxWidth: 280 }}>
-                      {m.market}
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                      <span style={{ display: 'inline-block', padding: '3px 12px', borderRadius: 4, background: '#10b98118', color: '#10b981', fontWeight: 700, fontSize: 13, minWidth: 50, fontVariantNumeric: 'tabular-nums' }}>
-                        {(m.yes * 100).toFixed(0)}¢
-                      </span>
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                      <span style={{ display: 'inline-block', padding: '3px 12px', borderRadius: 4, background: '#ef444418', color: '#ef4444', fontWeight: 700, fontSize: 13, minWidth: 50, fontVariantNumeric: 'tabular-nums' }}>
-                        {(m.no * 100).toFixed(0)}¢
-                      </span>
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center', fontSize: 11, fontWeight: 600, color: m.change >= 0 ? '#10b981' : '#ef4444' }}>
-                      {m.change >= 0 ? '+' : ''}{(m.change * 100).toFixed(0)}¢
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center', fontSize: 11, color: '#6b7280' }}>{m.volume}</td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                      <span style={{ padding: '2px 8px', borderRadius: 3, background: '#f59e0b15', color: '#f59e0b', fontSize: 10, fontWeight: 600 }}>
-                        {m.expiry}
-                      </span>
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
-                      <Sparkline
-                        data={Array.from({ length: 12 }, () => m.yes + (Math.random() - 0.5) * 0.1)}
-                        color={m.trend === 'up' ? '#10b981' : m.trend === 'down' ? '#ef4444' : '#6b7280'}
-                      />
-                    </td>
-                  </tr>
-                )})
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Right panel: Signal + Performance */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 1, background: '#1b2332' }}>
-        {/* Bot Signal */}
-        <div style={{ background: '#0d1117' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderBottom: '1px solid #1b2332', background: '#0f1520' }}>
-            <span style={{ fontSize: 10, fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1.5 }}>Bot Signal Analysis</span>
-          </div>
-          <div style={{ padding: 16 }}>
-            {/* Current Signal header */}
-            <div style={{ textAlign: 'center', marginBottom: 16 }}>
-              <div style={{ fontSize: 9, color: '#4a5568', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4 }}>Current Signal</div>
-              <div style={{ fontSize: 28, fontWeight: 700, color: hasSignal ? '#10b981' : '#374151' }}>
-                {hasSignal ? `${ta!.direction === 'YES' ? 'BUY YES' : ta!.direction === 'NO' ? 'BUY NO' : ta!.direction}` : '—'}
-              </div>
-              <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-                {sig?.market_id ? sig.market_id : (botState === 'running' ? 'No active signal' : 'Bot offline')}
-              </div>
+    <div className="grid h-full gap-px bg-[var(--color-border)]" style={{ gridTemplateColumns: '1fr 360px' }}>
+      <Card className="flex flex-col rounded-none border-0">
+        <PanelHeader
+          title="Polymarket — Active Binary Markets"
+          right={
+            <div className="flex items-center gap-2">
+              {paperMode && <Badge variant="warning">PAPER</Badge>}
+              <Input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search markets…"
+                className="h-8 w-40 text-xs"
+              />
+              <PillTabs<Filter> value={filter} onChange={setFilter} options={FILTER_OPTIONS} size="sm" />
             </div>
+          }
+        />
+        <div className="flex-1 overflow-y-auto">
+          <MarketsTable
+            loading={markets.loading && allMarkets.length === 0}
+            allCount={allMarkets.length}
+            rows={visibleMarkets}
+          />
+        </div>
+      </Card>
 
-            {hasSignal ? (
+      <div className="flex flex-col gap-px bg-[var(--color-border)]">
+        <Card className="rounded-none border-0">
+          <PanelHeader title="Bot Signal Analysis" />
+          <CardContent>
+            <CurrentSignalHeader hasSignal={hasSignal} direction={ta?.direction ?? null} marketId={sig?.market_id} botState={botState} />
+            {hasSignal && ta && (
               <>
-                {/* Stat boxes */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 16 }}>
-                  {[
-                    { label: 'Confidence', value: ta!.confidence != null ? `${(ta!.confidence * 100).toFixed(0)}%` : '—', color: '#10b981' },
-                    { label: 'EV After Costs', value: ta!.ev_after_costs_bps != null ? `${ta!.ev_after_costs_bps.toFixed(1)} bps` : '—', color: (ta!.ev_after_costs_bps ?? 0) >= 0 ? '#10b981' : '#ef4444' },
-                    { label: 'Probability', value: ta!.probability != null ? `${(ta!.probability * 100).toFixed(0)}%` : '—', color: '#c9d1d9' },
-                    { label: 'Max Position', value: risk?.max_size_pct != null ? `${(risk.max_size_pct * 100).toFixed(2)}%` : '—', color: '#c9d1d9' },
-                  ].map((item) => (
-                    <div key={item.label} style={{ background: '#161b22', borderRadius: 4, padding: '8px 10px' }}>
-                      <div style={{ fontSize: 9, color: '#4a5568', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>{item.label}</div>
-                      <div style={{ fontSize: 14, fontWeight: 700, color: item.color }}>{item.value}</div>
-                    </div>
-                  ))}
+                <div className="mb-4 grid grid-cols-2 gap-2">
+                  <StatTile
+                    label="Confidence"
+                    value={ta.confidence != null ? `${(ta.confidence * 100).toFixed(0)}%` : '—'}
+                    tone="success"
+                  />
+                  <StatTile
+                    label="EV After Costs"
+                    value={ta.ev_after_costs_bps != null ? `${ta.ev_after_costs_bps.toFixed(1)} bps` : '—'}
+                    tone={pnlTone(ta.ev_after_costs_bps)}
+                  />
+                  <StatTile
+                    label="Probability"
+                    value={ta.probability != null ? `${(ta.probability * 100).toFixed(0)}%` : '—'}
+                  />
+                  <StatTile
+                    label="Max Position"
+                    value={risk?.max_size_pct != null ? `${(risk.max_size_pct * 100).toFixed(2)}%` : '—'}
+                  />
                 </div>
-
-                {/* Agent Reasoning */}
-                <div style={{ fontSize: 9, color: '#4a5568', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: 700 }}>Agent Reasoning</div>
-                <div style={{ background: '#080c14', borderRadius: 4, padding: 10, fontSize: 10, lineHeight: 1.6, color: '#8b949e' }}>
-                  <div style={{ marginBottom: 4 }}>
-                    <span style={{ color: '#10b981' }}>◈ TA:</span>{' '}
-                    {ta!.setup_id || 'unknown'} detected, {ta!.confidence != null ? `${(ta!.confidence * 100).toFixed(0)}%` : '—'} confidence, {ta!.expected_edge_bps != null ? `${ta!.expected_edge_bps.toFixed(1)} bps edge` : '—'}
-                  </div>
-                  {regime && (
-                    <div style={{ marginBottom: 4 }}>
-                      <span style={{ color: '#58a6ff' }}>◉ Regime:</span>{' '}
-                      {regime.regime} ({regime.volatility_bucket} vol){regime.atr_pct != null ? `, ATR ${regime.atr_pct.toFixed(2)}%` : ''}
-                    </div>
-                  )}
-                  {narr && (
-                    <div style={{ marginBottom: 4 }}>
-                      <span style={{ color: '#f59e0b' }}>◎ Narrative:</span>{' '}
-                      {narr.bias} bias, {narr.confidence != null ? `${(narr.confidence * 100).toFixed(0)}%` : '—'} confidence{narr.summary ? ` — ${narr.summary}` : ''}
-                    </div>
-                  )}
-                  {risk && (
-                    <div style={{ marginBottom: 4 }}>
-                      <span style={{ color: risk.status === 'approved' ? '#10b981' : '#ef4444' }}>◆ Risk:</span>{' '}
-                      {risk.status === 'approved' ? 'Approved' : 'VETO'} — {risk.reason}
-                    </div>
-                  )}
-                  {lifecycle && (
-                    <div>
-                      <span style={{ color: '#c9d1d9' }}>▣ Lifecycle:</span>{' '}
-                      {lifecycle.state}{lifecycle.next_market_id ? ` → ${lifecycle.next_market_id}` : ''}
-                      {lifecycle.resolution_time ? ` (resolves ${new Date(lifecycle.resolution_time * 1000).toLocaleTimeString('nl-NL', { hour12: false, timeZone: 'Europe/Amsterdam' })})` : ''}
-                    </div>
-                  )}
-                </div>
+                <ReasoningPanel ta={ta} regime={regime} narr={narr} risk={risk} lifecycle={lifecycle} />
               </>
-            ) : botState === 'running' ? (
-              <div style={{ textAlign: 'center', padding: '20px 0', color: '#374151', fontSize: 11 }}>
+            )}
+            {!hasSignal && botState === 'running' && (
+              <div className="py-5 text-center text-[11px] text-[var(--color-text-faint)]">
                 No active signal — waiting for next market window
               </div>
-            ) : null}
-          </div>
-        </div>
+            )}
+          </CardContent>
+        </Card>
 
-        {/* Performance by Market */}
-        <div style={{ background: '#0d1117', flex: 1 }}>
-          <div style={{ padding: '8px 12px', borderBottom: '1px solid #1b2332', background: '#0f1520' }}>
-            <span style={{ fontSize: 10, fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', letterSpacing: 1.5 }}>Performance by Market</span>
-          </div>
-          <div style={{ padding: 12 }}>
-            {perfEntries.length > 0 ? (
-              perfEntries.map(([marketKey, perf]) => {
-                const winRate = perf.trades > 0 ? (perf.wins / perf.trades) * 100 : 0
-                const displayName = marketKey.length > 40 ? `${marketKey.slice(0, 37)}…` : marketKey
-                return (
-                  <div key={marketKey} style={{ padding: '10px 0', borderBottom: '1px solid #1b233240' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                      <span style={{ fontSize: 11, color: '#e6edf3' }} title={marketKey}>{displayName}</span>
-                      <span style={{ fontSize: 11, fontWeight: 700, color: perf.pnl >= 0 ? '#10b981' : '#ef4444' }}>
-                        {perf.pnl >= 0 ? '+' : ''}{(perf.pnl * 100).toFixed(2)}%
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: 16, fontSize: 10, color: '#6b7280' }}>
-                      <span>{perf.trades} trades</span>
-                      <span>Win: {winRate.toFixed(0)}%</span>
-                      {paperMode && <span style={{ color: '#f59e0b' }}>paper mode</span>}
-                    </div>
-                  </div>
-                )
-              })
-            ) : (
-              <div style={{ padding: '10px 0', borderBottom: '1px solid #1b233240' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ fontSize: 11, color: '#6b7280' }}>No trades yet</span>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#6b7280' }}>—</span>
-                </div>
-                <div style={{ display: 'flex', gap: 16, fontSize: 10, color: '#6b7280' }}>
-                  <span>0 trades</span>
-                  <span>Win: —</span>
-                  {paperMode && <span style={{ color: '#f59e0b' }}>paper mode</span>}
-                </div>
-              </div>
-            )}
-            {perfEntries.length === 0 && (
-              <div style={{ marginTop: 12, fontSize: 10, color: '#374151', textAlign: 'center' }}>
-                Live stats available after first trades
-              </div>
-            )}
-          </div>
-        </div>
+        <Card className="flex-1 rounded-none border-0">
+          <PanelHeader title="Performance by Market" />
+          <CardContent>
+            <PerformanceList entries={perfEntries} paperMode={paperMode} />
+          </CardContent>
+        </Card>
       </div>
     </div>
+  )
+}
+
+function matchesFilter(market: string, slug: string | undefined, filter: Filter, search: string): boolean {
+  const text = market.toUpperCase()
+  const slugUpper = (slug ?? '').toUpperCase()
+  const keywords = ASSET_KEYWORDS[filter]
+  if (keywords.length > 0 && !keywords.some((k) => text.includes(k) || slugUpper.includes(k))) {
+    return false
+  }
+  const q = search.trim().toUpperCase()
+  if (q && !text.includes(q) && !slugUpper.includes(q)) return false
+  return true
+}
+
+type PerfEntry = { key: string; trades: number; wins: number; pnl: number }
+
+function aggregatePerformance(allTrades: { market_slug?: unknown; market_id?: string; outcome?: string; pnl_pct?: number }[]): PerfEntry[] {
+  const grouped: Record<string, PerfEntry> = {}
+  for (const t of allTrades) {
+    const key = (typeof t.market_slug === 'string' ? t.market_slug : '') || t.market_id || 'unknown'
+    if (!grouped[key]) grouped[key] = { key, trades: 0, wins: 0, pnl: 0 }
+    grouped[key].trades++
+    if (t.outcome === 'win') grouped[key].wins++
+    grouped[key].pnl += t.pnl_pct || 0
+  }
+  return Object.values(grouped).sort((a, b) => b.trades - a.trades)
+}
+
+function MarketsTable({ loading, allCount, rows }: { loading: boolean; allCount: number; rows: PolymarketMarket[] }) {
+  return (
+    <table className="w-full border-collapse">
+      <thead>
+        <tr className="border-b border-[var(--color-border)] text-[9px] font-semibold uppercase tracking-[0.06em] text-[var(--color-text-faint)]">
+          <th className="px-3 py-2 text-left">Market</th>
+          <th className="px-3 py-2 text-center">YES</th>
+          <th className="px-3 py-2 text-center">NO</th>
+          <th className="px-3 py-2 text-center">Δ</th>
+          <th className="px-3 py-2 text-center">Liquidity</th>
+          <th className="px-3 py-2 text-center">Expiry</th>
+          <th className="px-3 py-2 text-center" />
+        </tr>
+      </thead>
+      <tbody>
+        {loading ? (
+          <EmptyRow message="Loading markets…" />
+        ) : rows.length === 0 ? (
+          <EmptyRow message={allCount === 0 ? 'No markets tracked by pipeline' : 'No markets match filter'} />
+        ) : (
+          rows.map((m, idx) => <MarketTableRow key={m.id || idx} row={m} />)
+        )}
+      </tbody>
+    </table>
+  )
+}
+
+function EmptyRow({ message }: { message: string }) {
+  return (
+    <tr>
+      <td colSpan={7} className="p-4 text-center text-[var(--color-text-faint)]">{message}</td>
+    </tr>
+  )
+}
+
+function MarketTableRow({ row }: { row: PolymarketMarket }) {
+  const marketUrl = row.slug ? `https://polymarket.com/market/${row.slug}` : undefined
+  const open = () => {
+    if (marketUrl) window.open(marketUrl, '_blank', 'noopener,noreferrer')
+  }
+  return (
+    <tr
+      onClick={open}
+      className="cursor-pointer border-b border-[var(--color-border)]/30 transition hover:bg-[var(--color-surface-2)]/40"
+    >
+      <td className="max-w-[280px] px-3 py-2.5 text-xs text-[var(--color-text)]">{row.market}</td>
+      <td className="px-3 py-2.5 text-center">
+        <span className="inline-block min-w-[50px] rounded bg-[var(--color-success)]/15 px-3 py-0.5 text-[13px] font-bold tabular-nums text-[var(--color-success)]">
+          {(row.yes * 100).toFixed(0)}¢
+        </span>
+      </td>
+      <td className="px-3 py-2.5 text-center">
+        <span className="inline-block min-w-[50px] rounded bg-[var(--color-danger)]/15 px-3 py-0.5 text-[13px] font-bold tabular-nums text-[var(--color-danger)]">
+          {(row.no * 100).toFixed(0)}¢
+        </span>
+      </td>
+      <td
+        className="px-3 py-2.5 text-center text-[11px] font-semibold"
+        style={{ color: row.change >= 0 ? 'var(--color-success)' : 'var(--color-danger)' }}
+      >
+        {row.change >= 0 ? '+' : ''}{(row.change * 100).toFixed(0)}¢
+      </td>
+      <td className="px-3 py-2.5 text-center text-[11px] text-[var(--color-text-faint)]">{row.volume}</td>
+      <td className="px-3 py-2.5 text-center">
+        <Badge variant="warning">{row.expiry}</Badge>
+      </td>
+      <td className="px-3 py-2.5 text-center">
+        <Sparkline
+          data={SPARK_OFFSETS.map((o) => row.yes + o)}
+          color={
+            row.trend === 'up' ? 'var(--color-success)'
+              : row.trend === 'down' ? 'var(--color-danger)'
+              : 'var(--color-text-faint)'
+          }
+        />
+      </td>
+    </tr>
+  )
+}
+
+type CurrentSignalHeaderProps = {
+  hasSignal: boolean
+  direction: string | null | undefined
+  marketId: string | null | undefined
+  botState: BotState
+}
+
+function CurrentSignalHeader({ hasSignal, direction, marketId, botState }: CurrentSignalHeaderProps) {
+  const label =
+    !hasSignal ? '—'
+      : direction === 'YES' ? 'BUY YES'
+      : direction === 'NO' ? 'BUY NO'
+      : direction ?? '—'
+  return (
+    <div className="mb-4 text-center">
+      <div className="mb-1 text-[9px] uppercase tracking-[0.18em] text-[var(--color-text-faint)]">Current Signal</div>
+      <div className={`text-[28px] font-bold ${hasSignal ? 'text-[var(--color-success)]' : 'text-[var(--color-text-faint)]'}`}>
+        {label}
+      </div>
+      <div className="mt-1 text-[11px] text-[var(--color-text-faint)]">
+        {marketId ? marketId : botState === 'running' ? 'No active signal' : 'Bot offline'}
+      </div>
+    </div>
+  )
+}
+
+type Reasoning = {
+  ta: TASignal
+  regime: RegimeState | null | undefined
+  narr: NarrativeSignalData | null | undefined
+  risk: RiskState | null | undefined
+  lifecycle: LifecycleState | null | undefined
+}
+
+function ReasoningPanel({ ta, regime, narr, risk, lifecycle }: Reasoning) {
+  return (
+    <>
+      <div className="mb-1.5 text-[9px] font-bold uppercase tracking-[0.16em] text-[var(--color-text-faint)]">Agent Reasoning</div>
+      <div className="rounded bg-[var(--color-bg)]/50 p-2.5 text-[10px] leading-relaxed text-[var(--color-text-muted)]">
+        <div className="mb-1">
+          <span className="text-[var(--color-success)]">◈ TA:</span>{' '}
+          {ta.setup_id || 'unknown'} detected, {ta.confidence != null ? `${(ta.confidence * 100).toFixed(0)}%` : '—'} confidence, {ta.expected_edge_bps != null ? `${ta.expected_edge_bps.toFixed(1)} bps edge` : '—'}
+        </div>
+        {regime && (
+          <div className="mb-1">
+            <span className="text-[var(--color-accent)]">◉ Regime:</span>{' '}
+            {regime.regime} ({regime.volatility_bucket} vol){regime.atr_pct != null ? `, ATR ${regime.atr_pct.toFixed(2)}%` : ''}
+          </div>
+        )}
+        {narr && (
+          <div className="mb-1">
+            <span className="text-[var(--color-warning)]">◎ Narrative:</span>{' '}
+            {narr.bias} bias, {narr.confidence != null ? `${(narr.confidence * 100).toFixed(0)}%` : '—'} confidence{narr.summary ? ` — ${narr.summary}` : ''}
+          </div>
+        )}
+        {risk && (
+          <div className="mb-1">
+            <span style={{ color: risk.status === 'approved' ? 'var(--color-success)' : 'var(--color-danger)' }}>
+              ◆ Risk:
+            </span>{' '}
+            {risk.status === 'approved' ? 'Approved' : 'VETO'} — {risk.reason}
+          </div>
+        )}
+        {lifecycle && (
+          <div>
+            <span className="text-[var(--color-text)]">▣ Lifecycle:</span>{' '}
+            {lifecycle.state}{lifecycle.next_market_id ? ` → ${lifecycle.next_market_id}` : ''}
+            {lifecycle.resolution_time ? ` (resolves ${formatDisplayTimeFromSec(lifecycle.resolution_time)})` : ''}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function PerformanceList({ entries, paperMode }: { entries: PerfEntry[]; paperMode: boolean }) {
+  if (entries.length === 0) {
+    return (
+      <div className="py-2.5">
+        <div className="mb-1 flex justify-between">
+          <span className="text-[11px] text-[var(--color-text-faint)]">No trades yet</span>
+          <span className="text-[11px] font-bold text-[var(--color-text-faint)]">—</span>
+        </div>
+        <div className="flex gap-4 text-[10px] text-[var(--color-text-faint)]">
+          <span>0 trades</span>
+          <span>Win: —</span>
+          {paperMode && <span className="text-[var(--color-warning)]">paper mode</span>}
+        </div>
+        <div className="mt-3 text-center text-[10px] text-[var(--color-text-faint)]">
+          Live stats available after first trades
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      {entries.map((entry) => {
+        const winRate = entry.trades > 0 ? (entry.wins / entry.trades) * 100 : 0
+        const displayName = entry.key.length > 40 ? `${entry.key.slice(0, 37)}…` : entry.key
+        const tone = pnlTone(entry.pnl)
+        return (
+          <div key={entry.key} className="border-b border-[var(--color-border)]/30 py-2.5">
+            <div className="mb-1 flex justify-between">
+              <span className="text-[11px] text-[var(--color-text)]" title={entry.key}>{displayName}</span>
+              <span
+                className="text-[11px] font-bold"
+                style={{ color: tone === 'success' ? 'var(--color-success)' : tone === 'danger' ? 'var(--color-danger)' : 'var(--color-text)' }}
+              >
+                {formatSignedPct(entry.pnl * 100)}
+              </span>
+            </div>
+            <div className="flex gap-4 text-[10px] text-[var(--color-text-faint)]">
+              <span>{entry.trades} trades</span>
+              <span>Win: {winRate.toFixed(0)}%</span>
+              {paperMode && <span className="text-[var(--color-warning)]">paper mode</span>}
+            </div>
+          </div>
+        )
+      })}
+    </>
   )
 }

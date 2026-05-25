@@ -1,80 +1,55 @@
 import { useState } from 'react'
 import { TradingViewChart } from '../components/TradingViewChart'
+import { Card } from '../components/ui/card'
+import { PanelHeader } from '../components/ui/panel-header'
+import { PillTabs } from '../components/ui/pill-tabs'
 import { useMarketData } from '../hooks/useMarketData'
 
-export function ChartsView() {
-  const [selectedTimeframe, setSelectedTimeframe] = useState<'1m' | '5m'>('1m')
-  const [selectedAsset, setSelectedAsset] = useState<'BTC' | 'ETH'>('BTC')
+type Asset = 'BTC' | 'ETH'
+type Timeframe = '1m' | '5m'
 
-  // Fetch real market data
+const ASSET_OPTIONS: ReadonlyArray<{ value: Asset; label: string }> = [
+  { value: 'BTC', label: 'BTC/USD' },
+  { value: 'ETH', label: 'ETH/USD' },
+]
+
+const TIMEFRAME_OPTIONS: ReadonlyArray<{ value: Timeframe; label: string }> = [
+  { value: '1m', label: '1m' },
+  { value: '5m', label: '5m' },
+]
+
+export function ChartsView() {
+  const [selectedTimeframe, setSelectedTimeframe] = useState<Timeframe>('1m')
+  const [selectedAsset, setSelectedAsset] = useState<Asset>('BTC')
+
   const btcMarketData = useMarketData('BTC', selectedTimeframe)
   const ethMarketData = useMarketData('ETH', selectedTimeframe)
 
-  const btcData = btcMarketData.data?.candles || []
-  const ethData = ethMarketData.data?.candles || []
-  const chartData = selectedAsset === 'BTC' ? btcData : ethData
+  const chartData = selectedAsset === 'BTC' ? btcMarketData.data?.candles ?? [] : ethMarketData.data?.candles ?? []
+  const lastPrice = chartData.at(-1)?.close
 
   return (
     <div
       data-testid="charts-page"
-      style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 62px)', height: 'calc(100vh - 62px)', background: '#1b2332' }}
+      className="flex h-[calc(100vh-62px)] min-h-[calc(100vh-62px)] flex-col"
     >
-      {/* Full-screen TradingView chart */}
-      <div style={{ background: '#0d1117', border: 'none', flex: 1, display: 'flex', flexDirection: 'column' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderBottom: '1px solid #1b2332', background: '#0f1520' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div style={{ display: 'flex', gap: 2 }}>
-              {(['BTC', 'ETH'] as const).map((a) => (
-                <button
-                  key={a}
-                  onClick={() => setSelectedAsset(a)}
-                  style={{
-                    padding: '3px 12px',
-                    borderRadius: 4,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    background: selectedAsset === a ? (a === 'BTC' ? '#f59e0b20' : '#627eea20') : 'transparent',
-                    color: selectedAsset === a ? (a === 'BTC' ? '#f59e0b' : '#627eea') : '#4a5568',
-                  }}
-                >
-                  {a}/USD
-                </button>
-              ))}
+      <Card className="flex flex-1 flex-col rounded-none border-0">
+        <PanelHeader
+          title={`${selectedAsset}/USD`}
+          right={
+            <div className="flex items-center gap-4">
+              <ChartControls
+                asset={selectedAsset}
+                timeframe={selectedTimeframe}
+                onAssetChange={setSelectedAsset}
+                onTimeframeChange={setSelectedTimeframe}
+              />
+              <LivePrice price={lastPrice} />
             </div>
-            <div style={{ display: 'flex', gap: 2 }}>
-              {(['1m', '5m'] as const).map((tf) => (
-                <button
-                  key={tf}
-                  onClick={() => setSelectedTimeframe(tf)}
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: 3,
-                    fontSize: 10,
-                    fontWeight: 600,
-                    background: selectedTimeframe === tf ? '#1f6feb30' : 'transparent',
-                    color: selectedTimeframe === tf ? '#58a6ff' : '#4a5568',
-                  }}
-                >
-                  {tf}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {chartData.length > 0 ? (
-              <>
-                <span style={{ fontSize: 18, fontWeight: 700, color: '#e6edf3' }}>
-                  ${chartData[chartData.length - 1]?.close.toLocaleString()}
-                </span>
-                <span style={{ fontSize: 11, color: '#10b981' }}>●</span>
-              </>
-            ) : (
-              <span style={{ fontSize: 12, color: '#6b7280' }}>Loading...</span>
-            )}
-          </div>
-        </div>
-        <div style={{ padding: '8px 4px', background: '#0a0e17', flex: 1, display: 'flex' }}>
-          <div style={{ width: '100%', height: '100%' }}>
+          }
+        />
+        <div className="flex flex-1 bg-[var(--color-bg)] p-1">
+          <div className="h-full w-full">
             <TradingViewChart
               symbol={selectedAsset === 'BTC' ? 'BTCUSD' : 'ETHUSD'}
               interval={selectedTimeframe === '1m' ? '1' : '5'}
@@ -83,7 +58,42 @@ export function ChartsView() {
             />
           </div>
         </div>
-      </div>
+      </Card>
+    </div>
+  )
+}
+
+type ChartControlsProps = {
+  asset: Asset
+  timeframe: Timeframe
+  onAssetChange: (asset: Asset) => void
+  onTimeframeChange: (tf: Timeframe) => void
+}
+
+function ChartControls({ asset, timeframe, onAssetChange, onTimeframeChange }: ChartControlsProps) {
+  return (
+    <div className="flex items-center gap-3">
+      <PillTabs<Asset> value={asset} onChange={onAssetChange} options={ASSET_OPTIONS} />
+      <PillTabs<Timeframe>
+        value={timeframe}
+        onChange={onTimeframeChange}
+        options={TIMEFRAME_OPTIONS}
+        size="sm"
+      />
+    </div>
+  )
+}
+
+function LivePrice({ price }: { price: number | undefined }) {
+  if (price === undefined) {
+    return <span className="text-xs text-[var(--color-text-faint)]">Loading...</span>
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-lg font-bold tabular-nums text-[var(--color-text)]">
+        ${price.toLocaleString()}
+      </span>
+      <span className="text-[var(--color-success)]">●</span>
     </div>
   )
 }

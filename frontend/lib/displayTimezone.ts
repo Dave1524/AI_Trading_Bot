@@ -18,3 +18,10 @@ export function formatDisplayTimeFromMs(timestampMs: number | null | undefined):
     timeZone: DISPLAY_TIME_ZONE,
   })
 }
+
+export function formatDisplayTimeFromSec(timestampSec: number | null | undefined): string {
+  if (timestampSec == null || Number.isNaN(timestampSec)) {
+    return '—'
+  }
+  return formatDisplayTimeFromMs(timestampSec * 1000)
+}

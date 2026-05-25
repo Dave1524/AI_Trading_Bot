@@ -1381,3 +1381,52 @@ Public surface unchanged. `_process_market` / `_settle_open_positions` / `run_cy
 
 ## src/agents/hl_agent.py  [Fix/2026-05-25 — staleness halt gate]
 `_health_loop` now calls `self._health.check_and_halt_if_stale()` (instead of `check()`) when the agent owns a real `HLKillSwitch` (Modes A/B/C). Mode D (`_KillSwitchReader`, read-only) still calls `check()` — it does not own the kill switch and cannot activate it. Detection latency is bounded by `HEALTH_LOG_INTERVAL_SEC` (currently 60s); tightening that constant is tracked separately.
+
+## frontend/lib/pnlTone.ts  [2026-05-25 — Audit #7 frontend primitives migration]
+Single source of P&L → tone-literal mapping. Replaces ad-hoc `value >= 0 ? '#10b981' : '#ef4444'` ternaries scattered across CommandCenter / PolymarketView / TradeDetailModal. Tone literal feeds `StatTile` `tone` prop and `Badge` `variant` prop unchanged.
+- `type PnlTone = 'neutral' | 'success' | 'danger'`
+- `pnlTone(value: number | null | undefined) → PnlTone` — `'neutral'` for nullish or `NaN`; `'success'` for `value >= 0`; `'danger'` for `value < 0`.
+
+## frontend/lib/signedFormatters.ts  [2026-05-25 — Audit #7 frontend primitives migration]
+Shared signed-number formatters. Hoisted from the file-local `formatSignedUsd` / `formatSignedPct` previously private to `PositionCard.tsx`; behavior preserved (existing `PositionCard.test.tsx` passes unchanged).
+- `formatSignedUsd(value: number) → string` — `"+$108.03"` / `"-$12.00"` / `"+$0.00"`; en-US thousand separators; 2 fixed decimals.
+- `formatSignedPct(value: number, digits = 2) → string` — `"+0.38%"` / `"-1.20%"` / `"+2%"` (digits=0).
+
+## frontend/lib/displayTimezone.ts  [addition — 2026-05-25 — Audit #7 frontend primitives migration]
+- `formatDisplayTimeFromSec(timestampSec: number | null | undefined) → string` — siblings to `formatDisplayTimeFromMs`. Multiplies by 1000 then delegates; eliminates the inline `* 1000` footgun previously duplicated across CommandCenter / PolymarketView / TradeDetailModal. Nullish / NaN → `"—"`.
+
+## frontend/components/hyperliquid/formatters.ts  [addition — 2026-05-25 — Audit #7 frontend primitives migration]
+- `formatTimeFromSec(timestampSec: number | null | undefined) → string` — view-level shortcut re-export of `formatDisplayTimeFromSec`, mirroring the existing `formatTime = formatDisplayTimeFromMs` re-export. Keeps imports symmetric in views that already pull from `formatters`.
+
+## frontend/components/ui/section-label.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+Tiny uppercase tracking-tight label primitive that mirrors `CardTitle`'s default styling but renders without the `<h2>` semantics. Used as the left-of-header text in `PanelHeader`, and directly in `TradeDetailModal` for the `<DetailSection>` titles. Replaces inlined `fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1.5` blocks.
+- `<SectionLabel as?: 'span'|'div'|'h2'|'h3'|'h4'|'p' className?: string {...rest}>` — defaults to `<span>`; merges `className` after the default `text-[11px] font-semibold uppercase tracking-[0.22em] text-[var(--color-text-faint)]`.
+
+## frontend/components/ui/panel-header.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+Header bar for any panel whose outer container is `<Card>` but whose content can't yet use `<CardHeader>` + `<CardTitle>` directly. Renders a `<SectionLabel>` on the left, optional subtitle next to it, and an optional right-slot for actions / pill tabs / timestamps. Standardizes the `flex items-center justify-between border-b px-4 py-3` bar duplicated 14× across CommandCenter / PolymarketView / LatencyView / ChartsView / TradeDetailModal.
+- `<PanelHeader title: string right?: ReactNode subtitle?: string className?: string />`
+
+## frontend/components/ui/pill-tabs.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+Generic uppercase pill-style toggle group for tab selectors. Replaces hand-rolled `<button>` groups in CommandCenter (timeframe + trade-tab), ChartsView (asset + timeframe), PolymarketView (BTC/ETH/SOL/All filter), and LatencyView (Polymarket / HL Pipeline tabs). Active option styled via `aria-pressed="true"`; click on the active option is a no-op (does not re-fire `onChange`).
+- `type PillTabOption<T extends string> = { value: T; label: string }`
+- `<PillTabs<T extends string> value: T onChange: (next: T) ⇒ void options: ReadonlyArray<PillTabOption<T>> size?: 'sm' | 'default' className?: string />`
+
+## frontend/components/PerformanceTab.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+Generic sortable table that replaces the ~95%-identical `PerformanceByMarketTab` and `SetupPerformanceTab`. Owns the `useFetch` polling, sort state (default desc by `columns[1]?.key`; new-column click defaults desc, repeat click toggles), loading / error / empty states. Cell-level formatting and tone-coloring is column-driven via optional `format(row)` and `tone(row)` callbacks — keeps domain styling out of the generic.
+- `type PerformanceColumn<Row> = { key: keyof Row; label: string; align: 'left' | 'right'; format?: (row: Row) ⇒ ReactNode; tone?: (row: Row) ⇒ PnlTone }`
+- `<PerformanceTab<Row extends Record<string, unknown>> columns: ReadonlyArray<PerformanceColumn<Row>> fetcher: () ⇒ Promise<Row[]> rowKey: (row: Row) ⇒ string loadingLabel: string refreshIntervalMs?: number />` — `refreshIntervalMs` defaults to `30000`. Empty-state copy is `"No trades recorded yet."`; loading copy comes from `loadingLabel`. Fetcher must be referentially stable across renders (consumers pass a module-level `API.foo` reference).
+
+## frontend/components/AppShell.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+Single layout shell that replaces `HyperliquidLayout` + `DashboardShell` in App.tsx — the two prior shells differed only by an extra `height: calc(100vh - 62px)` on `<main>`. Wraps `<AppHeader>` (sticky top bar with brand mark, `<PrimaryNav>`, theme toggle, clock, bot-state pill), `<main>{children}</main>`, and `<GlobalOverlays>` (the error toast + confirm-start modal). `data-testid` on the root is `'dashboard-layout'` when `fixedHeight=true`, `'hyperliquid-layout'` otherwise (preserves App.test.tsx assertions unchanged).
+- `type Theme = 'light' | 'dark'`
+- `type NavItem = { to: string; label: string }`
+- `<AppShell botState: BotState currentTime: string theme: Theme showConfirm: boolean error: string | null navItems: readonly NavItem[] onThemeToggle: () ⇒ void onConfirmStart: () ⇒ Promise<void> onDismissConfirm: () ⇒ void onDismissError: () ⇒ void fixedHeight?: boolean>{children}</AppShell>` — `fixedHeight` defaults to `false`. Power-button on/off, `dockerStatus`, and `paperMode` are NOT part of the shell — they belong to the routes that consume them (CommandCenter, PolymarketView).
+
+## frontend/components/PerformanceByMarketTab.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+Rewritten as a 36-line thin wrapper around `PerformanceTab`. The five columns are declared once at module scope (`MARKET_COLUMNS`); `win_rate` uses a manual format + `success/danger` tone based on `>= 0.5`; `total_pnl_usdc` / `avg_pnl_usdc` use `formatSignedPct(value * 100)` + `pnlTone(value)`. Fetcher is `API.tradeLogMarkets`; row key is `market_slug`. Exit-state copy ("Loading market data…", "No trades recorded yet.") preserved verbatim.
+
+## frontend/components/SetupPerformanceTab.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+Same shape as `PerformanceByMarketTab` — 36 lines, declares `SETUP_COLUMNS` at module scope, fetches `API.tradeLogSetups`, row key is `setup_id`, loading copy is "Loading setup data…".
+
+## frontend/components/hyperliquid/PositionCard.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
+File-local `formatSignedUsd` / `formatSignedPct` removed (moved to `frontend/lib/signedFormatters.ts`); P&L tone now read through `pnlTone(value)` from `frontend/lib/pnlTone.ts`. No external API change — existing `PositionCard.test.tsx` (5 tests) passes unchanged.
