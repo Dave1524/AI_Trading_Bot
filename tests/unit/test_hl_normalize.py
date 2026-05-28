@@ -48,8 +48,8 @@ def test_fix_normalize_single_trade_still_works():
 def test_fix_normalize_active_asset_ctx_roundtrip():
     """normalize_message must produce a valid OI event from activeAssetCtx channel.
 
-    Confirms the normalizer already handles activeAssetCtx correctly — the only
-    missing piece was the subscription in hl_agent.py (RC1 fix).
+    Confirms the normalizer handles activeAssetCtx correctly; the matching
+    subscription lives in HLDataPipelineAgent.
     """
     from domain.events import OI
 

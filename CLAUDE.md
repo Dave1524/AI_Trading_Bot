@@ -121,8 +121,8 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 
 ## Hyperliquid Stack Operator Notes
 
-- `scripts/hl-stack show|set <mode>` persists HL stack mode in `.hl/stack_mode`; `start.sh` / `start_hl.sh` resolve it via `scripts/include/polyscalper_hl_stack.inc.sh`. Modes: `decomposed`/`unified` (default — pipeline + HL TA + HL Risk + HL Executor; resolves to `--fully-decomposed`) or `monolith`/`legacy` (in-process `HLTradingAgent`, not recommended). Override without a file: `export POLYSCALPER_HL_STACK=monolith`.
-- `python scripts/run_hl.py --pipeline-only` runs only `HLDataPipelineAgent` — keeps `hl:features:*:latest` fresh without trading; useful for a quiet terminal between sessions. Cannot combine with `--use-pipeline` / `--use-ta-agent` / `--fully-decomposed`.
+- `python scripts/run_hl.py` (no flags) is the decomposed HL stack: `HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent` as daemon threads. There is no other mode; the legacy monolith was retired (Audit #14).
+- `python scripts/run_hl.py --pipeline-only` runs only `HLDataPipelineAgent` — keeps `hl:features:*:latest` fresh without trading; useful for a quiet terminal between sessions.
 - `scripts/reset_hl_trading_halt.py` clears `hl:kill_switch` + `hl:circuit_breaker:state`; `start.sh --stop` runs it automatically so the next start does not see a latched halt.
 - `scripts/clean_hl_paper_state.py` wipes paper Redis state + `hl_fills` rows (dry-run default; `--yes` to mutate, `--redis-only` / `--sqlite-only` to scope).
 

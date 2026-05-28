@@ -1556,3 +1556,31 @@ File-local `formatSignedUsd` / `formatSignedPct` removed (moved to `frontend/lib
   - **Removed:** `_start_heartbeat` / `_stop_heartbeat` / `_heartbeat_loop` (→ `HeartbeatPublisher`), `_check_redis_health` / `_wait_for_redis` (→ `RedisHealthGuard`), `_check_latency_budget` (→ `LatencyGuard`), `_enter_safe_state` (→ `SafeStateManager`), default `_run_loop` implementation + `_sleep_remaining` + `_get_cycle_interval_sec` (→ `SyncCycleLoop`), `metrics:latency:cycle` write (→ `CycleLatencyRecorder`), `get_current_weights` + `COLD_START_WEIGHTS` (deleted — confirmed dead code).
 - Behavior change landed deliberately: HL agents (`HLDataPipelineAgent`, `HLTAAgent`, `HLRiskAgent`, `HLExecutorAgent`, `PipelineAgent` for Polymarket) no longer write to `metrics:latency:cycle` (HL doesn't wire `CycleLatencyRecorder`). HL latency is observable via `hl:latency:{stage}` and `/api/hl/metrics/latency/summary`.
 - Behavior change landed deliberately: on init failure, BaseAgent only sets in-process `_status = HALTED` and returns — the Redis-side HALTED heartbeat write is the subclass's responsibility via `self._safe_state.enter("init_failure: ...")` inside its `_initialize` try/except.
+
+## RETIRED — agents/hl_agent.py + multi-mode HL tooling  [2026-05-28 — Audit #14]
+
+The legacy `HLTradingAgent` monolith and the dual-mode HL operator tooling were removed. **Every historical section above that references `agents/hl_agent.py`, `HLTradingAgent`, `_KillSwitchReader`, `_PipelineTradingWsStub`, Modes A/B/C/D, `--use-pipeline`, `--use-ta-agent`, `--fully-decomposed`, `scripts/hl-stack`, `scripts/include/polyscalper_hl_stack.inc.sh`, or `POLYSCALPER_HL_STACK` is now historical — those classes / flags / files no longer exist.** The HL track now runs through the decomposed stack only: `HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent` (see their entries above).
+
+### Files deleted
+- `src/agents/hl_agent.py` (539 LOC — `HLTradingAgent`, `_KillSwitchReader`, `_PipelineTradingWsStub`).
+- `tests/unit/test_hl_agent.py` (501 LOC) and `tests/integration/test_hl_agent_loop.py` (270 LOC).
+- `scripts/hl-stack` (89 LOC) and `scripts/include/polyscalper_hl_stack.inc.sh` (37 LOC). `scripts/include/` directory removed (was empty after the `.inc.sh` deletion).
+
+### scripts/run_hl.py — new shape
+```
+python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config PATH] [--capital USD] [--pipeline-only]
+```
+- No-arg form is the decomposed HL stack: spawns `HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent` as daemon threads, then blocks in the main thread on `time.sleep(3600)` loop with a `KeyboardInterrupt` exit. SQLite DB (`data/hl_trading.db`) + `hl_fills_repo.initialize(db)` retained; `db` is wired into `HLExecutorAgent(db=db)`.
+- `--pipeline-only` unchanged: spawns `HLDataPipelineAgent` only (no trading); useful for a quiet terminal between sessions.
+- Removed argparse flags: `--use-pipeline`, `--use-ta-agent`, `--fully-decomposed`. The mutual-exclusion check between those and `--pipeline-only` was also removed (there is nothing left to be mutually exclusive with).
+
+### scripts/start.sh + scripts/start_hl.sh — simplifications
+- Both scripts no longer `source scripts/include/polyscalper_hl_stack.inc.sh`.
+- Both scripts no longer call `polyscalper_hl_stack_run_extra_args` / `polyscalper_hl_stack_mode_resolve`. `run_hl.py` is invoked directly with no mode flag.
+- `start.sh --help` and `start_hl.sh --help` no longer mention `scripts/hl-stack`, `POLYSCALPER_HL_STACK`, or monolith mode.
+
+### Snags closed by this retirement
+- `Docs/DOC-010-Snag_List.md` row 37 (`HEALTH_LOG_INTERVAL_SEC = 60.0` staleness latency in `src/agents/hl_agent.py:48`) → moot. Staleness now lives in `HLDataPipelineAgent._check_staleness()` and is invoked from the 5s `run_cycle()`; detection latency upper bound is ~35s (30s threshold + 5s poll), inside the SLA.
+
+### Operator notes
+- `.hl/stack_mode` is gitignored and may exist on operators' machines pointing at `decomposed` or `monolith`. After this PR it has no effect; operators can delete it.

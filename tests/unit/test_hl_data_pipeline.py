@@ -1,16 +1,14 @@
-"""Unit tests for HLDataPipelineAgent, HLMarketListSource, HLTradingAgent dual-mode."""
+"""Unit tests for HLDataPipelineAgent and HLMarketListSource."""
 
 from __future__ import annotations
 
 import ast
-import json
 import os
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
 
 import fakeredis
 import pytest
@@ -28,7 +26,6 @@ from features.online import OnlineFeatureEngine
 from redis_layer.client import RedisClient
 from redis_layer.keys import hl_bar_close, hl_features, hl_stream, system_data_stale, system_health
 from redis_layer.operations import RedisOperations
-from strategy.base import Signal
 from venues.hyperliquid.adapters import HLMarketListSource
 from venues.hyperliquid.config import HLConfig
 from venues.hyperliquid.meta import AssetConfig, HLMeta
@@ -42,11 +39,6 @@ def _redis_client_and_ops() -> tuple[RedisClient, RedisOperations]:
     client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
     client._connected = True
     return client, RedisOperations(client)
-
-
-def _redis_ops() -> RedisOperations:
-    _, ops = _redis_client_and_ops()
-    return ops
 
 
 def _hl_config(symbols: list[str] | None = None) -> HLConfig:
@@ -86,40 +78,6 @@ class _TestHLDataPipeline(HLDataPipelineAgent):
         self._ws = None
         self._ws_thread = None
         self._heartbeat.start()
-
-
-def _risk_and_strategy_cfg() -> tuple[dict, dict]:
-    risk_config = {
-        "daily_loss_cap_pct": 0.03,
-        "max_position_pct": 0.05,
-        "max_total_exposure_pct": 0.20,
-        "cooldown_sec": 300,
-        "max_consecutive_rejects": 5,
-        "max_slippage_breaches_in_window": 3,
-        "slippage_window": 10,
-        "max_ws_disconnects_in_window": 3,
-        "ws_disconnect_window_sec": 60,
-        "risk_pct": 0.01,
-        "k_atr": 2.0,
-    }
-    strategy_config = {
-        "imbalance_min": 0.10,
-        "confidence": 0.65,
-        "default_size": 1.0,
-        "adx_trend_min": 25.0,
-        "spread_bps_lockout": 20.0,
-        "vol_lockout_atr_bps": 100.0,
-        "z_threshold": 1.5,
-        "vol_cap_bps": 100.0,
-        "compression_ratio": 0.70,
-        "atr_window": 20,
-        "spread_cap_bps": 15.0,
-        "imbalance_threshold": 0.05,
-        "adx_range_max": 20.0,
-        "pre_trade_min_fields": 5,
-        "pre_trade_blocking": False,
-    }
-    return risk_config, strategy_config
 
 
 def test_hl_bar_close_key():
@@ -282,72 +240,6 @@ class TestHLDataPipelineAgent:
         assert "hl_data_pipeline" in hb
         pipe._shutdown_event.set()
         t.join(timeout=15.0)
-
-
-class TestHLTradingAgentDualMode:
-    def test_mode_a_has_data_components(self):
-        from agents.hl_agent import HLTradingAgent
-
-        ops = _redis_ops()
-        risk_c, strat_c = _risk_and_strategy_cfg()
-        agent = HLTradingAgent(
-            config=_hl_config(),
-            meta=_meta(),
-            redis_ops=ops,
-            risk_config=risk_c,
-            strategy_config=strat_c,
-            use_pipeline=False,
-        )
-        assert agent._ws is not None
-        assert agent._feature_engine is not None
-        assert agent._stream_writer is not None
-        assert agent._clock is not None
-
-    def test_mode_b_skips_data_components(self):
-        from agents.hl_agent import HLTradingAgent
-
-        ops = _redis_ops()
-        risk_c, strat_c = _risk_and_strategy_cfg()
-        agent = HLTradingAgent(
-            config=_hl_config(),
-            meta=_meta(),
-            redis_ops=ops,
-            risk_config=risk_c,
-            strategy_config=strat_c,
-            use_pipeline=True,
-        )
-        assert agent._ws is None
-        assert agent._feature_engine is None
-        assert agent._stream_writer is None
-        assert agent._clock is None
-
-    def test_mode_b_on_bar_close_reads_redis_features(self):
-        from agents.hl_agent import HLTradingAgent
-
-        ops = _redis_ops()
-        risk_c, strat_c = _risk_and_strategy_cfg()
-        agent = HLTradingAgent(
-            config=_hl_config(),
-            meta=_meta(),
-            redis_ops=ops,
-            risk_config=risk_c,
-            strategy_config=strat_c,
-            use_pipeline=True,
-        )
-        snap = {"symbol": "BTC", "mark_px": 100.0, "oracle_px": 100.0, "atr_1m": 1.0}
-        ops.string_set(hl_features("BTC"), json.dumps(snap))
-        sig = Signal(
-            symbol="BTC",
-            side=Side.LONG,
-            size=1.0,
-            confidence=0.99,
-            setup_id="test_setup",
-            exchange_ts=1,
-        )
-        with patch.object(agent._strategies["BTC"][0], "on_bar", return_value=sig):
-            with patch("agents.hl_agent.publish_signal") as pub:
-                agent._on_bar_close("BTC")
-                assert pub.called
 
 
 def test_track_boundary_no_contracts_import():

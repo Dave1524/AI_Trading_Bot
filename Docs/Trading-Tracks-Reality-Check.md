@@ -14,7 +14,7 @@
 | **Risk state** | `risk:portfolio` (hash: status, max_size_pct) | No `hl:risk:portfolio` yet (HL Risk Agent is future) |
 | **Execution / trades** | Executor agent → `trade:log:{trade_id}` (hash) | HL agent OMS → `hl:trade_log:{trade_id}` (hash) + SQLite `hl_fills` |
 | **How you run it** | `docker compose up` (data_pipeline, ta, risk, executor, …) | **Separate process:** `python scripts/run_hl.py` (not in docker-compose) |
-| **Heartbeats** | `system:health:data_pipeline`, `ta`, `risk`, `executor`, … | **None** — HL agent does not write `system:health:*` |
+| **Heartbeats** | `system:health:data_pipeline`, `ta`, `risk`, `executor`, … | `system:health:hl_data_pipeline`, `hl_ta`, `hl_risk`, `hl_executor` — each decomposed agent extends `BaseAgent` and publishes its own heartbeat |
 
 **Critical:** The Polymarket **TA, Risk, and Executor agents do not look at Hyperliquid data or keys.** They only read/write Polymarket keys (`pipeline:active_market_ids`, `signal:ta:*`, `risk:portfolio`, `trade:log:*`). So if you are "trading Hyperliquid," only the **HL agent** (run_hl.py) is relevant; the Docker Polymarket agents are a separate pipeline.
 
@@ -62,7 +62,7 @@ If you run only Docker and never start `run_hl.py`, **no HL data is produced** �
 - **Poly only:** `/monitor poly` — skip HL stream/signal/trade checks.
 - **HL only:** `/monitor hl` — skip Poly pipeline/signal/risk/trade:log; only HL streams, `hl:signals:*`, `hl:trade_log:*`, `hl:monitoring:metrics`.
 
-**HL agent has no heartbeat.** So in the "Agent Health" table you will not see an "hl_agent" row; HL liveness is inferred from HL stream growth and `hl:monitoring:metrics` updates.
+**HL decomposed stack writes four heartbeats** — `system:health:hl_data_pipeline`, `hl_ta`, `hl_risk`, and `hl_executor`. The "Agent Health" table shows one row per agent; HL liveness combines those heartbeats with HL stream growth and `hl:monitoring:metrics` updates.
 
 ---
 

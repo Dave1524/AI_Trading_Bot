@@ -1,4 +1,4 @@
-"""Unit tests for HLTAAgent, publish_signal price field, HLSignalSource, Mode C monolith."""
+"""Unit tests for HLTAAgent, publish_signal price field, HLSignalSource."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from strategy.base import Signal, publish_signal
 from redis_layer.stream_utils import exclusive_stream_start
 from venues.hyperliquid.adapters import HLSignalSource
 from venues.hyperliquid.config import HLConfig
-from venues.hyperliquid.meta import AssetConfig, HLMeta
 
 
 def _redis_client_and_ops() -> tuple[RedisClient, RedisOperations]:
@@ -48,18 +47,6 @@ def _hl_config(symbols: list[str] | None = None) -> HLConfig:
     )
 
 
-def _meta() -> HLMeta:
-    btc = AssetConfig(
-        symbol="BTC",
-        asset_id=0,
-        tick_size=0.01,
-        lot_size=0.001,
-        decimals=3,
-        min_notional=10.0,
-    )
-    return HLMeta({"BTC": btc})
-
-
 def _strategy_config() -> dict:
     return {
         "imbalance_min": 0.10,
@@ -77,22 +64,6 @@ def _strategy_config() -> dict:
         "adx_range_max": 20.0,
         "pre_trade_min_fields": 5,
         "pre_trade_blocking": False,
-    }
-
-
-def _risk_config() -> dict:
-    return {
-        "daily_loss_cap_pct": 0.03,
-        "max_position_pct": 0.05,
-        "max_total_exposure_pct": 0.20,
-        "cooldown_sec": 300,
-        "max_consecutive_rejects": 5,
-        "max_slippage_breaches_in_window": 3,
-        "slippage_window": 10,
-        "max_ws_disconnects_in_window": 3,
-        "ws_disconnect_window_sec": 60,
-        "risk_pct": 0.01,
-        "k_atr": 2.0,
     }
 
 
@@ -407,114 +378,6 @@ class TestExclusiveStreamStart:
         assert exclusive_stream_start("0-0") == "0-0"
         assert exclusive_stream_start("1700-0") == "1700-1"
         assert exclusive_stream_start("1700-3") == "1700-4"
-
-
-# --- Mode C ---
-
-
-class TestModeC:
-    def _make_mode_c_agent(self, ops: RedisOperations):
-        from agents.hl_agent import HLTradingAgent
-
-        cfg = _hl_config(["BTC"])
-        return HLTradingAgent(
-            config=cfg,
-            meta=_meta(),
-            redis_ops=ops,
-            risk_config=_risk_config(),
-            strategy_config=_strategy_config(),
-            capital_usd=10_000.0,
-            paper_mode=True,
-            use_pipeline=True,
-            use_ta_agent=True,
-        )
-
-    def test_mode_c_skips_strategies(self):
-        _, ops = _redis_client_and_ops()
-        agent = self._make_mode_c_agent(ops)
-        assert agent._strategies == {}
-
-    def test_mode_c_requires_pipeline(self):
-        _, ops = _redis_client_and_ops()
-        from agents.hl_agent import HLTradingAgent
-
-        with pytest.raises(ValueError, match="use_ta_agent"):
-            HLTradingAgent(
-                config=_hl_config(["BTC"]),
-                meta=_meta(),
-                redis_ops=ops,
-                risk_config=_risk_config(),
-                strategy_config=_strategy_config(),
-                use_pipeline=False,
-                use_ta_agent=True,
-            )
-
-    def test_mode_c_consumes_signal(self):
-        _, ops = _redis_client_and_ops()
-        agent = self._make_mode_c_agent(ops)
-        ops.string_set(
-            hl_features("BTC"),
-            json.dumps(_sample_features(10_000)),
-            ttl=None,
-        )
-        publish_signal(
-            ops,
-            Signal(
-                symbol="BTC",
-                side=Side.LONG,
-                size=1.0,
-                confidence=0.65,
-                setup_id="hl_trend_continuation",
-                exchange_ts=111,
-            ),
-        )
-        with patch.object(agent._oms, "submit", wraps=agent._oms.submit) as m_sub:
-            agent._consume_signals_and_execute("BTC")
-            assert m_sub.call_count == 1
-
-    def test_mode_c_skips_consumed_signals(self):
-        _, ops = _redis_client_and_ops()
-        agent = self._make_mode_c_agent(ops)
-        feats = json.dumps(_sample_features(11_000))
-        ops.string_set(hl_features("BTC"), feats, ttl=None)
-        publish_signal(
-            ops,
-            Signal(
-                symbol="BTC",
-                side=Side.LONG,
-                size=1.0,
-                confidence=0.65,
-                setup_id="s1",
-                exchange_ts=1,
-            ),
-        )
-        publish_signal(
-            ops,
-            Signal(
-                symbol="BTC",
-                side=Side.LONG,
-                size=1.0,
-                confidence=0.65,
-                setup_id="s2",
-                exchange_ts=2,
-            ),
-        )
-        with patch.object(agent._oms, "submit") as m_sub:
-            agent._consume_signals_and_execute("BTC")
-            assert m_sub.call_count == 2
-            publish_signal(
-                ops,
-                Signal(
-                    symbol="BTC",
-                    side=Side.LONG,
-                    size=1.0,
-                    confidence=0.65,
-                    setup_id="s3",
-                    exchange_ts=3,
-                ),
-            )
-            agent._consume_signals_and_execute("BTC")
-            assert m_sub.call_count == 3
 
 
 # --- Track boundary ---

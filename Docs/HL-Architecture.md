@@ -170,7 +170,7 @@ For development, the Hyperliquid track runs as a plain Python process alongside 
 
 - **Coexistence with Polymarket stack**
   - Polymarket stack: `./scripts/start.sh` (Docker) → agents + dashboard API.
-  - HL stack: `./scripts/start_hl.sh` (non-Docker) → `HLTradingAgent` only.
+  - HL stack: `./scripts/start_hl.sh` (non-Docker) → runs the decomposed HL stack (`HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent`).
   - Both share the same Redis instance and **do not** share keys except for the global `system:data_stale` safety flag.
 
 Recommended shell aliases (optional, in your shell profile):
