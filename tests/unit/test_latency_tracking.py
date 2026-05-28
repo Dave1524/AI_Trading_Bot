@@ -19,30 +19,20 @@ from redis_layer.keys import (
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-def _make_minimal_agent(default_config, redis_client):
-    from agents.base import BaseAgent
+def _record_one_cycle(redis_ops, agent_name="test_agent", **kwargs):
+    """Drive a single cycle through CycleLatencyRecorder."""
+    from agents.concerns import CycleLatencyRecorder
 
-    class MinAgent(BaseAgent):
-        def _initialize(self): pass
-        def run_cycle(self): pass
-        def _cleanup(self): pass
-
-    return MinAgent("test_agent", default_config, redis_client)
+    recorder = CycleLatencyRecorder(redis_ops, agent_name, **kwargs)
+    recorder.record(time.time())
+    return recorder
 
 
 # ── AC-L-01: cycle sorted set write ─────────────────────────────────────────
 
 def test_run_loop_writes_cycle_latency(redis_client, redis_ops, default_config):
-    """After one cycle completes, metrics:latency:cycle has >= 1 entry."""
-    default_config.system.cycle_interval_sec = 0
-    agent = _make_minimal_agent(default_config, redis_client)
-    agent._running = True  # must be True for the loop to enter
-
-    def _one_shot():
-        agent._running = False
-
-    agent.run_cycle = _one_shot
-    agent._run_loop()
+    """After CycleLatencyRecorder.record, metrics:latency:cycle has >= 1 entry."""
+    _record_one_cycle(redis_ops)
 
     entries = redis_ops.sorted_set_range(metrics_latency_cycle(), "-inf", "+inf")
     assert len(entries) >= 1
@@ -60,24 +50,14 @@ def test_cycle_sorted_set_capped_at_1000(redis_ops):
 
 # ── AC-L-02: SLA breach warning ──────────────────────────────────────────────
 
-def test_sla_breach_warning_emitted(redis_client, default_config, caplog, monkeypatch):
-    """A cycle reporting 600ms emits log.warning with event=sla_breach."""
+def test_sla_breach_warning_emitted(redis_client, default_config, caplog, redis_ops):
+    """A cycle reporting > sla_ms emits log.warning with event=sla_breach."""
     import logging
-    import agents.base as base_module
+    from agents.concerns import CycleLatencyRecorder
 
-    default_config.system.cycle_interval_sec = 0
-    default_config.system.critical_path_budget_ms = 10000  # prevent latency guard firing
-    agent = _make_minimal_agent(default_config, redis_client)
-    agent._running = True  # must be True for the loop to enter
-
-    def _one_shot():
-        agent._running = False
-
-    agent.run_cycle = _one_shot
-    monkeypatch.setattr(base_module, "elapsed_ms", lambda _start: 600.0)
-
-    with caplog.at_level(logging.WARNING, logger="polyscalper.agent"):
-        agent._run_loop()
+    recorder = CycleLatencyRecorder(redis_ops, "test_agent", sla_ms=100)
+    with caplog.at_level(logging.WARNING):
+        recorder.record(time.time() - 0.6)
 
     assert "event=sla_breach" in caplog.text
 

@@ -1517,3 +1517,42 @@ File-local `formatSignedUsd` / `formatSignedPct` removed (moved to `frontend/lib
 - View is now layout + wiring only (139 LOC, down from 652). Composes `<TerminalHeader>` → `<SafetyBanner>` → `<TerminalHints>` → `<MobilePanelNav>` → `<PositionCard>` → three-column grid of (`<ChartPanel>` + `<OrderTicketPanel>` + `<EventLogPanel>`) / (`<OrderBookPanel>` + `<RecentTradesPane>`) / (`<SignalsMetricsPanel>` + `<OpenOrdersPanel>` + `<AccountStatePanel>`).
 - Hook composition: `useHLBootstrap(selectedSymbol)` (owns `refreshSnapshot`), `useHLCandles(...)`, `useHLStream(...)`, `useFundingCountdown()`, `useOrderTicket({ selectedSymbol, liveMode, refreshSnapshot })`, `useHaltReset(refreshSnapshot)`, `useOrderCancel(refreshSnapshot)`. No `useState` / `useEffect` / inline handlers in the view file.
 - Behavior change: bootstrap rejections no longer set `ticketStatus.message` — they surface via the existing `setConnection('error')` → `<SafetyBanner>` "Realtime degraded" tone. The order ticket is no longer the channel for connection errors.
+
+## src/agents/concerns/  [2026-05-28 — Audit #6 compose BaseAgent]
+
+### HeartbeatPublisher
+- `HeartbeatPublisher(agent_name: str, redis_ops: RedisOperations, status_callback: Callable[[], AgentStatus], interval_sec: float, ttl_sec: int)`
+  - `.start() → None` — spawns one daemon thread named `{agent_name}-heartbeat`; idempotent (no-op if already alive). The thread loops `string_set(system_health(agent_name), json.dumps({status, timestamp, agent}), ttl=ttl_sec)` then `_stop_event.wait(interval_sec)`. Write failures log at WARNING; never raise.
+  - `.stop() → None` — sets the stop event and joins the thread with a 2s timeout. Safe to call before `.start()` (no-op).
+
+### SafeStateManager
+- `SafeStateManager(agent_name: str, redis_ops: RedisOperations, ttl_sec: int)`
+  - `.enter(reason: str) → None` — `logger.critical([{agent}] SAFE STATE entered — reason: {reason})` then best-effort writes `json.dumps({status: AgentStatus.HALTED.value, timestamp, agent, reason})` to `system_health(agent_name)` with the given TTL. Redis failures are swallowed; the critical log always emits.
+
+### LatencyGuard
+- `LatencyGuard(agent_name: str, budget_ms: int)`
+  - `.check(cycle_start: float) → bool` — pure compute. Returns `True` if `elapsed_ms(cycle_start) <= budget_ms`. When over budget, logs `[{agent}] Latency {ms:.1f}ms exceeds budget {budget}ms — abstaining` at WARNING and returns `False`. No Redis access.
+
+### RedisHealthGuard
+- `RedisHealthGuard(agent_name: str, redis_client: RedisClient, base_delay_sec: float, max_delay_sec: float)`
+  - `.is_healthy() → bool` — proxies `redis_client.ping()`.
+  - `.wait_until_reconnected(shutdown_event: threading.Event) → bool` — loops `redis_client.reconnect(base_delay_sec, max_delay_sec)` until it returns `True` (→ `True`) or `shutdown_event.is_set()` (→ `False`). The guard owns no thread; the caller invokes from its own loop (typically `SyncCycleLoop`).
+
+### CycleLatencyRecorder
+- `CycleLatencyRecorder(redis_ops: RedisOperations, agent_name: str, sla_ms: int = 500)`
+  - `.record(cycle_start: float) → None` — appends `int(elapsed_ms(cycle_start))` to `metrics_latency_cycle()` (score = `time.time()`), then trims to 1000 entries. When `cycle_latency_ms > sla_ms`, also logs `[{agent}] event=sla_breach latency_ms={ms}` at WARNING. Redis failures are swallowed at WARNING. **Polymarket-only** — HL agents do not wire this (HL latency lives in `hl:latency:{stage}` via `monitoring/latency.py`).
+
+### SyncCycleLoop
+- `SyncCycleLoop(agent_name: str, shutdown_event: threading.Event, run_cycle: Callable[[], None], interval_sec_callable: Callable[[], float], safe_state: SafeStateManager, redis_health: RedisHealthGuard | None = None, latency_guard: LatencyGuard | None = None, cycle_recorder: CycleLatencyRecorder | None = None, running_callback: Callable[[], bool] | None = None, pause_resume_callbacks: tuple[Callable[[], None], Callable[[], None]] | None = None)`
+  - `.run() → None` — the standard sync-agent loop. While not shut down and `running_callback()` is `True` (if set): (1) if `redis_health` is wired and `.is_healthy()` is `False`, call `pause_resume_callbacks[0]()`, `redis_health.wait_until_reconnected(shutdown_event)`, then `pause_resume_callbacks[1]()` and `continue`; (2) if `latency_guard` is wired and `.check(cycle_start)` is `False`, sleep remaining and `continue`; (3) call `run_cycle()` — on any exception, `safe_state.enter(f"cycle_error: {e}")` and `break`; (4) if `cycle_recorder` is wired, `.record(cycle_start)`; (5) sleep `interval_sec_callable() - elapsed`, woken early by `shutdown_event.set()`.
+
+## src/agents/base.py  [refactor — 2026-05-28 — Audit #6 compose BaseAgent]
+- `BaseAgent(name: str, config: GlobalConfig, redis_client: RedisClient)` — slimmed from 280 → 100 LOC. Lifecycle orchestration only.
+  - `.status → AgentStatus` — read-only property.
+  - `.start() → None` — STARTING → install signal handlers → `_initialize()` (on exception: status HALTED, return) → RUNNING + `_running=True` → `_run_loop()` (on exception: status HALTED) → `stop()` in `finally`.
+  - `.stop() → None` — idempotent. Sets `_running=False`, runs `_cleanup()` in try/except, transitions to STOPPED.
+  - `._pause() → None` / `._resume() → None` — small status-mutator helpers (kept on BaseAgent so HL agents do not need to import `contracts.enums.AgentStatus` and break the track boundary). Wired into `SyncCycleLoop.pause_resume_callbacks`.
+  - **Abstract:** `_initialize()`, `_run_loop()`, `_cleanup()`.
+  - **Removed:** `_start_heartbeat` / `_stop_heartbeat` / `_heartbeat_loop` (→ `HeartbeatPublisher`), `_check_redis_health` / `_wait_for_redis` (→ `RedisHealthGuard`), `_check_latency_budget` (→ `LatencyGuard`), `_enter_safe_state` (→ `SafeStateManager`), default `_run_loop` implementation + `_sleep_remaining` + `_get_cycle_interval_sec` (→ `SyncCycleLoop`), `metrics:latency:cycle` write (→ `CycleLatencyRecorder`), `get_current_weights` + `COLD_START_WEIGHTS` (deleted — confirmed dead code).
+- Behavior change landed deliberately: HL agents (`HLDataPipelineAgent`, `HLTAAgent`, `HLRiskAgent`, `HLExecutorAgent`, `PipelineAgent` for Polymarket) no longer write to `metrics:latency:cycle` (HL doesn't wire `CycleLatencyRecorder`). HL latency is observable via `hl:latency:{stage}` and `/api/hl/metrics/latency/summary`.
+- Behavior change landed deliberately: on init failure, BaseAgent only sets in-process `_status = HALTED` and returns — the Redis-side HALTED heartbeat write is the subclass's responsibility via `self._safe_state.enter("init_failure: ...")` inside its `_initialize` try/except.

@@ -6,6 +6,12 @@ import json
 import logging
 
 from agents.base import BaseAgent
+from agents.concerns import (
+    HeartbeatPublisher,
+    RedisHealthGuard,
+    SafeStateManager,
+    SyncCycleLoop,
+)
 from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
@@ -53,25 +59,63 @@ class HLTAAgent(BaseAgent):
         # Metrics
         self._metrics: MetricsEmitter | None = None
 
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._redis_health = RedisHealthGuard(
+            agent_name=self.name,
+            redis_client=self.redis_client,
+            base_delay_sec=sys_cfg.redis_reconnect_base_delay_sec,
+            max_delay_sec=sys_cfg.redis_reconnect_max_delay_sec,
+        )
+        self._sync_loop = SyncCycleLoop(
+            agent_name=self.name,
+            shutdown_event=self._shutdown_event,
+            run_cycle=self.run_cycle,
+            interval_sec_callable=self._get_cycle_interval_sec,
+            safe_state=self._safe_state,
+            redis_health=self._redis_health,
+            running_callback=lambda: self._running,
+            pause_resume_callbacks=(self._pause, self._resume),
+        )
+
     def _get_cycle_interval_sec(self) -> float:
         """1-second cadence for responsive bar-close detection."""
         return 1.0
 
+    def _run_loop(self) -> None:
+        self._sync_loop.run()
+
     def _initialize(self) -> None:
         """Create per-symbol strategy instances and init metrics."""
-        for symbol in self._hl_config.symbols:
-            self._strategies[symbol] = [
-                TrendContinuationStrategy(self._strategy_config),
-                MeanReversionStrategy(self._strategy_config),
-                BreakoutStrategy(self._strategy_config),
-            ]
-            self._last_processed_ts[symbol] = 0
-        self._metrics = MetricsEmitter(self.redis_ops)
-        logger.info(
-            "[hl_ta] Initialized with symbols=%s, strategies=%d per symbol",
-            self._hl_config.symbols,
-            3,
-        )
+        try:
+            for symbol in self._hl_config.symbols:
+                self._strategies[symbol] = [
+                    TrendContinuationStrategy(self._strategy_config),
+                    MeanReversionStrategy(self._strategy_config),
+                    BreakoutStrategy(self._strategy_config),
+                ]
+                self._last_processed_ts[symbol] = 0
+            self._metrics = MetricsEmitter(self.redis_ops)
+            logger.info(
+                "[hl_ta] Initialized with symbols=%s, strategies=%d per symbol",
+                self._hl_config.symbols,
+                3,
+            )
+        except Exception as e:
+            self._safe_state.enter(f"init_failure: {e}")
+            raise
+        self._heartbeat.start()
 
     def run_cycle(self) -> None:
         """Read feature snapshots; evaluate strategies on new data."""
@@ -131,5 +175,5 @@ class HLTAAgent(BaseAgent):
                 )
 
     def _cleanup(self) -> None:
-        """No-op — no threads, WS, or connections to close."""
-        pass
+        """Stop heartbeat; no other resources to release."""
+        self._heartbeat.stop()

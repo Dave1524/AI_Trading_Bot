@@ -9,6 +9,12 @@ import time
 from typing import Any
 
 from agents.base import BaseAgent
+from agents.concerns import (
+    HeartbeatPublisher,
+    RedisHealthGuard,
+    SafeStateManager,
+    SyncCycleLoop,
+)
 from config.schema import GlobalConfig
 from domain import Candle
 from domain.clock import SystemClock
@@ -50,27 +56,64 @@ class HLDataPipelineAgent(BaseAgent):
         self._ws_thread: threading.Thread | None = None
         self._ws_stop = threading.Event()
         self._last_event_ts: float = 0.0
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._redis_health = RedisHealthGuard(
+            agent_name=self.name,
+            redis_client=self.redis_client,
+            base_delay_sec=sys_cfg.redis_reconnect_base_delay_sec,
+            max_delay_sec=sys_cfg.redis_reconnect_max_delay_sec,
+        )
+        self._sync_loop = SyncCycleLoop(
+            agent_name=self.name,
+            shutdown_event=self._shutdown_event,
+            run_cycle=self.run_cycle,
+            interval_sec_callable=self._get_cycle_interval_sec,
+            safe_state=self._safe_state,
+            redis_health=self._redis_health,
+            running_callback=lambda: self._running,
+            pause_resume_callbacks=(self._pause, self._resume),
+        )
 
     def _get_cycle_interval_sec(self) -> float:
         return 5.0
 
+    def _run_loop(self) -> None:
+        self._sync_loop.run()
+
     def _initialize(self) -> None:
-        self._stream_writer = StreamWriter(self.redis_ops)
-        self._feature_engine = OnlineFeatureEngine(self.redis_ops)
-        self._raw_writer = RawWriter(self._raw_data_dir, self.redis_ops)
-        self._clock = SystemClock(self.redis_ops)
-        self._last_event_ts = 0.0
-        self._ws_stop.clear()
-        self._ws = HLWebSocketClient(self._hl_config, self._on_ws_event)
-        for symbol in self._hl_config.symbols:
-            self._ws.subscribe("l2Book", symbol)
-            self._ws.subscribe("trades", symbol)
-            self._ws.subscribe("candle", symbol, interval="1m")
-            self._ws.subscribe("activeAssetCtx", symbol)
-        self._ws_thread = threading.Thread(
-            target=self._ws_thread_main, daemon=True, name="hl-pipeline-ws"
-        )
-        self._ws_thread.start()
+        try:
+            self._stream_writer = StreamWriter(self.redis_ops)
+            self._feature_engine = OnlineFeatureEngine(self.redis_ops)
+            self._raw_writer = RawWriter(self._raw_data_dir, self.redis_ops)
+            self._clock = SystemClock(self.redis_ops)
+            self._last_event_ts = 0.0
+            self._ws_stop.clear()
+            self._ws = HLWebSocketClient(self._hl_config, self._on_ws_event)
+            for symbol in self._hl_config.symbols:
+                self._ws.subscribe("l2Book", symbol)
+                self._ws.subscribe("trades", symbol)
+                self._ws.subscribe("candle", symbol, interval="1m")
+                self._ws.subscribe("activeAssetCtx", symbol)
+            self._ws_thread = threading.Thread(
+                target=self._ws_thread_main, daemon=True, name="hl-pipeline-ws"
+            )
+            self._ws_thread.start()
+        except Exception as e:
+            self._safe_state.enter(f"init_failure: {e}")
+            raise
+        self._heartbeat.start()
 
     def _ws_thread_main(self) -> None:
         loop = asyncio.new_event_loop()
@@ -135,6 +178,7 @@ class HLDataPipelineAgent(BaseAgent):
             self.redis_ops.string_set(system_data_stale(), "0")
 
     def _cleanup(self) -> None:
+        self._heartbeat.stop()
         self._ws_stop.set()
         if self._ws_thread is not None and self._ws_thread.is_alive():
             self._ws_thread.join(timeout=20.0)

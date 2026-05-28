@@ -14,6 +14,7 @@ import logging
 import time
 
 from agents.base import BaseAgent
+from agents.concerns import HeartbeatPublisher, SafeStateManager
 from config.schema import GlobalConfig, NarrativeAgentConfig
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -58,17 +59,35 @@ class NarrativeDetectionAgent(BaseAgent):
         self._latency_db = DatabaseManager(config.storage.sqlite_path)
         self._latency_db.initialize()
         self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
 
     def _initialize(self) -> None:
         """Create OpenRouter wrapper if not injected (testability)."""
-        if self._wrapper is None:
-            self._wrapper = OpenRouterWrapper(self.config)
-        if not self._narrative_config.enabled:
-            logger.info("[narrative] Agent disabled via config; will skip all cycles")
+        try:
+            if self._wrapper is None:
+                self._wrapper = OpenRouterWrapper(self.config)
+            if not self._narrative_config.enabled:
+                logger.info("[narrative] Agent disabled via config; will skip all cycles")
+        except Exception as e:
+            self._safe_state.enter(f"init_failure: {e}")
+            raise
+        self._heartbeat.start()
 
     def _cleanup(self) -> None:
-        """No resources to clean up."""
-        pass
+        """Stop heartbeat; no other resources to release."""
+        self._heartbeat.stop()
 
     def _get_active_market_ids_from_redis(self) -> list[str]:
         """When config market_ids is empty, use pipeline's published list."""
@@ -178,18 +197,17 @@ class NarrativeDetectionAgent(BaseAgent):
         return context
 
     def _run_loop(self) -> None:
-        """Override BaseAgent._run_loop to use narrative's own timer interval.
+        """Narrative's own timer loop — loop_interval_sec (default 30s).
 
-        Uses loop_interval_sec (default 30s) instead of system cycle_interval_sec (300s).
-        This keeps narrative async and frequent without affecting the critical path.
+        Async by design — never on the critical path. Uses a minimal Redis-ping
+        gate to pause when Redis is unreachable and resume on reconnect.
         """
         while self._running and not self._shutdown_event.is_set():
             cycle_start = time.time()
 
-            # Redis health check (same as BaseAgent)
-            if not self._check_redis_health():
+            if not self.redis_client.ping():
                 self._pause()
-                self._wait_for_redis()
+                self._wait_for_redis_reconnect()
                 self._resume()
                 continue
 
@@ -197,11 +215,17 @@ class NarrativeDetectionAgent(BaseAgent):
                 self.run_cycle()
             except Exception as e:
                 logger.error("[narrative] Cycle error: %s", e)
-                self._enter_safe_state(f"cycle_error: {e}")
+                self._safe_state.enter(f"cycle_error: {e}")
                 break
 
-            # Sleep for narrative interval (not system cycle interval)
             elapsed = time.time() - cycle_start
             remaining = self._narrative_config.loop_interval_sec - elapsed
             if remaining > 0:
                 self._shutdown_event.wait(timeout=remaining)
+
+    def _wait_for_redis_reconnect(self) -> None:
+        base_delay = self.config.system.redis_reconnect_base_delay_sec
+        max_delay = self.config.system.redis_reconnect_max_delay_sec
+        while not self._shutdown_event.is_set():
+            if self.redis_client.reconnect(base_delay, max_delay):
+                return

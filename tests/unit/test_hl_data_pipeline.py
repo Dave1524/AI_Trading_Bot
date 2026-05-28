@@ -85,6 +85,7 @@ class _TestHLDataPipeline(HLDataPipelineAgent):
         self._ws_stop = threading.Event()
         self._ws = None
         self._ws_thread = None
+        self._heartbeat.start()
 
 
 def _risk_and_strategy_cfg() -> tuple[dict, dict]:

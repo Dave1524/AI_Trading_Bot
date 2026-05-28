@@ -111,13 +111,12 @@ class TestHLExecutorAgent:
             _risk_config(),
             capital_usd=10_000.0,
         )
-        agent._initialize()
-        agent._start_heartbeat()
+        agent._initialize()  # starts heartbeat via concern
         time.sleep(0.25)
         hb = ops.string_get(system_health("hl_executor"))
         assert hb is not None
         assert "hl_executor" in hb
-        agent._stop_heartbeat()
+        agent._heartbeat.stop()
 
     def test_consume_and_fill_writes_trade_log(self, global_config):
         client, ops = _redis()

@@ -8,6 +8,12 @@ import time
 from dataclasses import dataclass
 
 from agents.base import BaseAgent
+from agents.concerns import (
+    HeartbeatPublisher,
+    RedisHealthGuard,
+    SafeStateManager,
+    SyncCycleLoop,
+)
 from config.schema import GlobalConfig
 from domain.types import Side
 from execution.paper_sim import Order, PaperSim
@@ -76,36 +82,74 @@ class HLExecutorAgent(BaseAgent):
         self._open_positions: dict[str, _OpenPosition] = {}
         self._realized_pnl_usd: float = 0.0
 
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._redis_health = RedisHealthGuard(
+            agent_name=self.name,
+            redis_client=self.redis_client,
+            base_delay_sec=sys_cfg.redis_reconnect_base_delay_sec,
+            max_delay_sec=sys_cfg.redis_reconnect_max_delay_sec,
+        )
+        self._sync_loop = SyncCycleLoop(
+            agent_name=self.name,
+            shutdown_event=self._shutdown_event,
+            run_cycle=self.run_cycle,
+            interval_sec_callable=self._get_cycle_interval_sec,
+            safe_state=self._safe_state,
+            redis_health=self._redis_health,
+            running_callback=lambda: self._running,
+            pause_resume_callbacks=(self._pause, self._resume),
+        )
+
     def _get_cycle_interval_sec(self) -> float:
         return 1.0
 
+    def _run_loop(self) -> None:
+        self._sync_loop.run()
+
     def _initialize(self) -> None:
-        self._kill_switch = HLKillSwitch(self.redis_ops)
-        self._circuit_breaker = HLCircuitBreaker(self.redis_ops, self._risk_config)
-        self._metrics = MetricsEmitter(self.redis_ops)
-        for symbol in self._hl_config.symbols:
-            self._last_ids[symbol] = "0-0"
-            # Cold start: do not XRANGE the full hl:risk_approved backlog (up to maxlen=1000).
-            # Replaying stale approvals causes paper rejects → consecutive_rejects → kill switch.
-            try:
-                newest = self.redis_ops.stream_rev_range(hl_risk_approved(symbol), count=1)
-                if newest:
-                    entry_id = newest[0][0]
-                    if isinstance(entry_id, bytes):
-                        entry_id = entry_id.decode()
-                    self._last_ids[symbol] = entry_id
-                    logger.info(
-                        "[hl_executor] Seeded risk_approved cursor %s → %s (skip backlog)",
+        try:
+            self._kill_switch = HLKillSwitch(self.redis_ops)
+            self._circuit_breaker = HLCircuitBreaker(self.redis_ops, self._risk_config)
+            self._metrics = MetricsEmitter(self.redis_ops)
+            for symbol in self._hl_config.symbols:
+                self._last_ids[symbol] = "0-0"
+                # Cold start: do not XRANGE the full hl:risk_approved backlog (up to maxlen=1000).
+                # Replaying stale approvals causes paper rejects → consecutive_rejects → kill switch.
+                try:
+                    newest = self.redis_ops.stream_rev_range(hl_risk_approved(symbol), count=1)
+                    if newest:
+                        entry_id = newest[0][0]
+                        if isinstance(entry_id, bytes):
+                            entry_id = entry_id.decode()
+                        self._last_ids[symbol] = entry_id
+                        logger.info(
+                            "[hl_executor] Seeded risk_approved cursor %s → %s (skip backlog)",
+                            symbol,
+                            entry_id,
+                        )
+                except Exception as e:
+                    logger.warning(
+                        "[hl_executor] Could not seed risk_approved cursor for %s: %s",
                         symbol,
-                        entry_id,
+                        e,
                     )
-            except Exception as e:
-                logger.warning(
-                    "[hl_executor] Could not seed risk_approved cursor for %s: %s",
-                    symbol,
-                    e,
-                )
-        logger.info("[hl_executor] Initialized symbols=%s", self._hl_config.symbols)
+            logger.info("[hl_executor] Initialized symbols=%s", self._hl_config.symbols)
+        except Exception as e:
+            self._safe_state.enter(f"init_failure: {e}")
+            raise
+        self._heartbeat.start()
 
     def run_cycle(self) -> None:
         assert self._kill_switch is not None
@@ -321,4 +365,4 @@ class HLExecutorAgent(BaseAgent):
             logger.warning("[hl_executor] Failed to publish state", exc_info=True)
 
     def _cleanup(self) -> None:
-        pass
+        self._heartbeat.stop()

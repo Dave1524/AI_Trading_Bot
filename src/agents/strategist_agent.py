@@ -9,6 +9,7 @@ import logging
 import time
 
 from agents.base import BaseAgent
+from agents.concerns import HeartbeatPublisher, SafeStateManager
 from config.schema import GlobalConfig
 from redis_layer.client import RedisClient
 from strategist.context_builder import build_strategist_context
@@ -40,13 +41,27 @@ class StrategistAgent(BaseAgent):
         self._openrouter = openrouter_wrapper
         self._last_major_review: float = 0.0
         self._strategist_config = getattr(config, "strategist", None)
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
 
     def _initialize(self) -> None:
         if self._openrouter is None:
             logger.info("[Strategist] No OpenRouter wrapper — will skip LLM calls")
+        self._heartbeat.start()
 
     def _cleanup(self) -> None:
-        pass
+        self._heartbeat.stop()
 
     def run_cycle(self) -> None:
         """Run strategist review cycle."""
@@ -122,21 +137,28 @@ class StrategistAgent(BaseAgent):
             logger.error("[Strategist] Cycle error: %s", e)
 
     def _run_loop(self) -> None:
-        """Override: use strategist loop interval (30 min), not system cycle."""
+        """Strategist loop interval (30 min), not system cycle."""
         while self._running and not self._shutdown_event.is_set():
             cycle_start = time.time()
-            if not self._check_redis_health():
+            if not self.redis_client.ping():
                 self._pause()
-                self._wait_for_redis()
+                self._wait_for_redis_reconnect()
                 self._resume()
                 continue
             try:
                 self.run_cycle()
             except Exception as e:
                 logger.error("[Strategist] Cycle error: %s", e)
-                self._enter_safe_state(f"cycle_error: {e}")
+                self._safe_state.enter(f"cycle_error: {e}")
                 break
             elapsed = time.time() - cycle_start
             remaining = STRATEGIST_INTERVAL_SEC - elapsed
             if remaining > 0:
                 self._shutdown_event.wait(timeout=remaining)
+
+    def _wait_for_redis_reconnect(self) -> None:
+        base_delay = self.config.system.redis_reconnect_base_delay_sec
+        max_delay = self.config.system.redis_reconnect_max_delay_sec
+        while not self._shutdown_event.is_set():
+            if self.redis_client.reconnect(base_delay, max_delay):
+                return

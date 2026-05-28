@@ -7,6 +7,12 @@ import logging
 
 from adapters.types import UnifiedSignal
 from agents.base import BaseAgent
+from agents.concerns import (
+    HeartbeatPublisher,
+    RedisHealthGuard,
+    SafeStateManager,
+    SyncCycleLoop,
+)
 from config.schema import GlobalConfig
 from domain.types import Side
 from monitoring.metrics import MetricsEmitter
@@ -51,27 +57,65 @@ class HLRiskAgent(BaseAgent):
         self._signal_source: HLSignalSource | None = None
         self._metrics: MetricsEmitter | None = None
 
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._redis_health = RedisHealthGuard(
+            agent_name=self.name,
+            redis_client=self.redis_client,
+            base_delay_sec=sys_cfg.redis_reconnect_base_delay_sec,
+            max_delay_sec=sys_cfg.redis_reconnect_max_delay_sec,
+        )
+        self._sync_loop = SyncCycleLoop(
+            agent_name=self.name,
+            shutdown_event=self._shutdown_event,
+            run_cycle=self.run_cycle,
+            interval_sec_callable=self._get_cycle_interval_sec,
+            safe_state=self._safe_state,
+            redis_health=self._redis_health,
+            running_callback=lambda: self._running,
+            pause_resume_callbacks=(self._pause, self._resume),
+        )
+
     def _get_cycle_interval_sec(self) -> float:
         return 1.0
 
+    def _run_loop(self) -> None:
+        self._sync_loop.run()
+
     def _initialize(self) -> None:
-        self._kill_switch = HLKillSwitch(self.redis_ops)
-        self._risk_limits = HLRiskLimits(self._risk_config)
-        self._pre_trade_validator = PreTradeContextValidator(
-            min_completeness_fields=int(
-                self._strategy_config.get("pre_trade_min_fields", 5)
-            ),
-            blocking=bool(self._strategy_config.get("pre_trade_blocking", False)),
-        )
-        self._signal_source = HLSignalSource(
-            self.redis_ops, list(self._hl_config.symbols)
-        )
-        self._metrics = MetricsEmitter(self.redis_ops)
-        logger.info(
-            "[hl_risk] Initialized symbols=%s capital=%.2f",
-            self._hl_config.symbols,
-            self._capital_usd,
-        )
+        try:
+            self._kill_switch = HLKillSwitch(self.redis_ops)
+            self._risk_limits = HLRiskLimits(self._risk_config)
+            self._pre_trade_validator = PreTradeContextValidator(
+                min_completeness_fields=int(
+                    self._strategy_config.get("pre_trade_min_fields", 5)
+                ),
+                blocking=bool(self._strategy_config.get("pre_trade_blocking", False)),
+            )
+            self._signal_source = HLSignalSource(
+                self.redis_ops, list(self._hl_config.symbols)
+            )
+            self._metrics = MetricsEmitter(self.redis_ops)
+            logger.info(
+                "[hl_risk] Initialized symbols=%s capital=%.2f",
+                self._hl_config.symbols,
+                self._capital_usd,
+            )
+        except Exception as e:
+            self._safe_state.enter(f"init_failure: {e}")
+            raise
+        self._heartbeat.start()
 
     def run_cycle(self) -> None:
         assert self._kill_switch is not None
@@ -202,4 +246,4 @@ class HLRiskAgent(BaseAgent):
         )
 
     def _cleanup(self) -> None:
-        pass
+        self._heartbeat.stop()

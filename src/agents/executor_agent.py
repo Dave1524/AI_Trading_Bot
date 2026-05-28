@@ -62,6 +62,14 @@ from redis_layer.keys import (
 from redis_layer.operations import RedisOperations
 
 from agents.base import BaseAgent
+from agents.concerns import (
+    CycleLatencyRecorder,
+    HeartbeatPublisher,
+    LatencyGuard,
+    RedisHealthGuard,
+    SafeStateManager,
+    SyncCycleLoop,
+)
 from alerting.sender import LogAlertSender
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -149,8 +157,57 @@ class ExecutorAgent(BaseAgent):
         self._latency_db = DatabaseManager(config.storage.sqlite_path)
         self._latency_db.initialize()
         self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._redis_health = RedisHealthGuard(
+            agent_name=self.name,
+            redis_client=self.redis_client,
+            base_delay_sec=sys_cfg.redis_reconnect_base_delay_sec,
+            max_delay_sec=sys_cfg.redis_reconnect_max_delay_sec,
+        )
+        self._latency_guard = LatencyGuard(
+            agent_name=self.name,
+            budget_ms=sys_cfg.critical_path_budget_ms,
+        )
+        self._cycle_recorder = CycleLatencyRecorder(
+            redis_ops=self.redis_ops, agent_name=self.name
+        )
+        self._sync_loop = SyncCycleLoop(
+            agent_name=self.name,
+            shutdown_event=self._shutdown_event,
+            run_cycle=self.run_cycle,
+            interval_sec_callable=self._get_cycle_interval_sec,
+            safe_state=self._safe_state,
+            redis_health=self._redis_health,
+            latency_guard=self._latency_guard,
+            cycle_recorder=self._cycle_recorder,
+            running_callback=lambda: self._running,
+            pause_resume_callbacks=(self._pause, self._resume),
+        )
 
     def _initialize(self) -> None:
+        try:
+            self._initialize_core()
+        except Exception as e:
+            self._safe_state.enter(f"init_failure: {e}")
+            raise
+        self._heartbeat.start()
+
+    def _run_loop(self) -> None:
+        self._sync_loop.run()
+
+    def _initialize_core(self) -> None:
         self._market_ids = getattr(self.config.data_pipeline, "market_ids", []) or []
         if not self._market_ids:
             logger.info(
@@ -209,7 +266,7 @@ class ExecutorAgent(BaseAgent):
             )
 
     def _cleanup(self) -> None:
-        pass
+        self._heartbeat.stop()
 
     def _run_smoke_test(self) -> None:
         """Write one synthetic trade log entry through the real write path.

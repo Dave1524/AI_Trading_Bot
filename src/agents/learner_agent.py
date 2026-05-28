@@ -11,6 +11,7 @@ import logging
 import time
 
 from agents.base import BaseAgent
+from agents.concerns import HeartbeatPublisher, SafeStateManager
 from config.schema import GlobalConfig
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -51,6 +52,19 @@ class MetaLearnerAgent(BaseAgent):
         self._latency_db = DatabaseManager(config.storage.sqlite_path)
         self._latency_db.initialize()
         self.latency_writer = LatencyWriter(self.redis_ops, self._latency_db)
+        sys_cfg = config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
+        self._safe_state = SafeStateManager(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
 
     def _initialize(self) -> None:
         """Ensure cold-start weights exist if key empty."""
@@ -66,9 +80,10 @@ class MetaLearnerAgent(BaseAgent):
                 self._write_health(baseline_win_rate=0.53, frozen=False, last_update_trade_count=0)
         except Exception as e:
             logger.warning("[learner] Init: %s", e)
+        self._heartbeat.start()
 
     def _cleanup(self) -> None:
-        pass
+        self._heartbeat.stop()
 
     def _get_current_regime(self) -> str | None:
         """Read current regime from Redis."""
@@ -292,21 +307,28 @@ class MetaLearnerAgent(BaseAgent):
         return run_baseline_backtest(n_bars=500)
 
     def _run_loop(self) -> None:
-        """Override: use learner loop interval (60s), not system cycle."""
+        """Learner loop interval (60s), not system cycle."""
         while self._running and not self._shutdown_event.is_set():
             cycle_start = time.time()
-            if not self._check_redis_health():
+            if not self.redis_client.ping():
                 self._pause()
-                self._wait_for_redis()
+                self._wait_for_redis_reconnect()
                 self._resume()
                 continue
             try:
                 self.run_cycle()
             except Exception as e:
                 logger.error("[learner] Cycle error: %s", e)
-                self._enter_safe_state(f"cycle_error: {e}")
+                self._safe_state.enter(f"cycle_error: {e}")
                 break
             elapsed = time.time() - cycle_start
             remaining = LEARNER_LOOP_INTERVAL_SEC - elapsed
             if remaining > 0:
                 self._shutdown_event.wait(timeout=remaining)
+
+    def _wait_for_redis_reconnect(self) -> None:
+        base_delay = self.config.system.redis_reconnect_base_delay_sec
+        max_delay = self.config.system.redis_reconnect_max_delay_sec
+        while not self._shutdown_event.is_set():
+            if self.redis_client.reconnect(base_delay, max_delay):
+                return

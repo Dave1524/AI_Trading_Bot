@@ -128,13 +128,12 @@ class TestHLRiskAgent:
             _risk_config(),
             _strategy_config(),
         )
-        agent._initialize()
-        agent._start_heartbeat()
+        agent._initialize()  # starts heartbeat via concern
         time.sleep(0.25)
         hb = ops.string_get(system_health("hl_risk"))
         assert hb is not None
         assert "hl_risk" in hb
-        agent._stop_heartbeat()
+        agent._heartbeat.stop()
 
     def test_signal_consumption_writes_risk_approved(self, global_config):
         client, ops = _redis()
