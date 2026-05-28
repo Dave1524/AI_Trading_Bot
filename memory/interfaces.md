@@ -1430,3 +1430,90 @@ Same shape as `PerformanceByMarketTab` — 36 lines, declares `SETUP_COLUMNS` at
 
 ## frontend/components/hyperliquid/PositionCard.tsx  [2026-05-25 — Audit #7 frontend primitives migration]
 File-local `formatSignedUsd` / `formatSignedPct` removed (moved to `frontend/lib/signedFormatters.ts`); P&L tone now read through `pnlTone(value)` from `frontend/lib/pnlTone.ts`. No external API change — existing `PositionCard.test.tsx` (5 tests) passes unchanged.
+
+## frontend/stores/hyperliquid.ts  [extension — 2026-05-28 — Audit #8 HL terminal view decomposition]
+- `ConnectionState` is now `export`ed (previously file-local) so hooks and panel components can type their props against the same union the store owns.
+- `SessionStore.symbols: string[]` + `SessionStore.setSymbols(symbols: string[]): void` — the available-symbols list now lives in the session store instead of being a piece of view-local `useState`. Default `[]`. Reset to `[]` in `resetHyperliquidStores()`.
+- `applyHyperliquidSnapshot(snapshot)` now also writes `snapshot.symbols` into `useSessionStore` when present — preserves the prior view-local `setSymbols(snapshot.symbols)` behavior for both the bootstrap and the SSE-stream code paths via the single existing apply entry point.
+
+## frontend/hooks/useHLBootstrap.ts  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `useHLBootstrap(selectedSymbol: string) → { bootstrapping: boolean; refreshSnapshot: () => Promise<void> }`
+  - On mount and on `selectedSymbol` change: writes `useSessionStore.setConnection('connecting')`, fetches `getHLBootstrap`, then `applyHyperliquidSnapshot(snapshot)` + `setConnection('live')` on success, `setConnection('error')` on rejection. `bootstrapping` flips false in `.finally`.
+  - `refreshSnapshot()` is a stable `useCallback` that re-runs `getHLBootstrap` + `applyHyperliquidSnapshot` for the current `selectedSymbol`. Passed down to action hooks so writes can invalidate the snapshot without coupling them to the bootstrap effect.
+  - Uses the "synced state during render" pattern (`if (selectedSymbol !== prevSymbol)` block) to reset `bootstrapping=true` on symbol change instead of calling `setBootstrapping(true)` synchronously inside the effect body — keeps `react-hooks/set-state-in-effect` lint clean.
+
+## frontend/hooks/useHLCandles.ts  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `useHLCandles(selectedSymbol: string, selectedTimeframe: HLTimeframe) → { candles: HLCandle[]; candlesLoading: boolean; candlesError: string | null }`
+  - On mount and on `(selectedSymbol|selectedTimeframe)` key change: fetches `getHLCandles`. On rejection, clears `candles` and stores the message in `candlesError`. Never throws.
+  - Uses a `${symbol}|${timeframe}` key + `prevKey` "synced state during render" reset to clear `candlesLoading=true`/`candlesError=null` on input change without the lint-flagged synchronous `setState` in the effect body.
+
+## frontend/hooks/useHLStream.ts  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `useHLStream(selectedSymbol: string) → void`
+  - Wraps `createHLStream`. Snapshot handler applies `applyHyperliquidSnapshot(snapshot)` + `setConnection('live')`. `onopen` sets `'live'`. `onerror` escalates to `'reconnecting'` when previous connection state was `'live'`, else `'error'` — reads current state through `useSessionStore.getState().connection` (no state subscription, no re-render trigger).
+  - Cleanup calls `source.close()`.
+
+## frontend/hooks/useFundingCountdown.ts  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `useFundingCountdown() → string` — returns `MM:SS` countdown to the top of the next hour; 1 s `setInterval`; cleared on unmount. Pure extract of the inline hook previously in `HyperliquidTerminalView.tsx`. No deps.
+
+## frontend/hooks/useOrderTicket.ts  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `type TicketState = { side: 'buy'|'sell'; orderType: 'market'|'limit'; size: string; leverage: string; limitPrice: string }`
+- `type TicketStatusKind = 'idle'|'pending'|'filled'|'rejected'`
+- `type TicketStatus = { kind: TicketStatusKind; message: string }`
+- `useOrderTicket({ selectedSymbol: string; liveMode: boolean; refreshSnapshot: () => Promise<void> }) → { ticketState: TicketState; setTicketState: (next: TicketState | ((prev: TicketState) => TicketState)) => void; ticketStatus: TicketStatus; submitOrder: () => Promise<void>; flatten: (side: 'buy'|'sell', size: number, leverage?: number) => Promise<void> }`
+  - `submitOrder()` calls `createHLOrder` with the current ticket fields and `mode: liveMode ? 'live' : 'paper'`, awaits `refreshSnapshot()`, then sets `ticketStatus` to `filled`/`pending`/`rejected` derived from the response.
+  - `flatten(side, size, leverage=1)` issues a market `createHLOrder` for the given side/size and reports `"Position flattened."` (filled) or `"Flatten order accepted."` (pending) through the same `ticketStatus` channel.
+  - `ticketStatus` is the shared display state for both submit and flatten — both end up in the same status line in `<OrderTicketPanel>`.
+
+## frontend/hooks/useHaltReset.ts  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `type ResetState = 'idle'|'pending'|'ok'|'error'`
+- `useHaltReset(refreshSnapshot: () => Promise<void>) → { resetState: ResetState; resetHalt: () => Promise<void> }`
+  - `resetHalt()`: `idle → pending → ok | error`. `error` covers both `result.ok=false` (treating `result.reason` as the thrown message) and a thrown exception. Awaits `refreshSnapshot()` only on the `ok` path.
+
+## frontend/hooks/useOrderCancel.ts  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `useOrderCancel(refreshSnapshot: () => Promise<void>) → { cancellingOrderId: string | null; cancelOrder: (orderId: string) => Promise<void> }`
+  - `cancelOrder(id)` is single-flight: if `cancellingOrderId` is set, the call is a no-op. Otherwise sets `cancellingOrderId = id`, calls `cancelHLOrder(id)`, awaits `refreshSnapshot()`, and clears the id in `finally`. Re-throws on API rejection (the id is still cleared via `finally`).
+
+## frontend/components/hyperliquid/TerminalHeader.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<TerminalHeader topBar: HLTopBarState | null  selectedSymbol: string  symbols: string[]  onSymbolChange: (symbol: string) ⇒ void  liveMode: boolean  automationStatus: 'active'|'halted'|'loading'  connection: ConnectionState  fundingCountdown: string />`
+  - Pure props. Three file-local helpers: `_Identity` (logo + Hyperliquid Terminal label + symbol display + mode/automation/connection badges), `_SymbolSelect` (`<label>Symbol<select aria-label="Symbol">`), and `_StatsRow` (6 `<StatTile>`s for mark / oracle / 24h change / 24h volume / open interest / funding). 24h Change tone tracks `topBar.change24hPct >= 0`. Funding sublabel is `"Next ${fundingCountdown}"`. No data fetching, no store subscriptions, no `useEffect`.
+
+## frontend/components/hyperliquid/TerminalHints.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<TerminalHints hints: HLTerminalHint[] />`
+  - Returns `null` when `hints` is empty. Maps each hint to a banner div: `stale_signal` → `AlertTriangle` + "Stale strategy signal" (warning tone); `stale_features` → `AlertTriangle` + "Stale feature feed" (warning tone); `fills_on_other_symbols` → `Info` + "Activity on other symbols" (accent tone). Variant resolution lives in `_resolveVariant` (file-local).
+
+## frontend/components/hyperliquid/MobilePanelNav.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<MobilePanelNav<Id extends string> panels: ReadonlyArray<{ id: Id; label: string }>  current: Id  onChange: (id: Id) ⇒ void  className?: string />`
+  - Generic on the panel-id literal union so the view's `MobilePanelId = 'chart'|'orderBook'|…` type-checks at the call site. Active button uses `variant="default"`, others `variant="secondary"`. `className` is appended onto the root `<div class="flex gap-2 overflow-x-auto …">` for the view to apply `lg:hidden`.
+
+## frontend/components/hyperliquid/ChartPanel.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<ChartPanel selectedSymbol: string  selectedTimeframe: HLTimeframe  onSelectTimeframe: (timeframe: HLTimeframe) ⇒ void  candles: HLCandle[]  candlesLoading: boolean  candlesError: string | null  market: HLMarketSnapshot | null  chartMarkers: HLChartMarker[]  className?: string />`
+  - Renders the timeframe pill row (`_TIMEFRAMES = ['1m','5m','15m','1h']` const), the `<TradingViewTerminalChart>` (consumes the candles/loading/error props), and the 4-tile micro grid below (Spread / VWAP / EMA 20 / Imbalance — all derived from `market`). `_TIMEFRAMES` is file-local; no view-level state.
+
+## frontend/components/hyperliquid/OrderTicketPanel.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<OrderTicketPanel ticketState: TicketState  onTicketChange: (next: TicketState) ⇒ void  ticketStatus: TicketStatus  liveMode: boolean  disabled: boolean  onSubmit: () ⇒ void  className?: string />`
+  - Pure presentation. Buy/Sell toggles call `onTicketChange({...prev, side})`; Market/Limit toggles same shape; Size / Leverage / Limit-Price `<Input>`s pipe through `_Field` (file-local) for label + input pairing. Limit-price field is hidden unless `orderType === 'limit'`. Submit button variant: `liveMode ? 'live' : ticketState.side === 'buy' ? 'default' : 'danger'`; copy is derived through `_submitLabel(kind, liveMode)` (`'Submitting…'` while pending, else `'Confirm Live Order'` / `'Submit Paper Order'`). Status line via `_StatusLine` (file-local) renders heading `'Filled' | 'Rejected' | 'Status'` based on `ticketStatus.kind` and the prose message below it.
+
+## frontend/components/hyperliquid/EventLogPanel.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<EventLogPanel events: HLEventLogEntry[]  className?: string />`
+  - Card title `"Event Log"` + neutral count badge (`{events.length} events`). Each row rendered through `_EventRow` (file-local): timestamp via `formatTime(event.timestamp)`, title bolded, optional `humanizeEnum(event.status)` badge, detail line below. Status badge variant resolved via `_statusVariant`: `event.status === 'halted'` → `'danger'`; else `event.level === 'error'` → `'danger'`, `'success'` → `'success'`, else `'neutral'`.
+
+## frontend/components/hyperliquid/OrderBookPanel.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<OrderBookPanel orderBook: HLOrderBook | null  className?: string />`
+  - Card title `"Order Book"` + spread badge (`{N bps}` or `'No book'`). Body is a 3-row grid: `_LevelRows` (file-local; asks above, bids below — `bids` rendered in success color, `asks` in danger color), and `_SpreadTile` (file-local) in the middle showing the absolute spread. `orderBook=null` → empty rows + `'No book'` badge + `'—'` spread tile.
+
+## frontend/components/hyperliquid/SignalsMetricsPanel.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<SignalsMetricsPanel signals: HLSignalSummary | null  systemStatus: HLSystemStatus | null  className?: string />`
+  - Card title `"Signals & Metrics"` + side badge (`signals.side === 'buy' → success`, `'sell' → danger`, else `neutral`). Two grids stacked: a 6-row metric block (Setup / Confidence / Signal Age / Feed Latency / Risk Utilization / Circuit Breaker) via `_MetricRow` (file-local — icon + label + value), and a 4-tile `<StatTile>` summary (Signals / Fills / Rejects / Queue). Confidence formatted `${(c*100).toFixed(1)}%`; Signal Age `${s.toFixed(1)}s`; Risk Utilization `${rup.toFixed(1)}%`; Circuit Breaker `"Active" | "Ready"`.
+
+## frontend/components/hyperliquid/OpenOrdersPanel.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<OpenOrdersPanel openOrders: HLOpenOrder[]  cancellingOrderId: string | null  onCancel: (orderId: string) ⇒ void  symbol: string  className?: string />`
+  - Card title `"Open Orders"` + neutral count badge. Empty state renders `"No open orders for {symbol}."` (uses the prop, not the store, so reads in isolation). Otherwise maps each order to `<OrderRow>` and propagates `cancellingOrderId === order.orderId` into its `cancelling` prop.
+
+## frontend/components/hyperliquid/AccountStatePanel.tsx  [2026-05-28 — Audit #8 HL terminal view decomposition]
+- `<AccountStatePanel account: HLAccountState | null  className?: string />`
+  - Card title `"Account State"` + badge `accent: 'Paper capital' | live: 'Live capital'` (driven by `account.paperMode`). Body grid of 4 `<StatTile>`s: Equity / Available / Margin Used / Open Positions. `account=null` → three `'—'` tiles + `'0'` for Open Positions.
+
+## frontend/views/HyperliquidTerminalView.tsx  [refactor — 2026-05-28 — Audit #8 HL terminal view decomposition]
+- View is now layout + wiring only (139 LOC, down from 652). Composes `<TerminalHeader>` → `<SafetyBanner>` → `<TerminalHints>` → `<MobilePanelNav>` → `<PositionCard>` → three-column grid of (`<ChartPanel>` + `<OrderTicketPanel>` + `<EventLogPanel>`) / (`<OrderBookPanel>` + `<RecentTradesPane>`) / (`<SignalsMetricsPanel>` + `<OpenOrdersPanel>` + `<AccountStatePanel>`).
+- Hook composition: `useHLBootstrap(selectedSymbol)` (owns `refreshSnapshot`), `useHLCandles(...)`, `useHLStream(...)`, `useFundingCountdown()`, `useOrderTicket({ selectedSymbol, liveMode, refreshSnapshot })`, `useHaltReset(refreshSnapshot)`, `useOrderCancel(refreshSnapshot)`. No `useState` / `useEffect` / inline handlers in the view file.
+- Behavior change: bootstrap rejections no longer set `ticketStatus.message` — they surface via the existing `setConnection('error')` → `<SafetyBanner>` "Realtime degraded" tone. The order ticket is no longer the channel for connection errors.

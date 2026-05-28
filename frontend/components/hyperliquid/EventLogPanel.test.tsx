@@ -1,0 +1,48 @@
+import { render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+
+import type { HLEventLogEntry } from '../../schemas/hyperliquid'
+import { EventLogPanel } from './EventLogPanel'
+
+const _baseEvent: HLEventLogEntry = {
+  id: 'e1',
+  timestamp: 1710000000000,
+  kind: 'system',
+  level: 'info',
+  title: 'Heartbeat',
+  detail: 'OK',
+  status: null,
+}
+
+describe('EventLogPanel', () => {
+  it('renders the count badge matching the events array length', () => {
+    render(<EventLogPanel events={[_baseEvent, { ..._baseEvent, id: 'e2' }]} />)
+    expect(screen.getByText('2 events')).toBeInTheDocument()
+  })
+
+  it('renders no event rows when events is empty', () => {
+    render(<EventLogPanel events={[]} />)
+    expect(screen.queryByText(/heartbeat/i)).not.toBeInTheDocument()
+    expect(screen.getByText('0 events')).toBeInTheDocument()
+  })
+
+  it('renders title and detail for each event', () => {
+    render(<EventLogPanel events={[_baseEvent]} />)
+    expect(screen.getByText('Heartbeat')).toBeInTheDocument()
+    expect(screen.getByText('OK')).toBeInTheDocument()
+  })
+
+  it('renders no status badge when status is null', () => {
+    render(<EventLogPanel events={[{ ..._baseEvent, status: null }]} />)
+    expect(screen.queryByText(/halted/i)).not.toBeInTheDocument()
+  })
+
+  it('renders the humanised status when status is present', () => {
+    render(
+      <EventLogPanel
+        events={[{ ..._baseEvent, status: 'circuit_breaker_tripped', level: 'error' }]}
+      />,
+    )
+    expect(screen.getByText(/circuit breaker tripped/i)).toBeInTheDocument()
+  })
+})

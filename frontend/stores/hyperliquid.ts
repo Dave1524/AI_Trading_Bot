@@ -17,7 +17,7 @@ import type {
   HLTopBarState,
 } from '../schemas/hyperliquid'
 
-type ConnectionState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
+export type ConnectionState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
 
 type SessionStore = {
   selectedSymbol: string
@@ -25,11 +25,13 @@ type SessionStore = {
   mobilePanel: 'chart' | 'orderBook' | 'position' | 'signals' | 'orders' | 'logs'
   connection: ConnectionState
   lastSyncAt: number | null
+  symbols: string[]
   setSelectedSymbol: (symbol: string) => void
   setSelectedTimeframe: (timeframe: HLTimeframe) => void
   setMobilePanel: (panel: SessionStore['mobilePanel']) => void
   setConnection: (connection: ConnectionState) => void
   setLastSyncAt: (lastSyncAt: number) => void
+  setSymbols: (symbols: string[]) => void
 }
 
 type MarketStore = {
@@ -70,11 +72,13 @@ export const useSessionStore = create<SessionStore>((set) => ({
   mobilePanel: 'chart',
   connection: 'idle',
   lastSyncAt: null,
+  symbols: [],
   setSelectedSymbol: (selectedSymbol) => set({ selectedSymbol }),
   setSelectedTimeframe: (selectedTimeframe) => set({ selectedTimeframe }),
   setMobilePanel: (mobilePanel) => set({ mobilePanel }),
   setConnection: (connection) => set({ connection }),
   setLastSyncAt: (lastSyncAt) => set({ lastSyncAt }),
+  setSymbols: (symbols) => set({ symbols }),
 }))
 
 export const useMarketStore = create<MarketStore>((set) => ({
@@ -113,6 +117,7 @@ export function applyHyperliquidSnapshot(snapshot: HLSnapshotResponse) {
   useSessionStore.setState({
     selectedSymbol: snapshot.symbol,
     lastSyncAt: Date.now(),
+    ...(snapshot.symbols ? { symbols: snapshot.symbols } : {}),
   })
   useMarketStore.getState().setMarketState({
     topBar: snapshot.topBar,
@@ -148,5 +153,6 @@ export function resetHyperliquidStores() {
     mobilePanel: 'chart',
     connection: 'idle',
     lastSyncAt: null,
+    symbols: [],
   })
 }
