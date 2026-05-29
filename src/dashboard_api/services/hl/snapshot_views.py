@@ -1,0 +1,197 @@
+"""Pure terminal-snapshot view builders — shape already-fetched data into wire dicts.
+
+These functions take data the terminal orchestrator has already gathered (trades,
+signals, system status, manual orders, candles, feature snapshot) and assemble the
+position / top-bar / event-log / chart-marker / account sub-views. They perform no
+I/O — keeping terminal.py focused on orchestration and these on presentation.
+
+Logic is preserved verbatim from routes/hyperliquid.py.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from dashboard_api.services.hl._safe import safe_float
+
+
+def current_position(
+    symbol: str, mark_price: float | None, trades: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    if not trades:
+        return None
+    latest = trades[0]
+    entry_price = latest["fillPrice"]
+    side = latest["side"]
+    size = latest["size"]
+    mark = mark_price or entry_price
+    direction = 1 if side in {"buy", "long"} else -1
+    unrealized = (mark - entry_price) * size * direction
+    notional = abs(mark * size)
+    leverage = 1.0
+    margin_used = notional / leverage if leverage else notional
+    pnl_pct = ((mark - entry_price) / entry_price) * 100.0 * direction if entry_price else 0.0
+    return {
+        "symbol": symbol,
+        "side": "long" if direction > 0 else "short",
+        "size": size,
+        "entryPrice": entry_price,
+        "markPrice": mark,
+        "unrealizedPnlUsd": unrealized,
+        "unrealizedPnlPct": pnl_pct,
+        "marginUsedUsd": margin_used,
+        "leverage": leverage,
+        "lastUpdated": latest["timestamp"],
+        "source": "hl_trade_log",
+    }
+
+
+def top_bar(
+    symbol: str,
+    feature_snapshot: dict[str, Any],
+    candles_1m: list[dict[str, Any]],
+    system_status: dict[str, Any],
+    display_price: float | None = None,
+) -> dict[str, Any]:
+    price = display_price if display_price is not None else safe_float(feature_snapshot.get("mark_px"))
+    if price is None and candles_1m:
+        price = candles_1m[-1]["close"]
+    high_24h = max((candle["high"] for candle in candles_1m), default=None)
+    low_24h = min((candle["low"] for candle in candles_1m), default=None)
+    volume_24h = sum(candle["volume"] for candle in candles_1m)
+    open_24h = candles_1m[0]["open"] if candles_1m else None
+    change_pct = ((price - open_24h) / open_24h * 100.0) if price is not None and open_24h else None
+    change_usd = (price - open_24h) if price is not None and open_24h else None
+    return {
+        "symbol": symbol,
+        "price": price,
+        "oraclePrice": safe_float(feature_snapshot.get("oracle_px")),
+        "change24hPct": change_pct,
+        "change24hUsd": change_usd,
+        "high24h": high_24h,
+        "low24h": low_24h,
+        "volume24h": volume_24h or None,
+        "openInterest": safe_float(feature_snapshot.get("open_interest")),
+        "fundingRate": safe_float(feature_snapshot.get("funding_rate")),
+        "mode": "paper",
+        "automationStatus": system_status["automationStatus"],
+    }
+
+
+def event_log(
+    symbol: str,
+    signals: dict[str, Any],
+    trades: list[dict[str, Any]],
+    system_status: dict[str, Any],
+    manual_orders: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    if signals.get("setupId"):
+        events.append(
+            {
+                "id": f"signal-{symbol}-{signals['setupId']}",
+                "timestamp": int(time.time() * 1000) - int((signals.get("signalAgeSec") or 0) * 1000),
+                "kind": "signal",
+                "level": "info",
+                "title": f"{signals.get('side', 'neutral').upper()} signal",
+                "detail": signals.get("setupId"),
+                "status": signals.get("riskState"),
+            }
+        )
+    for trade in trades[:8]:
+        events.append(
+            {
+                "id": trade["tradeId"],
+                "timestamp": trade["timestamp"],
+                "kind": "fill",
+                "level": "success",
+                "title": f"{trade['side'].upper()} fill",
+                "detail": f"{trade['size']:.4f} @ {trade['fillPrice']:.2f}",
+                "status": trade.get("setupId"),
+            }
+        )
+    for order in manual_orders[:8]:
+        events.append(
+            {
+                "id": order["orderId"],
+                "timestamp": order["updatedAt"],
+                "kind": "order",
+                "level": "warn" if order["status"] == "rejected" else "info",
+                "title": f"{order['side'].upper()} {order['orderType']}",
+                "detail": f"{order['size']:.4f} {order['symbol']}",
+                "status": order["status"],
+            }
+        )
+    if system_status["warning"]:
+        events.append(
+            {
+                "id": f"system-{symbol}",
+                "timestamp": int(time.time() * 1000),
+                "kind": "system",
+                "level": "error",
+                "title": "System halt",
+                "detail": system_status["warning"],
+                "status": system_status["automationStatus"],
+            }
+        )
+    events.sort(key=lambda item: item["timestamp"], reverse=True)
+    return events[:20]
+
+
+def chart_markers(
+    trades: list[dict[str, Any]], manual_orders: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    markers: list[dict[str, Any]] = []
+    for trade in trades[:20]:
+        markers.append(
+            {
+                "id": trade["tradeId"],
+                "time": trade["timestamp"],
+                "label": trade["side"].upper(),
+                "text": f"{trade['size']:.4f} @ {trade['fillPrice']:.2f}",
+                "color": "#00c853" if trade["side"] in {"buy", "long"} else "#ff5252",
+            }
+        )
+    for order in manual_orders[:20]:
+        if order["status"] != "filled":
+            continue
+        markers.append(
+            {
+                "id": order["orderId"],
+                "time": order["updatedAt"],
+                "label": f"M-{order['side'].upper()}",
+                "text": f"{order['size']:.4f} @ {order['executedPrice']:.2f}",
+                "color": "#3b82f6",
+            }
+        )
+    markers.sort(key=lambda item: item["time"])
+    return markers
+
+
+def account(
+    symbol: str,
+    position: dict[str, Any] | None,
+    system_status: dict[str, Any],
+    trades: list[dict[str, Any]],
+) -> dict[str, Any]:
+    equity = 10_000.0
+    realized = 0.0
+    if position is not None:
+        equity += position["unrealizedPnlUsd"]
+    if trades:
+        realized = sum(0.0 for _ in trades)
+    margin_used = position["marginUsedUsd"] if position else 0.0
+    return {
+        "symbol": symbol,
+        "paperMode": system_status["paperMode"],
+        "liveModeEnabled": system_status["liveModeEnabled"],
+        "equityUsd": equity,
+        "availableUsd": equity - margin_used,
+        "marginUsedUsd": margin_used,
+        "unrealizedPnlUsd": position["unrealizedPnlUsd"] if position else 0.0,
+        "realizedPnlUsd": realized,
+        "openPositionCount": 1 if position else 0,
+        "killSwitchActive": system_status["killSwitchActive"],
+        "automationStatus": system_status["automationStatus"],
+    }

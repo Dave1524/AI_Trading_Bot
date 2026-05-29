@@ -317,7 +317,7 @@ def test_hl_fills_includes_redis_when_db_unavailable(redis_ops, monkeypatch):
             "capital_usd": "10000",
         },
     )
-    monkeypatch.setattr("dashboard_api.routes.hyperliquid._get_hl_db", lambda: None)
+    monkeypatch.setattr("dashboard_api.services.hl.fills.get_hl_db", lambda: None)
     _override(ops=redis_ops)
 
     client = TestClient(app)

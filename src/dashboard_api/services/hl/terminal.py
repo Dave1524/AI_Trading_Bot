@@ -1,0 +1,193 @@
+"""HL terminal snapshot orchestrator.
+
+`build_snapshot` is the composition root that the bootstrap / account / event-log /
+SSE-stream routes share: it pulls market data (order_book), fills (fills), system
+status (status), and manual orders (manual_orders), assembles the terminal-specific
+sub-views (snapshot_views), and returns the typed HLSnapshotResponse.
+
+The snapshot orchestration — including the price-derivation precedence
+(REST mid > REST allMids > oracle_px > mark_px) and the conditional market-field
+selection — is preserved verbatim from routes/hyperliquid.py. Pure view-shaping
+builders live in snapshot_views.py; the two builders that touch Redis/services
+(signal summary, terminal hints) stay here.
+
+Dependencies (RedisOperations | None, HLRemoteInfo) are injected as parameters.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import HTTPException
+
+from dashboard_api.hl_remote_info import HLRemoteInfo
+from dashboard_api.models.hl_terminal_models import HLSnapshotResponse
+from dashboard_api.services.hl import fills, order_book, snapshot_views, status
+from dashboard_api.services.hl._safe import safe_float, safe_int
+from dashboard_api.services.hl.manual_orders import list_orders
+from dashboard_api.services.hl.status import HL_FEATURE_STALE_MS, HL_STALE_SIGNAL_AGE_SEC
+from redis_layer.keys import hl_signals
+from redis_layer.operations import RedisOperations
+
+DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h"]
+
+
+def ensure_symbol(symbol: str | None, symbols: list[str]) -> str:
+    """Normalize + validate a requested symbol against the tracked set (404 if unknown)."""
+    if not symbol:
+        return symbols[0]
+    normalized = symbol.upper()
+    if normalized not in symbols:
+        raise HTTPException(status_code=404, detail=f"Unsupported Hyperliquid symbol {normalized!r}")
+    return normalized
+
+
+def _latest_signal(
+    ops: RedisOperations | None,
+    symbol: str,
+    feature_snapshot: dict[str, Any],
+    now_ms: int,
+) -> dict[str, Any]:
+    entry = order_book.stream_entries(ops, hl_signals(symbol), count=1)
+    fields = entry[0][1] if entry else {}
+    updated_ts = feature_snapshot.get("updated_ts_ms")
+    metrics = status.load_monitoring_metrics(ops)
+    return {
+        "setupId": fields.get("setup_id"),
+        "side": str(fields.get("side", "")).lower() if fields.get("side") else None,
+        "confidence": safe_float(fields.get("confidence")),
+        "signalAgeSec": ((now_ms - int(fields.get("exchange_ts"))) / 1000.0) if fields and fields.get("exchange_ts") else None,
+        "feedLatencyMs": (now_ms - int(updated_ts)) if updated_ts is not None else None,
+        "riskState": "halted" if status.is_halted(ops, feature_snapshot, now_ms) else "ready",
+        "executionStatus": "monitoring",
+        "regime": "trend" if safe_float(feature_snapshot.get("adx_1m")) and (safe_float(feature_snapshot.get("adx_1m")) or 0) > 25 else "range",
+        "metrics": {
+            "spreadBps": safe_float(feature_snapshot.get("spread_bps")),
+            "l2Imbalance": safe_float(feature_snapshot.get("l2_imbalance")),
+            "riskUtilizationPct": status.derive_risk_utilization(metrics),
+            "executionQueue": 0,
+        },
+    }
+
+
+def _terminal_hints(
+    symbol: str,
+    trades: list[dict[str, Any]],
+    signals: dict[str, Any],
+    metrics: dict[str, str],
+    fill_counts: dict[str, int],
+) -> list[dict[str, Any]]:
+    hints: list[dict[str, Any]] = []
+    fills_total = safe_int(metrics.get("fills_total")) or 0
+    if fills_total > 0 and not trades:
+        others = {s: c for s, c in fill_counts.items() if s and s != symbol and c > 0}
+        if others:
+            syms = sorted(others.keys())
+            hints.append(
+                {
+                    "kind": "fills_on_other_symbols",
+                    "symbols": syms,
+                    "counts": others,
+                    "message": (
+                        f"Paper fills are logged for {', '.join(syms)} — switch symbol above to view "
+                        "position and chart markers."
+                    ),
+                }
+            )
+    feed_ms = signals.get("feedLatencyMs")
+    if feed_ms is not None and float(feed_ms) > float(HL_FEATURE_STALE_MS):
+        hints.append(
+            {
+                "kind": "stale_features",
+                "feedLatencyMs": int(float(feed_ms)),
+                "message": (
+                    f"HL feature snapshot is about {float(feed_ms) / 1000.0:.0f}s stale — confirm run_hl.py "
+                    "is running and the pipeline WebSocket is connected."
+                ),
+            }
+        )
+
+    age = signals.get("signalAgeSec")
+    if age is not None and float(age) > HL_STALE_SIGNAL_AGE_SEC:
+        feed_f = float(feed_ms) if feed_ms is not None else None
+        features_fresh = feed_f is not None and feed_f <= float(HL_FEATURE_STALE_MS)
+        if features_fresh:
+            msg = (
+                f"Last strategy signal is about {float(age):.0f}s old (hl:signals). "
+                "If no setup fired, that is normal while the feature feed still updates."
+            )
+        else:
+            msg = (
+                f"Last strategy signal is about {float(age):.0f}s old — confirm run_hl.py is running with "
+                "TA/strategies and hl:features is updating."
+            )
+        hints.append(
+            {
+                "kind": "stale_signal",
+                "signalAgeSec": float(age),
+                "message": msg,
+            }
+        )
+    return hints
+
+
+def build_snapshot(
+    symbol: str,
+    ops: RedisOperations | None,
+    symbols: list[str],
+    remote: HLRemoteInfo,
+    now_ms: int,
+) -> HLSnapshotResponse:
+    """Assemble the full terminal snapshot for a symbol as a typed HLSnapshotResponse."""
+    candles_1m = order_book.load_candles(symbol, "1m", 1440, ops, remote)
+    feature_snapshot = status.latest_feature_snapshot(ops, symbol)
+    system_status = status.build_system_status(ops, feature_snapshot, now_ms).model_dump()
+    book = order_book.load_order_book(ops, symbol, remote)
+    # Use REST-derived price so display matches exchange (e.g. app.hyperliquid.xyz).
+    # Prefer: REST order book mid > REST allMids > oracle_px > mark_px (oracle correct when WS mark wrong).
+    rest_mid: float | None = None
+    if book.get("bids") and book.get("asks"):
+        rest_mid = (book["bids"][0]["price"] + book["asks"][0]["price"]) / 2.0
+    rest_mid_fallback = remote.fetch_mid(symbol) if rest_mid is None else None
+    oracle_px = safe_float(feature_snapshot.get("oracle_px"))
+    mark_px = safe_float(feature_snapshot.get("mark_px"))
+    display_price = rest_mid if rest_mid is not None else rest_mid_fallback or oracle_px or mark_px
+    trades, fill_counts = fills.scan_trade_logs(ops, symbol, limit=25)
+    recent_trades = order_book.load_recent_trades(ops, symbol)
+    position = snapshot_views.current_position(symbol, display_price or mark_px, trades)
+    signals = _latest_signal(ops, symbol, feature_snapshot, now_ms)
+    metrics = status.load_monitoring_metrics(ops)
+    terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)
+    manual_orders = list_orders(symbol)
+    open_orders = [order for order in manual_orders if order["status"] in {"open", "pending"}]
+    event_log = snapshot_views.event_log(symbol, signals, trades, system_status, manual_orders)
+    chart_markers = snapshot_views.chart_markers(trades, manual_orders)
+    account = snapshot_views.account(symbol, position, system_status, trades)
+    return HLSnapshotResponse.model_validate(
+        {
+            "symbol": symbol,
+            "symbols": list(symbols),
+            "timeframes": list(DEFAULT_TIMEFRAMES),
+            "topBar": snapshot_views.top_bar(symbol, feature_snapshot, candles_1m, system_status, display_price=display_price),
+            "market": {
+                "symbol": symbol,
+                "lastPrice": display_price or (candles_1m[-1]["close"] if candles_1m else None),
+                "spreadBps": book.get("spreadBps") if book.get("spread") is not None else safe_float(feature_snapshot.get("spread_bps")),
+                "l2Imbalance": safe_float(feature_snapshot.get("l2_imbalance")),
+                "vwap1m": display_price if display_price is not None else safe_float(feature_snapshot.get("vwap_1m")),
+                "ema20": safe_float(feature_snapshot.get("ema20_1m")),
+                "ema50": safe_float(feature_snapshot.get("ema21_1m")),
+                "updatedTs": book.get("lastUpdated") if rest_mid is not None else safe_int(feature_snapshot.get("updated_ts_ms")),
+            },
+            "orderBook": book,
+            "recentTrades": recent_trades,
+            "signals": signals,
+            "account": account,
+            "position": position,
+            "openOrders": open_orders,
+            "eventLog": event_log,
+            "chartMarkers": chart_markers,
+            "systemStatus": system_status,
+            "terminalHints": terminal_hints,
+        }
+    )
