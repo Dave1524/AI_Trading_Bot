@@ -158,6 +158,7 @@ class TestTaAgentAbstainsWhenNoHypothesis:
     def _make_agent(self, fake_redis_client):
         """Construct a minimal TechnicalAnalystAgent backed by fakeredis."""
         from agents.ta_agent import TechnicalAnalystAgent
+        from agents.ta_cost_model import CostModelEvaluator
         from config.loader import load_config
         from redis_layer.client import RedisClient
         from redis_layer.operations import RedisOperations
@@ -171,6 +172,7 @@ class TestTaAgentAbstainsWhenNoHypothesis:
         agent = TechnicalAnalystAgent.__new__(TechnicalAnalystAgent)
         agent.config = cfg
         agent._ta_config = cfg.ta_agent
+        agent._cost_model = CostModelEvaluator(cfg.cost_model, cfg.liquidity)
         # For this test we want strict abstain behaviour when no playbook
         # signal is active, so disable the baseline fallback explicitly.
         agent._ta_config.enable_ta_baseline_fallback = False
