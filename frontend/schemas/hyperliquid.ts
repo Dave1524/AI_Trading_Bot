@@ -257,6 +257,11 @@ export const hlOrderRequestSchema = z.object({
   limitPrice: z.number().optional(),
 })
 
+export const hlResetHaltResponseSchema = z.object({
+  ok: z.boolean(),
+  reason: z.string().nullable().optional(),
+})
+
 export type HLTimeframe = z.infer<typeof hlTimeframeSchema>
 export type HLCandle = z.infer<typeof hlCandleSchema>
 export type HLTopBarState = z.infer<typeof hlTopBarStateSchema>
@@ -281,3 +286,4 @@ export type HLAccountResponse = z.infer<typeof hlAccountResponseSchema>
 export type HLOpenOrdersResponse = z.infer<typeof hlOpenOrdersResponseSchema>
 export type HLEventLogResponse = z.infer<typeof hlEventLogResponseSchema>
 export type HLOrderRequest = z.infer<typeof hlOrderRequestSchema>
+export type HLResetHaltResponse = z.infer<typeof hlResetHaltResponseSchema>

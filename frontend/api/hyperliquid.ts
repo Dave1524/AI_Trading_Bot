@@ -6,6 +6,7 @@ import {
   hlEventLogResponseSchema,
   hlOpenOrdersResponseSchema,
   hlOpenOrderSchema,
+  hlResetHaltResponseSchema,
   hlSnapshotResponseSchema,
 } from '../schemas/hyperliquid'
 import type {
@@ -36,6 +37,9 @@ export const createHLOrder = (payload: HLOrderRequest) =>
 
 export const cancelHLOrder = (orderId: string) =>
   apiPost(`/hl/orders/${orderId}/cancel`, undefined, hlOpenOrderSchema)
+
+export const resetHLHalt = () =>
+  apiPost('/hl/reset-halt', undefined, hlResetHaltResponseSchema)
 
 export function createHLStream(
   symbol: string,

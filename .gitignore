@@ -67,3 +67,8 @@ dump.rdb
 
 # Claude briefs (session tooling)
 .claude/briefs/
+
+# UI-audit scratch (screenshots, playwright-mcp cache, snapshots)
+/*.png
+.playwright-mcp/
+/hl-snapshot.yml

@@ -21,7 +21,8 @@ from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
 
 from dashboard_api.deps import (
     get_clock_ms,
@@ -46,6 +47,9 @@ from dashboard_api.models.hl_terminal_models import (
     HLStatusResponse,
 )
 from dashboard_api.services.hl._safe import safe_float, safe_int, safe_json
+from risk.hl_circuit_breakers import HLCircuitBreaker
+from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
+from risk.hl_kill_switch import HLKillSwitch
 from redis_layer.keys import (
     hl_circuit_breaker_state,
     hl_features,
@@ -1067,6 +1071,41 @@ def get_hl_fills_summary(
             "by_setup": [],
         }
     return HLFillsSummary.model_validate(summary)
+
+
+class HLResetHaltResponse(BaseModel):
+    ok: bool
+    reason: str | None = None
+
+
+@router.post("/hl/reset-halt", response_model=HLResetHaltResponse)
+def reset_hl_halt(
+    ops: RedisOperations | None = Depends(get_redis_ops),
+) -> JSONResponse:
+    """Clear hl:kill_switch + hl:circuit_breaker:state so trading can resume.
+
+    Mirrors scripts/reset_hl_trading_halt.py: HLKillSwitch.deactivate() then
+    HLCircuitBreaker.reset(). Both helpers swallow internal Redis errors; any
+    exception that bubbles up here indicates a programming or dependency fault
+    and yields HTTP 500.
+    """
+    if ops is None:
+        return JSONResponse(
+            status_code=500,
+            content={"ok": False, "reason": "redis_unavailable"},
+        )
+    try:
+        HLKillSwitch(ops).deactivate()
+        HLCircuitBreaker(ops, DEFAULT_HL_RISK_CONFIG).reset()
+    except Exception as exc:  # noqa: BLE001 — surface any failure to the operator
+        return JSONResponse(
+            status_code=500,
+            content={"ok": False, "reason": str(exc)},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"ok": True, "reason": None},
+    )
 
 
 @router.get("/hl/stream")
