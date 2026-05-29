@@ -214,7 +214,7 @@ class HLExecutorAgent(BaseAgent):
                 ref_px = float(f.get("price", 0)) or float(
                     features.get("mark_px") or features.get("oracle_px") or 1.0
                 )
-                signal.price = ref_px  # type: ignore[attr-defined]
+                signal.price = ref_px
 
                 pre_score_raw = f.get("pre_trade_score", "")
                 pre_trade_score = (

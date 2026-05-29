@@ -26,6 +26,7 @@ class Signal:
         setup_id:    Strategy identifier (e.g. "hl_trend_continuation")
         metadata:    Diagnostic key/value pairs for logging
         exchange_ts: Snapshot timestamp in ms (from features["updated_ts_ms"])
+        price:       Reference price (mark/oracle) at signal emission; None until enriched by the pipeline.
     """
 
     symbol: str
@@ -35,6 +36,7 @@ class Signal:
     setup_id: str
     metadata: dict = field(default_factory=dict)
     exchange_ts: int = 0
+    price: float | None = None
 
 
 class BaseStrategy(ABC):
@@ -76,6 +78,6 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
         "side": signal.side.value,
         "confidence": str(signal.confidence),
         "symbol": signal.symbol,
-        "price": str(getattr(signal, "price", 0.0)),
+        "price": str(signal.price or 0.0),
     }
     redis_ops.stream_add(hl_signals(signal.symbol), fields, maxlen=1000)
