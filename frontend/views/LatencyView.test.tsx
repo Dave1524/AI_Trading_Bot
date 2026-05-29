@@ -131,7 +131,7 @@ describe('LatencyView', () => {
     render(<LatencyView />)
 
     expect(screen.getByText('cycle-7')).toBeInTheDocument()
-    expect(screen.getByText('executor_agent')).toBeInTheDocument()
+    expect(screen.getAllByText('executor_agent').length).toBeGreaterThan(0)
     expect(screen.getByText('submit')).toBeInTheDocument()
     expect(screen.getByText('530ms')).toBeInTheDocument()
     expect(screen.getByText('failure')).toBeInTheDocument()

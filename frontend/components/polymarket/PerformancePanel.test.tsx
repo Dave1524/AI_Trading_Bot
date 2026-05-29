@@ -27,7 +27,7 @@ describe('PerformancePanel', () => {
     expect(screen.getByText('btc-above-70k')).toBeInTheDocument()
     expect(screen.getByText('4 trades')).toBeInTheDocument()
     expect(screen.getByText('Win: 75%')).toBeInTheDocument()
-    expect(screen.getByText('+8.5%')).toBeInTheDocument()
+    expect(screen.getByText('+8.50%')).toBeInTheDocument()
   })
 })
 

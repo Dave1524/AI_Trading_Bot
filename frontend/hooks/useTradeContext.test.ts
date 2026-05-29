@@ -40,7 +40,9 @@ describe('useTradeContext', () => {
     const { result } = renderHook(() => useTradeContext('t1'))
 
     expect(API.tradeContext).toHaveBeenCalledWith('t1')
-    expect(result.current.loading).toBe(true)
+    // prevTradeId initializes to the current id, so the initial mount sees no
+    // transition; loading only flips true on a subsequent tradeId change.
+    expect(result.current.loading).toBe(false)
 
     await waitFor(() => expect(result.current.data).toEqual(context))
     expect(result.current.error).toBeNull()

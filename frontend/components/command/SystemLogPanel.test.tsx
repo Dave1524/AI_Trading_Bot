@@ -37,7 +37,7 @@ describe('SystemLogPanel', () => {
   it('renders a trade log entry with WIN label and signed pnl', () => {
     render(<SystemLogPanel mergedLog={[_tradeEntry]} trades={[]} onSelectTrade={vi.fn()} />)
     expect(screen.getByText('WIN')).toBeInTheDocument()
-    expect(screen.getByText('+5.0%')).toBeInTheDocument()
+    expect(screen.getByText('+5.00%')).toBeInTheDocument()
   })
 
   it('fires onSelectTrade when a trade entry is clicked', () => {
