@@ -12,10 +12,9 @@ from typing import Any
 import pandas as pd
 
 from config.schema import GlobalConfig
-from contracts import CostModelInput, CostModelOutput, LiquidityCheckResult, LiquiditySnapshot
-from contracts.enums import MarketState, OrderIntent
+from contracts import CostModelOutput, LiquidityCheckResult, LiquiditySnapshot
+from contracts.enums import MarketState
 from contracts.hypothesis import HypothesisEvaluatorInput
-from edge_model.cost import compute_cost
 from hypotheses.evaluator import evaluate_hypotheses_from_config
 from liquidity.checker import check_eligibility
 from playbook.playbook import try_playbook_signal
@@ -44,6 +43,7 @@ from agents.concerns import (
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
 from .ta_contrarian import apply_contrarian_logic
+from .ta_cost_model import CostModelEvaluator
 from .ta_indicators import compute_all_indicators
 from .ta_signal_builder import build_ta_signal
 
@@ -62,6 +62,7 @@ class TechnicalAnalystAgent(BaseAgent):
     ) -> None:
         super().__init__(self.AGENT_NAME, config, redis_client)
         self._ta_config = config.ta_agent
+        self._cost_model = CostModelEvaluator(config.cost_model, config.liquidity)
         self._market_ids: list[str] = []
         self._markets_processed_this_cycle: int = 0
         self._signals_written_this_cycle: int = 0
@@ -517,23 +518,13 @@ class TechnicalAnalystAgent(BaseAgent):
         imbalance = snapshot.imbalance if snapshot is not None else 0.5
 
         # Cost model
-        order_size = min(100.0, available_liquidity_usd * 0.01) if available_liquidity_usd > 0 else 100.0
-        cost_input = CostModelInput(
-            book_depth_bps=abs(best_ask - best_bid) * 10_000 if (best_bid and best_ask) else 25.0,
-            book_imbalance=imbalance,
-            order_size=order_size,
-            order_intent=OrderIntent.MAKER_LIMIT,
+        cost_output: CostModelOutput | None = self._cost_model.evaluate(
+            best_bid=best_bid,
+            best_ask=best_ask,
+            imbalance=imbalance,
+            available_liquidity_usd=available_liquidity_usd,
+            snapshot=snapshot,
         )
-        cost_output: CostModelOutput | None = None
-        if snapshot and best_bid > 0 and best_ask > 0:
-            cost_output = compute_cost(
-                cost_input,
-                best_bid,
-                best_ask,
-                snapshot.available_liquidity_usd,
-                self.config.cost_model,
-                self.config.liquidity,
-            )
 
         # Playbook path: hypotheses -> try_playbook_signal
         hypothesis_input = HypothesisEvaluatorInput(
