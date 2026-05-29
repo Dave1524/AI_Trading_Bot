@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass
 from typing import Optional
 
 # #region agent log
@@ -26,38 +25,27 @@ def _dbg(m: str, d: dict, h: str = "") -> None:
         pass
 # #endregion
 
-from adapters.types import UnifiedOrder
 from adapters.venue_router import VenueExecutionRouter
 from config.schema import GlobalConfig
 from contracts import (
-    BIAS_NEUTRAL,
-    BIAS_NO,
-    BIAS_YES,
     ExitReasonCode,
     LearnerWeights,
-    NarrativeSignal,
     OrderIntent,
     RiskPortfolioState,
-    StrategySignal,
     TradeOutcome,
 )
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
     executor_decisions,
-    executor_last_trade,
     executor_metrics,
     learner_weights_current,
-    learner_weights_per_setup,
     market_odds,
     metrics_latency_settlement,
     pipeline_active_market_ids,
     pipeline_lifecycle,
     risk_portfolio,
-    signal_narrative,
-    signal_ta,
     ta_calibration,
     system_data_stale,
-    trade_pending,
 )
 from redis_layer.operations import RedisOperations
 
@@ -75,47 +63,27 @@ from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
 from executor import (
     fuse_signal,
-    FusedSignal,
     PaperClobAdapter,
     ClobAdapter,
     PlaceResult,
-    PaperPosition,
     PaperPositionTracker,
     build_trade_log,
     write_trade_log_to_redis,
 )
-from executor.ev_rejector import check_ev_after_costs
+from executor.market_context_reader import MarketContextReader
+from executor.market_processor import CycleCounters, MarketProcessor
 from executor.paper_settlement import PaperSettlementService
 from executor.poly_execution_adapter import PolymarketExecutionAdapter
-from executor.size_resolver import resolve_size
-from executor.slippage_gate import check_slippage
 from executor.trade_log_writer import write_trade_log_to_sqlite
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class _MarketContext:
-    """Per-market signal bundle assembled once and threaded through `_process_market`."""
-
-    ta_signal: StrategySignal | None
-    narrative_signal: NarrativeSignal | None
-    calibration_bucket: int | None
-
-
-def _narrative_bias_value(narrative_signal: NarrativeSignal | None) -> float | None:
-    """Map a narrative bias to a signed confidence for trade-context storage."""
-    if narrative_signal is None:
-        return None
-    bias = narrative_signal.bias
-    confidence = narrative_signal.confidence
-    if bias == BIAS_YES:
-        return confidence
-    if bias == BIAS_NO:
-        return -confidence
-    if bias == BIAS_NEUTRAL:
-        return 0.0
-    return None
+def _invoke_fuse(*args, **kwargs):
+    """Late-binding indirection to `fuse_signal` so test monkeypatches of the
+    module attribute (`agents.executor_agent.fuse_signal`) are honoured at call
+    time rather than captured when MarketProcessor is constructed."""
+    return fuse_signal(*args, **kwargs)
 
 
 class ExecutorAgent(BaseAgent):
@@ -141,11 +109,10 @@ class ExecutorAgent(BaseAgent):
         self._storage_db = storage_db  # Optional SQLite DatabaseManager for dual-write
         self._venue_router: VenueExecutionRouter | None = None
         self._settlement_service: PaperSettlementService | None = None
+        self._market_processor: MarketProcessor | None = None
         self._market_ids: list[str] = []
         self._rejection_counts: dict[str, int] = {}
-        self._skipped_size_zero: int = 0
-        self._skipped_abstain: int = 0
-        self._orders_opened_this_cycle: int = 0
+        self._cycle_counters = CycleCounters()
         self._settled_this_cycle: int = 0
         self._smoke_test_ran: bool = False
         self._metrics: dict[str, int | float] = {
@@ -264,6 +231,25 @@ class ExecutorAgent(BaseAgent):
             self._venue_router.register(
                 "polymarket", PolymarketExecutionAdapter(self._clob_adapter)
             )
+
+        self._market_processor = MarketProcessor(
+            config=self.config,
+            redis_ops=self.redis_ops,
+            context_reader=MarketContextReader(self.redis_ops),
+            latency_writer=self.latency_writer,
+            venue_router=self._venue_router,
+            position_tracker=self._position_tracker,
+            paper_capital_usd=self._paper_capital_usd,
+            market_mid_reader=self._read_market_mid,
+            record_decision_event=self._record_decision_event,
+            write_settlement_latency=self._write_settlement_latency,
+            alert_after_failure=self._alert_after_failure,
+            counters=self._cycle_counters,
+            rejection_counts=self._rejection_counts,
+            metrics=self._metrics,
+            fuse_fn=_invoke_fuse,
+            logger=logger,
+        )
 
     def _cleanup(self) -> None:
         self._heartbeat.stop()
@@ -493,9 +479,7 @@ class ExecutorAgent(BaseAgent):
 
     def _reset_cycle_counters(self) -> None:
         """Reset per-cycle accumulators; matches the original ordering (settlement count is wiped)."""
-        self._skipped_size_zero = 0
-        self._skipped_abstain = 0
-        self._orders_opened_this_cycle = 0
+        self._cycle_counters.reset()
         self._settled_this_cycle = 0
 
     def _handle_no_markets(self, now_ts: float) -> None:
@@ -557,7 +541,7 @@ class ExecutorAgent(BaseAgent):
             logger.warning("[Executor] Settlement latency write failed: %s", e)
 
     # ------------------------------------------------------------------
-    # _process_market and its per-market gates
+    # Per-market pipeline (delegated to MarketProcessor) and settlement
     # ------------------------------------------------------------------
 
     def _process_market(
@@ -571,430 +555,18 @@ class ExecutorAgent(BaseAgent):
         min_buffer_bps: float,
         max_slip: float,
     ) -> None:
-        settlement_start_ms = int(time.monotonic() * 1000)
-        if self._market_already_traded(market_id):
-            return
-        if self._paper_position_open(market_id):
-            return
-        market_ctx = self._collect_market_context(market_id)
-        fused = self._fuse_with_per_setup_weights(cycle_id, market_ctx, weights, min_conf)
-        if not self._is_signal_actionable(market_id, market_ctx, fused, min_conf, settlement_start_ms):
-            return
-        ta_signal = market_ctx.ta_signal  # non-None per _is_signal_actionable
-        assert ta_signal is not None  # narrow type for mypy
-        if not self._passes_order_validation(cycle_id, market_id, ta_signal, min_buffer_bps, max_slip, settlement_start_ms):
-            return
-        size = self._resolve_position_size(market_id, risk_state, settlement_start_ms)
-        if size is None:
-            return
-        result = self._submit_order(cycle_id, market_id, fused.direction, size, ta_signal.order_intent.value)
-        self._write_settlement_latency(settlement_start_ms)
-        if not result.success:
-            self._handle_place_failure(market_id, result)
-            return
-        _dbg("process_market place_success", {"market_id": market_id[:16], "direction": fused.direction, "size": size}, "H5")
-        self._handle_successful_placement(market_id, now_ts, fused, ta_signal, market_ctx, weights, size)
-        self._mark_market_traded(market_id)
-
-    def _market_already_traded(self, market_id: str) -> bool:
-        try:
-            if self.redis_ops.string_get(executor_last_trade(market_id)):
-                _dbg("process_market skip", {"market_id": market_id[:16], "reason": "already_traded"}, "H2")
-                logger.debug("[Executor] %s already traded this cycle — skip", market_id)
-                self._record_decision_event(
-                    decision="skip_market",
-                    reason="already_traded",
-                    market_id=market_id,
-                )
-                return True
-        except Exception:
-            pass  # If we can't check, proceed
-        return False
-
-    def _paper_position_open(self, market_id: str) -> bool:
-        if not self.config.executor.paper_mode:
-            return False
-        if not self._position_tracker.has_open(market_id):
-            return False
-        _dbg("process_market skip", {"market_id": market_id[:16], "reason": "open_position"}, "H2")
-        logger.debug("[Executor] %s has open paper position — waiting for settlement", market_id)
-        return True
-
-    def _collect_market_context(self, market_id: str) -> _MarketContext:
-        return _MarketContext(
-            ta_signal=self._read_ta_signal(market_id),
-            narrative_signal=self._read_narrative_signal(market_id),
-            calibration_bucket=self._read_calibration_bucket(market_id),
-        )
-
-    def _read_calibration_bucket(self, market_id: str) -> int | None:
-        try:
-            ta_raw = self.redis_ops.hash_get(signal_ta(market_id))
-            if ta_raw and "calibration_bucket" in ta_raw:
-                return int(ta_raw["calibration_bucket"])
-        except Exception:
-            return None
-        return None
-
-    def _fuse_with_per_setup_weights(
-        self,
-        cycle_id: str,
-        market_ctx: _MarketContext,
-        weights: LearnerWeights,
-        min_conf: float,
-    ) -> FusedSignal:
-        with self.latency_writer.track_stage(cycle_id, "executor_agent", "signal_fusion"):
-            effective_weights = self._select_effective_weights(market_ctx.ta_signal, weights)
-            return fuse_signal(market_ctx.ta_signal, market_ctx.narrative_signal, effective_weights, min_conf)
-
-    def _select_effective_weights(
-        self, ta_signal: StrategySignal | None, fallback: LearnerWeights
-    ) -> LearnerWeights:
-        if ta_signal is None:
-            return fallback
-        if not getattr(self.config.learning, "per_setup_weights_enabled", True):
-            return fallback
-        setup_id = getattr(ta_signal, "setup_id", None)
-        if not setup_id:
-            return fallback
-        return self._load_per_setup_weights(setup_id) or fallback
-
-    def _load_per_setup_weights(self, setup_id: str) -> LearnerWeights | None:
-        try:
-            data = self.redis_ops.hash_get(learner_weights_per_setup(setup_id))
-            if data:
-                return LearnerWeights.from_redis_hash(data)
-        except Exception:
-            return None
-        return None
-
-    def _is_signal_actionable(
-        self,
-        market_id: str,
-        market_ctx: _MarketContext,
-        fused: FusedSignal,
-        min_conf: float,
-        settlement_start_ms: int,
-    ) -> bool:
-        if fused.direction is None:
-            self._handle_signal_abstain(market_id, fused, min_conf, settlement_start_ms)
-            return False
-        if market_ctx.ta_signal is None:
-            _dbg("process_market abstain", {"market_id": market_id[:16], "reason": "ta_signal_none"}, "H3")
-            self._record_decision_event(
-                decision="skip_market",
-                reason="ta_signal_missing",
-                market_id=market_id,
-            )
-            return False
-        return True
-
-    def _handle_signal_abstain(
-        self,
-        market_id: str,
-        fused: FusedSignal,
-        min_conf: float,
-        settlement_start_ms: int,
-    ) -> None:
-        _dbg("process_market abstain", {"market_id": market_id[:16], "confidence": fused.confidence, "min_conf": min_conf}, "H3")
-        run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
-        self._skipped_abstain += 1
-        logger.warning(
-            "event=signal_abstain market_id=%s confidence=%.3f run_trace_id=%s",
-            market_id, fused.confidence, run_trace_id,
-        )
-        self._record_decision_event(
-            decision="skip_market",
-            reason="signal_abstain",
-            market_id=market_id,
-            extra={"confidence": fused.confidence, "min_conf": min_conf},
-        )
-        self._write_settlement_latency(settlement_start_ms)
-
-    def _passes_order_validation(
-        self,
-        cycle_id: str,
-        market_id: str,
-        ta_signal: StrategySignal,
-        min_buffer_bps: float,
-        max_slip: float,
-        settlement_start_ms: int,
-    ) -> bool:
-        with self.latency_writer.track_stage(cycle_id, "executor_agent", "order_validation"):
-            return (
-                self._check_consumption(market_id, ta_signal, min_buffer_bps, settlement_start_ms)
-                and self._check_slippage(market_id, max_slip, settlement_start_ms)
-            )
-
-    def _check_consumption(
-        self,
-        market_id: str,
-        ta_signal: StrategySignal,
-        min_buffer_bps: float,
-        settlement_start_ms: int,
-    ) -> bool:
-        rejection = check_ev_after_costs(ta_signal.ev_after_costs_bps, min_buffer_bps)
-        if rejection is None:
-            return True
-        reason, extra = rejection
-        _dbg("process_market consumption_fail", {"market_id": market_id[:16], "ev_bps": ta_signal.ev_after_costs_bps, "min_buffer_bps": min_buffer_bps}, "H4")
-        self._rejection_counts[reason] = self._rejection_counts.get(reason, 0) + 1
-        self._metrics["reject_count"] = int(self._metrics["reject_count"]) + 1
-        cycle_total = sum(self._rejection_counts.values())
-        logger.warning(
-            "event=signal_rejected market_id=%s reason=%s ev_after_costs_bps=%.1f buffer=%.1f cycle_total=%d",
-            market_id, reason, ta_signal.ev_after_costs_bps, min_buffer_bps, cycle_total,
-        )
-        self._record_decision_event(
-            decision="skip_market",
-            reason=reason,
-            market_id=market_id,
-            extra=extra,
-        )
-        self._write_settlement_latency(settlement_start_ms)
-        return False
-
-    def _check_slippage(
-        self,
-        market_id: str,
-        max_slip: float,
-        settlement_start_ms: int,
-    ) -> bool:
-        estimated_slippage_pct = 0.0  # Paper: no real book; tests inject via mock
-        rejection = check_slippage(estimated_slippage_pct, max_slip)
-        if rejection is None:
-            return True
-        reason, extra = rejection
-        self._metrics["reject_count"] = int(self._metrics["reject_count"]) + 1
-        logger.warning(
-            "[Executor] %s slippage %.2f%% > max %.2f%% — reject",
-            market_id,
-            estimated_slippage_pct * 100,
-            max_slip * 100,
-        )
-        self._record_decision_event(
-            decision="skip_market",
-            reason=reason,
-            market_id=market_id,
-            extra=extra,
-        )
-        self._write_settlement_latency(settlement_start_ms)
-        return False
-
-    def _resolve_position_size(
-        self,
-        market_id: str,
-        risk_state: RiskPortfolioState,
-        settlement_start_ms: int,
-    ) -> float | None:
-        floor_usd = getattr(self.config.executor, "paper_dev_min_ticket_usd", 0.0)
-        resolution = resolve_size(
-            max_size_pct=risk_state.max_size_pct,
-            paper_capital_usd=self._paper_capital_usd,
-            paper_mode=self.config.executor.paper_mode,
-            risk_status=risk_state.status,
-            floor_usd=floor_usd,
-        )
-        _dbg("process_market size", {"market_id": market_id[:16], "size": resolution.size_usd, "max_size_pct": risk_state.max_size_pct, "floor_usd": floor_usd}, "H5")
-        if resolution.floor_applied:
-            _dbg("process_market floor_applied", {"market_id": market_id[:16], "size": resolution.size_usd}, "H5")
-            logger.info(
-                "event=min_ticket_floor_applied market_id=%s floor_usd=%.2f run_trace_id=%s",
-                market_id, floor_usd, os.environ.get("RUN_TRACE_ID", "?"),
-            )
-        if resolution.rejection is None:
-            return resolution.size_usd
-        reason, extra = resolution.rejection
-        _dbg("process_market size_zero", {"market_id": market_id[:16], "max_size_pct": risk_state.max_size_pct}, "H5")
-        run_trace_id = os.environ.get("RUN_TRACE_ID", "?")
-        self._skipped_size_zero += 1
-        logger.warning(
-            "event=size_zero_skip market_id=%s max_size_pct=%.6f run_trace_id=%s",
-            market_id, risk_state.max_size_pct, run_trace_id,
-        )
-        self._record_decision_event(
-            decision="skip_market",
-            reason=reason,
-            market_id=market_id,
-            extra=extra,
-        )
-        self._write_settlement_latency(settlement_start_ms)
-        return None
-
-    def _submit_order(
-        self,
-        cycle_id: str,
-        market_id: str,
-        direction: str,
-        size: float,
-        order_intent: str,
-    ) -> PlaceResult:
-        with self.latency_writer.track_stage(cycle_id, "executor_agent", "execution"):
-            return self._place_with_retry(market_id, direction, size, order_intent)
-
-    def _handle_place_failure(self, market_id: str, result: PlaceResult) -> None:
-        logger.error("[Executor] %s place failed after retries: %s", market_id, result.error_message)
-        self._alert_after_failure(market_id, result.error_message)
-        self._record_decision_event(
-            decision="skip_market",
-            reason="place_failed",
-            market_id=market_id,
-            extra={"error": result.error_message or "unknown"},
-        )
-
-    def _handle_successful_placement(
-        self,
-        market_id: str,
-        now_ts: float,
-        fused: FusedSignal,
-        ta_signal: StrategySignal,
-        market_ctx: _MarketContext,
-        weights: LearnerWeights,
-        size: float,
-    ) -> None:
-        logger.info("event=signal_accepted market_id=%s direction=%s", market_id, fused.direction)
-        if self.config.executor.paper_mode:
-            self._open_paper_position(market_id, now_ts, fused, ta_signal, market_ctx, weights, size)
-
-    def _open_paper_position(
-        self,
-        market_id: str,
-        now_ts: float,
-        fused: FusedSignal,
-        ta_signal: StrategySignal,
-        market_ctx: _MarketContext,
-        weights: LearnerWeights,
-        size: float,
-    ) -> None:
-        gas_usd = getattr(self.config.cost_model, "gas_usd_per_trade", 0.01)
-        trade_id = f"{market_id}:{int(now_ts * 1000)}"
-        entry_odds = self._read_market_mid(market_id) or ta_signal.probability
-        position = self._build_paper_position(
-            trade_id=trade_id,
+        """Delegate the per-market pipeline to the composed MarketProcessor."""
+        assert self._market_processor is not None
+        self._market_processor.process_market(
+            cycle_id=cycle_id,
             market_id=market_id,
             now_ts=now_ts,
-            fused=fused,
-            ta_signal=ta_signal,
-            market_ctx=market_ctx,
+            risk_state=risk_state,
             weights=weights,
-            size=size,
-            entry_odds=entry_odds,
-            gas_usd=gas_usd,
+            min_conf=min_conf,
+            min_buffer_bps=min_buffer_bps,
+            max_slip=max_slip,
         )
-        self._position_tracker.store(position)
-        self._write_trade_pending(market_id, position)
-        self._orders_opened_this_cycle += 1
-        self._metrics["fill_count"] = int(self._metrics["fill_count"]) + 1
-        logger.info(
-            "[Executor] Paper position opened %s dir=%s entry_odds=%.4f trade_id=%s",
-            market_id, fused.direction, entry_odds, trade_id,
-        )
-        self._record_decision_event(
-            decision="trade",
-            reason="order_placed",
-            market_id=market_id,
-            extra={
-                "direction": fused.direction,
-                "size": size,
-                "entry_odds": entry_odds,
-                "setup_id": position.setup_id,
-                "probability": ta_signal.probability,
-                "confidence": fused.confidence,
-            },
-        )
-
-    def _build_paper_position(
-        self,
-        *,
-        trade_id: str,
-        market_id: str,
-        now_ts: float,
-        fused: FusedSignal,
-        ta_signal: StrategySignal,
-        market_ctx: _MarketContext,
-        weights: LearnerWeights,
-        size: float,
-        entry_odds: float,
-        gas_usd: float,
-    ) -> PaperPosition:
-        setup_id = getattr(ta_signal, "setup_id", "unknown")
-        return PaperPosition(
-            trade_id=trade_id,
-            market_id=market_id,
-            direction=fused.direction,
-            size=size,
-            entry_odds=entry_odds,
-            entry_time=now_ts,
-            time_horizon_sec=ta_signal.time_horizon_sec,
-            time_in_trade_exit_sec=ta_signal.invalidations.time_in_trade_exit_sec,
-            price_below=ta_signal.invalidations.price_below,
-            price_above=ta_signal.invalidations.price_above,
-            expected_cost_bps=ta_signal.expected_cost_bps,
-            setup_id=setup_id,
-            order_intent=ta_signal.order_intent.value,
-            gas_usd=gas_usd,
-            hypothesis_ids=json.dumps([setup_id]),
-            narrative_bias=_narrative_bias_value(market_ctx.narrative_signal),
-            learner_weights_snapshot=json.dumps(
-                {"ta": weights.ta, "narrative": weights.narrative, "learner": weights.learner}
-            ),
-            calibration_bucket=market_ctx.calibration_bucket,
-        )
-
-    def _write_trade_pending(self, market_id: str, position: PaperPosition) -> None:
-        pending_hash = {
-            "trade_id": position.trade_id,
-            "market_id": position.market_id,
-            "direction": position.direction,
-            "size": str(position.size),
-            "entry_odds": str(position.entry_odds),
-            "entry_time": str(position.entry_time),
-            "setup_id": position.setup_id,
-            "order_intent": position.order_intent,
-            "status": "open",
-        }
-        try:
-            self.redis_ops.hash_set(trade_pending(market_id), pending_hash)
-            self.redis_ops.set_ttl(trade_pending(market_id), position.time_horizon_sec * 3)
-        except Exception as e:
-            logger.warning("[Executor] Failed to write trade:pending for %s: %s", market_id, e)
-
-    def _mark_market_traded(self, market_id: str) -> None:
-        try:
-            cycle_ttl = int(self.config.system.cycle_interval_sec)
-            self.redis_ops.string_set(executor_last_trade(market_id), "1", ttl=cycle_ttl)
-        except Exception as e:
-            logger.warning("[Executor] Failed to set cycle guard for %s: %s", market_id, e)
-
-    # ------------------------------------------------------------------
-    # Settlement, signal reads, order placement
-    # ------------------------------------------------------------------
-
-    def _settle_open_positions(self, now_ts: float) -> None:
-        """Settlement phase: delegate per-position settlement to PaperSettlementService."""
-        if self._settlement_service is None:
-            return
-        active_ids = self._market_ids or self._get_active_market_ids_from_redis()
-        self._settled_this_cycle += self._settlement_service.settle_cycle(now_ts, active_ids)
-
-    def _read_ta_signal(self, market_id: str) -> StrategySignal | None:
-        try:
-            data = self.redis_ops.hash_get(signal_ta(market_id))
-            if not data or "probability" not in data:
-                return None
-            return StrategySignal.from_redis_hash(data)
-        except (KeyError, ValueError, TypeError) as e:
-            logger.debug("[Executor] Invalid TA signal %s: %s", market_id, e)
-            return None
-
-    def _read_narrative_signal(self, market_id: str) -> NarrativeSignal | None:
-        try:
-            data = self.redis_ops.hash_get(signal_narrative(market_id))
-            if not data or "bias" not in data:
-                return None
-            return NarrativeSignal.from_redis_hash(data)
-        except (KeyError, ValueError, TypeError):
-            return None
 
     def _place_with_retry(
         self,
@@ -1003,33 +575,16 @@ class ExecutorAgent(BaseAgent):
         size: float,
         order_intent: str,
     ) -> PlaceResult:
-        assert self._venue_router is not None
-        retry_max = self.config.executor.retry_max
-        backoff_base = self.config.executor.retry_backoff_base_sec
-        last_result: PlaceResult = PlaceResult(success=False, error_message="no attempt")
-        order = UnifiedOrder(
-            venue="polymarket",
-            symbol=market_id,
-            direction=direction,
-            size=size,
-            price=0.0,
-            order_type=order_intent,
-            signal_id=market_id,
-        )
-        for attempt in range(retry_max):
-            if attempt > 0:
-                self._metrics["retry_count"] = int(self._metrics["retry_count"]) + 1
-            ore = self._venue_router.submit(order)
-            if ore.filled:
-                oid = f"poly-{market_id}-{int(time.time() * 1000)}"
-                return PlaceResult(success=True, order_id=oid)
-            last_result = PlaceResult(
-                success=False,
-                error_message=ore.reject_reason or "place_failed",
-            )
-            if attempt < retry_max - 1:
-                time.sleep(backoff_base * (2 ** attempt))
-        return last_result
+        """Delegate order placement (with retry) to the composed MarketProcessor."""
+        assert self._market_processor is not None
+        return self._market_processor.place_with_retry(market_id, direction, size, order_intent)
+
+    def _settle_open_positions(self, now_ts: float) -> None:
+        """Settlement phase: delegate per-position settlement to PaperSettlementService."""
+        if self._settlement_service is None:
+            return
+        active_ids = self._market_ids or self._get_active_market_ids_from_redis()
+        self._settled_this_cycle += self._settlement_service.settle_cycle(now_ts, active_ids)
 
     def _flush_metrics(self, now_ts: float) -> None:
         """Write in-memory metrics counters to executor:metrics Redis hash and emit cycle summary."""
@@ -1041,10 +596,10 @@ class ExecutorAgent(BaseAgent):
             "total_fills=%d total_rejects=%d",
             run_trace_id,
             len(cycle_market_ids),
-            self._orders_opened_this_cycle,
+            self._cycle_counters.orders_opened_this_cycle,
             self._settled_this_cycle,
-            self._skipped_size_zero,
-            self._skipped_abstain,
+            self._cycle_counters.skipped_size_zero,
+            self._cycle_counters.skipped_abstain,
             int(self._metrics["fill_count"]),
             int(self._metrics["reject_count"]),
         )
