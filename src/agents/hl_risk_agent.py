@@ -163,7 +163,7 @@ class HLRiskAgent(BaseAgent):
             setup_id=unified.setup_id or "",
             exchange_ts=int(unified.timestamp_ms),
         )
-        signal.price = ref_px  # type: ignore[attr-defined]
+        signal.price = ref_px
         signal.size = compute_size(signal, self._capital_usd, atr, self._risk_config)
 
         self._metrics.increment("signals_total")

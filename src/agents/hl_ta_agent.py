@@ -152,7 +152,7 @@ class HLTAAgent(BaseAgent):
                 self._metrics.increment("signals_total")
 
                 # Enrich signal with reference price (no sizing — that's Phase 4 Risk agent)
-                signal.price = ref_px  # type: ignore[attr-defined]
+                signal.price = ref_px
 
                 # Publish to Redis stream
                 publish_signal(self.redis_ops, signal)

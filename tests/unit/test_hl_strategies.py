@@ -395,6 +395,8 @@ class TestPublishSignal:
         assert fields["side"] == "LONG"
         assert fields["confidence"] == "0.65"
         assert fields["symbol"] == "BTC"
+        # A price-less Signal must serialize to "0.0", not "None" (price defaults to None).
+        assert fields["price"] == "0.0"
 
     def test_multiple_symbols_separate_streams(self, redis_ops):
         """Signals for different symbols go to separate streams."""
