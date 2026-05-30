@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-integration test-slow test-all test-phase5-uat test-hl test-hl-net coverage lint lint-fix clean run-local start tui logs migrate preflight
+.PHONY: test test-unit test-integration test-slow test-all test-scenarios test-phase5-uat test-hl test-hl-net coverage lint lint-fix clean run-local start tui logs migrate preflight
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
@@ -22,6 +22,10 @@ test-slow:
 # Full suite — CI only
 test-all:
 	$(PYTHON) -m pytest tests/ -n auto -q
+
+# Scenario suite — operator+market scenario tests from the scenario-factory workflow
+test-scenarios:
+	$(PYTHON) -m pytest tests/e2e -k scenario -v
 
 # HL sprint: unit tests only (tests/unit/test_hl_*.py) — use during active HL development
 test-hl:
