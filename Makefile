@@ -24,8 +24,9 @@ test-all:
 	$(PYTHON) -m pytest tests/ -n auto -q
 
 # Scenario suite — operator+market scenario tests from the scenario-factory workflow
+# (tests/e2e + tests/integration so HL scenario tests run alongside PM/shared ones)
 test-scenarios:
-	$(PYTHON) -m pytest tests/e2e -k scenario -v
+	$(PYTHON) -m pytest tests -k scenario -v
 
 # HL sprint: unit tests only (tests/unit/test_hl_*.py) — use during active HL development
 test-hl:
