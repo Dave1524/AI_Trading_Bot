@@ -27,7 +27,7 @@ const _filled: HLOpenOrder = {
 
 const _pending: HLOpenOrder = { ..._filled, status: 'pending', executedPrice: null }
 
-function _renderHook(refreshSnapshot = vi.fn(async () => undefined)) {
+function _renderHook(refreshSnapshot = vi.fn(async () => {})) {
   return renderHook(() =>
     useOrderTicket({ selectedSymbol: 'BTC', liveMode: false, refreshSnapshot }),
   )
@@ -39,7 +39,7 @@ describe('useOrderTicket', () => {
   })
 
   it('idle → pending → filled on success and awaits refreshSnapshot', async () => {
-    const refresh = vi.fn(async () => undefined)
+    const refresh = vi.fn(async () => {})
     let resolveRefresh!: () => void
     refresh.mockImplementation(
       () =>

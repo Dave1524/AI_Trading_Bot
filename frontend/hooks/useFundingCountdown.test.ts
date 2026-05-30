@@ -28,7 +28,7 @@ describe('useFundingCountdown', () => {
   })
 
   it('clears the interval on unmount', () => {
-    const clearIntervalSpy = vi.spyOn(global, 'clearInterval')
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
     const { unmount } = renderHook(() => useFundingCountdown())
     unmount()
     expect(clearIntervalSpy).toHaveBeenCalled()

@@ -2,7 +2,7 @@ import { renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as api from '../api/hyperliquid'
-import type { HLCandle, HLCandleResponse } from '../schemas/hyperliquid'
+import type { HLCandle, HLCandleResponse, HLTimeframe } from '../schemas/hyperliquid'
 import { useHLCandles } from './useHLCandles'
 
 vi.mock('../api/hyperliquid', () => ({
@@ -46,8 +46,8 @@ describe('useHLCandles', () => {
   it('refetches when symbol or timeframe changes', async () => {
     vi.mocked(api.getHLCandles).mockResolvedValue(_response)
     const { rerender, result } = renderHook(
-      ({ s, t }: { s: string; t: '1m' | '5m' | '15m' | '1h' }) => useHLCandles(s, t),
-      { initialProps: { s: 'BTC', t: '5m' as const } },
+      ({ s, t }: { s: string; t: HLTimeframe }) => useHLCandles(s, t),
+      { initialProps: { s: 'BTC', t: '5m' } as { s: string; t: HLTimeframe } },
     )
     await waitFor(() => expect(result.current.candlesLoading).toBe(false))
 
