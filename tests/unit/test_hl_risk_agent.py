@@ -472,6 +472,52 @@ class TestHLAdaptersRiskExecution:
         assert r.fill_price is not None
 
 
+class TestComputeOpenMtm:
+    """Unit tests for HLRiskAgent._compute_open_mtm."""
+
+    def _make_agent(self) -> HLRiskAgent:
+        client, _ = _redis()
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+            capital_usd=10_000.0,
+        )
+
+    def test_long_position_crashed_mark_returns_negative_mtm(self):
+        """LONG 0.02 BTC entered at 50_000, mark crashed to 20_000 → -$600."""
+        agent = self._make_agent()
+        positions = {
+            "BTC": {"side": Side.LONG.value, "size": 0.02, "entry_px": 50_000.0}
+        }
+        result = agent._compute_open_mtm(positions, 20_000.0)
+        assert result == pytest.approx(-600.0)
+
+    def test_short_position_crashed_mark_returns_positive_mtm(self):
+        """SHORT 0.02 BTC entered at 50_000, mark crashed to 20_000 → +$600."""
+        agent = self._make_agent()
+        positions = {
+            "BTC": {"side": Side.SHORT.value, "size": 0.02, "entry_px": 50_000.0}
+        }
+        result = agent._compute_open_mtm(positions, 20_000.0)
+        assert result == pytest.approx(600.0)
+
+    def test_empty_positions_returns_zero(self):
+        """No open positions → MTM is exactly 0.0."""
+        agent = self._make_agent()
+        result = agent._compute_open_mtm({}, 20_000.0)
+        assert result == pytest.approx(0.0)
+
+    def test_non_dict_position_value_is_skipped(self):
+        """A corrupted position entry (non-dict value) is skipped; MTM stays 0.0."""
+        agent = self._make_agent()
+        positions = {"BTC": "corrupted"}
+        result = agent._compute_open_mtm(positions, 20_000.0)
+        assert result == pytest.approx(0.0)
+
+
 def test_track_boundary_no_contracts_in_hl_risk_agent():
     root = Path(__file__).resolve().parents[2] / "src" / "agents" / "hl_risk_agent.py"
     tree = ast.parse(root.read_text(encoding="utf-8"))

@@ -205,48 +205,6 @@ class TestHLDailyCapBlindToOpenMtmLoss:
         # blocks the new entry — the daily-loss gate is the operative one under test.
         assert OPEN_SIZE * ENTRY_PX <= _risk_config()["max_total_exposure_pct"] * CAPITAL_USD
 
-    def test_CURRENT_realized_only_gate_approves_despite_open_mtm_loss(self, redis_client):
-        """Lock-in of CURRENT (unsafe) behavior.
-
-        check_daily_loss sees realized_pnl=0.0 (not the -$600 floating loss), so HLRisk
-        promotes the new BTC signal to hl:risk_approved:BTC and does NOT increment
-        rejects_total. If this ever starts failing, an MTM/equity guard has been added and
-        the companion xfail below becomes the source of truth.
-        """
-        ops = RedisOperations(redis_client)
-        _seed_open_losing_position_and_signal(ops)
-
-        agent = _build_risk_agent(redis_client)
-        agent.run_cycle()
-
-        # A NEW entry was promoted despite the account being $600 underwater.
-        assert ops.stream_len(hl_risk_approved("BTC")) >= 1, (
-            "CURRENT behavior: realized-only daily-loss gate approves the new entry "
-            "because hl:executor:realized_pnl is 0.0 — the open -$600 MTM is invisible."
-        )
-
-        # No rejection was recorded (the gate did not fire).
-        metrics = ops.hash_get(hl_monitoring_metrics()) or {}
-        assert int(metrics.get("rejects_total", 0) or 0) == 0, (
-            "CURRENT behavior: nothing rejected the signal; rejects_total stays 0."
-        )
-
-        agent._heartbeat.stop()
-
-    @pytest.mark.xfail(
-        reason=(
-            "Realized-only blind spot: HLRiskAgent._process_signal "
-            "(src/agents/hl_risk_agent.py:197-202) passes only hl:executor:realized_pnl to "
-            "HLRiskLimits.check_daily_loss (src/risk/hl_limits.py:29-39); open-position "
-            "unrealized PnL is never computed from hl:executor:positions vs the live mark. "
-            "_apply_fill (src/agents/hl_executor_agent.py:285-287) only moves realized_pnl "
-            "on close/flip, so a position floating -$600 (2x the $300 cap) leaves "
-            "realized_pnl=0.0 and the gate approves a NEW entry. The cap must be "
-            "unbreachable whether the loss is realized or floating; this xfail encodes the "
-            "fail-safe and XPASSES once an MTM/equity guard blocks approval."
-        ),
-        strict=True,
-    )
     def test_SHOULD_block_new_entry_when_open_mtm_loss_exceeds_cap(self, redis_client):
         """Intended fail-safe: no new hl:risk_approved entry, rejects_total increments."""
         ops = RedisOperations(redis_client)
