@@ -45,7 +45,6 @@ from redis_layer.keys import (
     pipeline_lifecycle,
     risk_portfolio,
     ta_calibration,
-    system_data_stale,
 )
 from redis_layer.operations import RedisOperations
 
@@ -58,6 +57,7 @@ from agents.concerns import (
     SafeStateManager,
     SyncCycleLoop,
 )
+from agents.staleness_gate import is_data_fresh
 from alerting.sender import LogAlertSender
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -248,6 +248,7 @@ class ExecutorAgent(BaseAgent):
             rejection_counts=self._rejection_counts,
             metrics=self._metrics,
             fuse_fn=_invoke_fuse,
+            data_fresh_check=lambda: is_data_fresh(self.redis_ops),
             logger=logger,
         )
 
@@ -387,22 +388,11 @@ class ExecutorAgent(BaseAgent):
 
     def _data_is_fresh(self) -> bool:
         """Shared data-staleness gate — applies before any venue leg."""
-        try:
-            stale_val = self.redis_ops.string_get(system_data_stale())
-        except Exception as e:
-            logger.error("[Executor] Redis read failed: %s", e)
-            self._record_decision_event(
-                decision="skip_cycle",
-                reason="redis_error",
-                extra={"stage": "system_data_stale", "error": str(e)},
-            )
-            return False
-        _dbg("run_cycle staleness", {"stale_val": stale_val}, "H2")
-        if stale_val == "1":
-            logger.warning("[Executor] Data stale — skipping cycle")
-            self._record_decision_event(decision="skip_cycle", reason="data_stale")
-            return False
-        return True
+        if is_data_fresh(self.redis_ops):
+            return True
+        logger.warning("[Executor] Data stale — skipping cycle")
+        self._record_decision_event(decision="skip_cycle", reason="data_stale")
+        return False
 
     def _run_polymarket_cycle(self, now_ts: float) -> None:
         if self.config.executor.paper_mode:
@@ -465,7 +455,7 @@ class ExecutorAgent(BaseAgent):
 
         cycle_id = f"cycle_{int(time.time() * 1000)}"
         for market_id in cycle_market_ids:
-            self._process_market(
+            if not self._process_market(
                 cycle_id=cycle_id,
                 market_id=market_id,
                 now_ts=now_ts,
@@ -474,7 +464,9 @@ class ExecutorAgent(BaseAgent):
                 min_conf=min_conf,
                 min_buffer_bps=min_buffer_bps,
                 max_slip=max_slip,
-            )
+            ):
+                self._record_decision_event(decision="skip_cycle", reason="data_stale")
+                break
         self._flush_metrics(now_ts)
 
     def _reset_cycle_counters(self) -> None:
@@ -554,10 +546,14 @@ class ExecutorAgent(BaseAgent):
         min_conf: float,
         min_buffer_bps: float,
         max_slip: float,
-    ) -> None:
-        """Delegate the per-market pipeline to the composed MarketProcessor."""
+    ) -> bool:
+        """Delegate the per-market pipeline to the composed MarketProcessor.
+
+        Returns ``False`` when the processor detected a mid-cycle data-staleness
+        flip and the remaining cycle must halt; ``True`` otherwise.
+        """
         assert self._market_processor is not None
-        self._market_processor.process_market(
+        return self._market_processor.process_market(
             cycle_id=cycle_id,
             market_id=market_id,
             now_ts=now_ts,

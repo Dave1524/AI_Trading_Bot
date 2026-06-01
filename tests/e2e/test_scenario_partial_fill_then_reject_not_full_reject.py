@@ -181,6 +181,7 @@ def _make_processor(redis_ops, config, adapter: _PartialFillAdapter):
         rejection_counts=rejection_counts,
         metrics=metrics,
         fuse_fn=fuse_signal,
+        data_fresh_check=lambda: True,
         logger=logging.getLogger("test.partial_fill"),
     )
     return processor, decisions, alert_calls, counters, metrics, position_tracker

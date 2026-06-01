@@ -1590,3 +1590,12 @@ python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config PATH] [--capi
 ## src/agents/staleness_gate.py  [2026-06-01 — issue #15]
 `is_data_fresh(redis_ops: RedisOperations) → bool` — shared fail-safe HL data-staleness gate. Reads `system_data_stale()` via the passed ops **at call time** (never cached, so a rebind of `agent.redis_ops` is honored). Returns `False` on an explicit `"1"` OR any Redis read error (fail-safe HALT); `True` for `"0"`/missing. Mirrors the Polymarket inline gates (`executor_agent._data_is_fresh`, `risk_agent`, `ta_agent`); Polymarket agents are not yet migrated onto it (deferred DRY follow-up).
 - Now called at the top of `HLExecutorAgent.run_cycle` (after the kill-switch check), `HLRiskAgent.run_cycle` (after the kill-switch check), and `HLTAAgent.run_cycle` (first statement). While `system:data_stale=="1"` the HL critical path abstains: no `hl:signals` publish, no `hl:risk_approved` publish, no fill / `hl:trade_log:{id}` write / `hl:executor:positions` mutation / `fills_total` increment.
+
+---
+
+## src/executor/market_processor.py  [2026-06-01 — issue #17]
+- `MarketProcessor(..., *, data_fresh_check: Callable[[], bool], logger)` — new keyword-only ctor param `data_fresh_check` (type alias `DataFreshCheck = Callable[[], bool]`). Injected by `ExecutorAgent._initialize_core` as `lambda: is_data_fresh(self.redis_ops)` (deferred read so a `redis_ops` rebind is honored). All 3 construction sites updated (prod + 2 test helpers).
+  - `.process_market(cycle_id, market_id, now_ts, risk_state, weights, min_conf, min_buffer_bps, max_slip) → bool` — **was `→ None`**. Returns `False` ONLY when a mid-cycle data-staleness flip is detected (the recheck runs immediately after `MarketContextReader.collect`, the earliest observable point) and the caller must halt the remaining per-market loop; `True` otherwise (traded or per-market skip). On the halt path the processor records NO decision — the cycle-level `skip_cycle`/`data_stale` event is the agent's responsibility.
+
+## src/agents/executor_agent.py  [2026-06-01 — issue #17]
+- `ExecutorAgent._process_market(...) → bool` — **was `→ None`**; propagates `MarketProcessor.process_market`'s halt signal. `_run_signal_processing_phase` breaks the per-market loop and records `skip_cycle`/`data_stale` when it returns `False`. (`_data_is_fresh()` top-of-cycle gate now also delegates to the shared `is_data_fresh` — signature unchanged.)

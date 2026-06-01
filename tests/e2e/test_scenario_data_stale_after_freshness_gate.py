@@ -36,11 +36,10 @@ tests/e2e/test_scenario_pipeline_crash_stale_ttl.py:
   * test_premise_two_markets_both_trade_when_fresh — grounds the harness: with data fresh
     for the whole cycle, BOTH markets fire (so any later "m2 did not trade" is attributable
     to the flip, not to a seeding mistake).
-  * test_intraloop_stale_flip_DOES_NOT_halt_remaining_market — locks in the CURRENT (unsafe)
-    behavior: m2 still gets a paper:position and NO skip_cycle/data_stale decision is recorded.
-  * test_intraloop_stale_flip_SHOULD_halt_remaining_market — xfail(strict=True); encodes the
-    intended failure-safe behavior and XPASSes the moment a per-placement staleness recheck
-    is added, alerting whoever closes the gap that the lock-in assertions must be updated.
+  * test_intraloop_stale_flip_SHOULD_halt_remaining_market — the failure-safe contract, now
+    enforced (issue #17): MarketProcessor.process_market rechecks system:data_stale right
+    after MarketContextReader.collect, so once the flip lands mid-loop the post-flip market
+    opens no paper:position / trade:pending and a skip_cycle/data_stale decision is recorded.
 
 Track boundary respected: imports only from contracts / config / redis_layer / agents;
 never from venues or domain.
@@ -51,7 +50,6 @@ from __future__ import annotations
 import json
 import time
 
-import pytest
 from contracts import (
     InvalidationRules,
     LearnerWeights,
@@ -201,56 +199,6 @@ class TestDataStaleSetAfterFreshnessGate:
         assert redis_ops.hash_get(trade_pending(FIRST_MARKET)).get("status") == "open"
         assert redis_ops.hash_get(trade_pending(SECOND_MARKET)).get("status") == "open"
 
-    def test_intraloop_stale_flip_DOES_NOT_halt_remaining_market(
-        self, redis_client, default_config, redis_ops
-    ):
-        """Lock-in of CURRENT (unsafe) behavior: a mid-loop flip is invisible to m2.
-
-        m1 trades (placed before the flip). The pipeline then flips system:data_stale='1'
-        between iterations, but the per-market loop never rechecks it, so m2 ALSO opens a
-        paper:position and NO skip_cycle/data_stale decision is recorded. If this test ever
-        starts failing, the per-placement staleness recheck has been implemented and the
-        companion xfail test below is the new source of truth.
-        """
-        _seed_two_market_cycle(redis_ops)
-        agent = _build_executor(redis_client, default_config)
-        flip_state = _install_flip_on_second_market(agent, redis_ops)
-
-        agent.run_cycle()
-
-        # Precondition: the flip actually fired during the loop (collect ran for m2).
-        assert flip_state["flipped"] is True
-        assert redis_ops.string_get(system_data_stale()) == "1"
-
-        # m1 was placed before the flip — it trades.
-        assert redis_ops.exists(paper_position(FIRST_MARKET)) is True
-
-        # CURRENT behavior: m2 is processed AFTER data went stale, yet still trades.
-        assert redis_ops.exists(paper_position(SECOND_MARKET)) is True, (
-            "CURRENT behavior: MarketProcessor.process_market never re-reads "
-            "system:data_stale, so the post-flip market keeps trading on stale data."
-        )
-        assert redis_ops.hash_get(trade_pending(SECOND_MARKET)).get("status") == "open"
-
-        # CURRENT behavior: no cycle-level data_stale skip is ever recorded mid-loop.
-        assert _data_stale_skip_cycle_events(redis_ops) == [], (
-            "CURRENT behavior: the staleness gate runs only at run_cycle's top, so a flip "
-            "that lands inside the loop produces NO skip_cycle/data_stale decision."
-        )
-
-    @pytest.mark.xfail(
-        reason=(
-            "Coverage gap: the staleness gate is checked once at run_cycle's top "
-            "(executor_agent.py:376 -> _data_is_fresh). _run_signal_processing_phase "
-            "(executor_agent.py:469) and MarketProcessor.process_market "
-            "(market_processor.py:134-168) perform NO staleness recheck per market, so a "
-            "system:data_stale flip from '0'->'1' that lands mid-loop keeps the remaining "
-            "markets trading on stale data. The failure-safe default ('any failure -> HALT') "
-            "requires aborting the remaining loop / re-checking before each placement. This "
-            "xfail encodes the intended-correct behavior and XPASSes once the gap is fixed."
-        ),
-        strict=True,
-    )
     def test_intraloop_stale_flip_SHOULD_halt_remaining_market(
         self, redis_client, default_config, redis_ops
     ):
