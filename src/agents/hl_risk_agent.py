@@ -13,6 +13,7 @@ from agents.concerns import (
     SafeStateManager,
     SyncCycleLoop,
 )
+from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
 from monitoring.metrics import MetricsEmitter
@@ -126,6 +127,9 @@ class HLRiskAgent(BaseAgent):
 
         if self._kill_switch.is_active():
             return
+        if not is_data_fresh(self.redis_ops):
+            logger.warning("[hl_risk] Data stale — abstaining")
+            return
 
         for unified in self._signal_source.get_signals():
             self._process_signal(unified)
@@ -194,27 +198,39 @@ class HLRiskAgent(BaseAgent):
                 "[hl_risk] Pre-trade LOG-ONLY: %s (symbol=%s)", block_reason, symbol
             )
 
-        realized_raw = self.redis_ops.string_get(hl_executor_realized_pnl())
-        realized_pnl = float(realized_raw) if realized_raw else 0.0
-        dl = self._risk_limits.check_daily_loss(realized_pnl, self._capital_usd)
-        if not dl.approved:
-            self._metrics.increment("rejects_total")
-            return
-
         ref_for_usd = float(
             features.get("mark_px") or features.get("oracle_px") or ref_px
         )
-        size_usd = signal.size * ref_for_usd
-        ps = self._risk_limits.check_position_size(size_usd, self._capital_usd)
-        if not ps.approved:
-            self._metrics.increment("rejects_total")
-            return
 
         pos_raw = self.redis_ops.string_get(hl_executor_positions()) or "{}"
         try:
             positions: dict = json.loads(pos_raw)
         except json.JSONDecodeError:
             positions = {}
+
+        realized_raw = self.redis_ops.string_get(hl_executor_realized_pnl())
+        realized_pnl = float(realized_raw) if realized_raw else 0.0
+        unrealized_pnl = self._compute_open_mtm(positions, ref_for_usd)
+        total_pnl = realized_pnl + unrealized_pnl
+        dl = self._risk_limits.check_daily_loss(total_pnl, self._capital_usd)
+        if not dl.approved:
+            if unrealized_pnl < 0.0:
+                cap = self._capital_usd * self._risk_config.get("daily_loss_cap_pct", 0.03)
+                logger.warning(
+                    "[hl_risk] Daily-loss gate: realized=%.2f unrealized=%.2f total=%.2f cap=-%.2f; new entry blocked",
+                    realized_pnl,
+                    unrealized_pnl,
+                    total_pnl,
+                    cap,
+                )
+            self._metrics.increment("rejects_total")
+            return
+
+        size_usd = signal.size * ref_for_usd
+        ps = self._risk_limits.check_position_size(size_usd, self._capital_usd)
+        if not ps.approved:
+            self._metrics.increment("rejects_total")
+            return
 
         open_sizes: list[float] = []
         for pdata in positions.values():
@@ -244,6 +260,21 @@ class HLRiskAgent(BaseAgent):
         logger.debug(
             "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
         )
+
+    def _compute_open_mtm(self, positions: dict, mark_px: float) -> float:
+        """Return total unrealized PnL across all open positions at mark_px."""
+        total = 0.0
+        for pdata in positions.values():
+            if not isinstance(pdata, dict):
+                continue
+            side = pdata.get("side", "")
+            size = float(pdata.get("size", 0.0) or 0.0)
+            entry_px = float(pdata.get("entry_px", mark_px) or mark_px)
+            if side == Side.LONG.value:
+                total += (mark_px - entry_px) * size
+            elif side == Side.SHORT.value:
+                total += (entry_px - mark_px) * size
+        return total
 
     def _cleanup(self) -> None:
         self._heartbeat.stop()

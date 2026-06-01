@@ -20,7 +20,7 @@ from config.loader import load_config
 from config.schema import RedisConfig
 from domain.types import Side
 from redis_layer.client import RedisClient
-from redis_layer.keys import hl_features, hl_signals
+from redis_layer.keys import hl_features, hl_signals, system_data_stale
 from redis_layer.operations import RedisOperations
 from strategy.base import Signal, publish_signal
 from redis_layer.stream_utils import exclusive_stream_start
@@ -132,6 +132,25 @@ class TestHLTAAgent:
         )
         agent.run_cycle()
         assert mock.on_bar.call_count == 2
+
+    def test_ta_agent_abstains_when_data_stale(self, global_config):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            global_config, _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        mock = MagicMock()
+        mock.on_bar.return_value = None
+        agent._strategies["BTC"] = [mock]
+        ops.string_set(
+            hl_features("BTC"), json.dumps(_sample_features(1000)), ttl=None
+        )
+        ops.string_set(system_data_stale(), "1")
+        agent.run_cycle()
+        # Fail-safe HALT: gate returns before evaluating strategies or marking processed.
+        assert mock.on_bar.call_count == 0
+        assert ops.stream_len(hl_signals("BTC")) == 0
+        assert agent._last_processed_ts["BTC"] == 0
 
     def test_ta_agent_publishes_signal_to_stream(self, global_config):
         client, ops = _redis_client_and_ops()

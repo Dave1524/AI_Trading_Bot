@@ -29,6 +29,7 @@ from redis_layer.keys import (
     hl_monitoring_metrics,
     hl_risk_approved,
     hl_signals,
+    system_data_stale,
     system_health,
 )
 from redis_layer.operations import RedisOperations
@@ -322,6 +323,35 @@ class TestHLRiskAgent:
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
         assert ops.stream_len(hl_signals("BTC")) >= 1
 
+    def test_data_stale_abstains_from_approving(self, global_config):
+        # Same approvable signal as test_signal_consumption_writes_risk_approved...
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=111,
+            ),
+        )
+        # ...but the shared staleness flag flipped to "1" before this cycle fires.
+        ops.string_set(system_data_stale(), "1")
+        agent.run_cycle()
+        # Fail-safe HALT: the gate short-circuits before consuming the signal.
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+
     def test_multiple_symbols(self, global_config):
         client, ops = _redis()
         agent = HLRiskAgent(
@@ -440,6 +470,52 @@ class TestHLAdaptersRiskExecution:
         )
         assert r.filled is True
         assert r.fill_price is not None
+
+
+class TestComputeOpenMtm:
+    """Unit tests for HLRiskAgent._compute_open_mtm."""
+
+    def _make_agent(self) -> HLRiskAgent:
+        client, _ = _redis()
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+            capital_usd=10_000.0,
+        )
+
+    def test_long_position_crashed_mark_returns_negative_mtm(self):
+        """LONG 0.02 BTC entered at 50_000, mark crashed to 20_000 → -$600."""
+        agent = self._make_agent()
+        positions = {
+            "BTC": {"side": Side.LONG.value, "size": 0.02, "entry_px": 50_000.0}
+        }
+        result = agent._compute_open_mtm(positions, 20_000.0)
+        assert result == pytest.approx(-600.0)
+
+    def test_short_position_crashed_mark_returns_positive_mtm(self):
+        """SHORT 0.02 BTC entered at 50_000, mark crashed to 20_000 → +$600."""
+        agent = self._make_agent()
+        positions = {
+            "BTC": {"side": Side.SHORT.value, "size": 0.02, "entry_px": 50_000.0}
+        }
+        result = agent._compute_open_mtm(positions, 20_000.0)
+        assert result == pytest.approx(600.0)
+
+    def test_empty_positions_returns_zero(self):
+        """No open positions → MTM is exactly 0.0."""
+        agent = self._make_agent()
+        result = agent._compute_open_mtm({}, 20_000.0)
+        assert result == pytest.approx(0.0)
+
+    def test_non_dict_position_value_is_skipped(self):
+        """A corrupted position entry (non-dict value) is skipped; MTM stays 0.0."""
+        agent = self._make_agent()
+        positions = {"BTC": "corrupted"}
+        result = agent._compute_open_mtm(positions, 20_000.0)
+        assert result == pytest.approx(0.0)
 
 
 def test_track_boundary_no_contracts_in_hl_risk_agent():

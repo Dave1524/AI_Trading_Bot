@@ -12,6 +12,7 @@ from agents.concerns import (
     SafeStateManager,
     SyncCycleLoop,
 )
+from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
@@ -119,6 +120,9 @@ class HLTAAgent(BaseAgent):
 
     def run_cycle(self) -> None:
         """Read feature snapshots; evaluate strategies on new data."""
+        if not is_data_fresh(self.redis_ops):
+            logger.warning("[hl_ta] Data stale — skipping cycle")
+            return
         for symbol in self._hl_config.symbols:
             raw = self.redis_ops.string_get(hl_features(symbol))
             if not raw:

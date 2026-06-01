@@ -1584,3 +1584,9 @@ python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config PATH] [--capi
 
 ### Operator notes
 - `.hl/stack_mode` is gitignored and may exist on operators' machines pointing at `decomposed` or `monolith`. After this PR it has no effect; operators can delete it.
+
+---
+
+## src/agents/staleness_gate.py  [2026-06-01 — issue #15]
+`is_data_fresh(redis_ops: RedisOperations) → bool` — shared fail-safe HL data-staleness gate. Reads `system_data_stale()` via the passed ops **at call time** (never cached, so a rebind of `agent.redis_ops` is honored). Returns `False` on an explicit `"1"` OR any Redis read error (fail-safe HALT); `True` for `"0"`/missing. Mirrors the Polymarket inline gates (`executor_agent._data_is_fresh`, `risk_agent`, `ta_agent`); Polymarket agents are not yet migrated onto it (deferred DRY follow-up).
+- Now called at the top of `HLExecutorAgent.run_cycle` (after the kill-switch check), `HLRiskAgent.run_cycle` (after the kill-switch check), and `HLTAAgent.run_cycle` (first statement). While `system:data_stale=="1"` the HL critical path abstains: no `hl:signals` publish, no `hl:risk_approved` publish, no fill / `hl:trade_log:{id}` write / `hl:executor:positions` mutation / `fills_total` increment.
