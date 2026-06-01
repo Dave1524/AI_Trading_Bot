@@ -29,6 +29,7 @@ from redis_layer.keys import (
     hl_monitoring_metrics,
     hl_risk_approved,
     hl_signals,
+    system_data_stale,
     system_health,
 )
 from redis_layer.operations import RedisOperations
@@ -321,6 +322,35 @@ class TestHLRiskAgent:
         agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
         assert ops.stream_len(hl_signals("BTC")) >= 1
+
+    def test_data_stale_abstains_from_approving(self, global_config):
+        # Same approvable signal as test_signal_consumption_writes_risk_approved...
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=111,
+            ),
+        )
+        # ...but the shared staleness flag flipped to "1" before this cycle fires.
+        ops.string_set(system_data_stale(), "1")
+        agent.run_cycle()
+        # Fail-safe HALT: the gate short-circuits before consuming the signal.
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
 
     def test_multiple_symbols(self, global_config):
         client, ops = _redis()

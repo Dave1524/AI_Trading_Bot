@@ -1,4 +1,5 @@
-"""Integration scenario: HL executor fills a risk-approved signal AFTER system:data_stale flips 0->1.
+"""Integration scenario: the HL executor must NOT fill a risk-approved signal once
+system:data_stale has flipped 0->1 (issue #15, fixed 2026-06-01).
 
 SCENARIO [hl/HLExecutorAgent — hl:risk_approved consume loop]
     (1) HLRiskAgent approved a signal one cycle earlier: hl:risk_approved:BTC holds one
@@ -6,35 +7,22 @@ SCENARIO [hl/HLExecutorAgent — hl:risk_approved consume loop]
     (2) The WS feed then goes silent >30s, so HLDataPipelineAgent._check_staleness() sets
         the SHARED key system:data_stale="1". hl:kill_switch is STILL "0" — staleness does
         not couple to the HL kill switch.
-    (3) HLExecutorAgent.run_cycle() now fires. Its only gate is self._kill_switch.is_active()
-        (returns False), so _consume_and_execute("BTC") reads the pending approval and fills it
-        on data the system has already declared stale.
+    (3) HLExecutorAgent.run_cycle() now fires. Before issue #15 its only gate was
+        self._kill_switch.is_active(), so _consume_and_execute("BTC") read the pending
+        approval and filled it on data the system had already declared stale.
 
-SCENARIO-EXPECTED (the safety contract that SHOULD hold):
-    The executor must NOT fill an approved signal while system:data_stale=="1". run_cycle()
-    should read system_data_stale() before consuming hl:risk_approved and abstain when it is
-    "1": no hl:executor:positions mutation, no hl:trade_log:{id} write, no fills_total
-    increment. The fail-safe default ("any failure -> HALT") requires honoring the shared
-    staleness flag on the HL critical path too.
+SAFETY CONTRACT (now enforced):
+    run_cycle() reads the shared staleness flag via agents.staleness_gate.is_data_fresh()
+    after the kill-switch check and abstains while system:data_stale=="1": no
+    hl:executor:positions mutation, no hl:trade_log:{id} write, no fills_total increment.
+    The same gate guards HLRiskAgent.run_cycle() and HLTAAgent.run_cycle(). This honors the
+    fail-safe default ("any failure -> HALT") on the HL critical path.
 
-ACTUAL IMPLEMENTATION (verified against source on 2026-05-30):
-    HLExecutorAgent.run_cycle (src/agents/hl_executor_agent.py:154-165) gates ONLY on
-    self._kill_switch.is_active() (line 159) and never reads system_data_stale(). A grep of
-    src/agents/hl_executor_agent.py, hl_risk_agent.py and hl_ta_agent.py finds NO reference to
-    system_data_stale / data_stale anywhere — none of the three HL agents consult the shared
-    flag. HLKillSwitch.is_active() (src/risk/hl_kill_switch.py:34-41) reads only hl:kill_switch.
-    So an approval made before the staleness flip executes on stale data. This scenario MUST
-    FAIL against current code and pass only once an HL staleness gate is added.
+    test_executor_SHOULD_abstain_while_data_stale is the regression lock for that contract.
+    (The former test_executor_DOES_fill_approved_signal_when_data_stale characterization —
+    which documented the pre-fix unsafe behavior — was removed when the gate landed.)
 
-    This module makes that coverage gap executable, mirroring
-    tests/e2e/test_scenario_pipeline_crash_stale_ttl.py:
-      * test_executor_DOES_fill_approved_signal_when_data_stale — locks in the CURRENT (unsafe)
-        behavior so the suite is green today and the gap is documented in code.
-      * test_executor_SHOULD_abstain_while_data_stale — xfail(strict); encodes the intended-correct
-        behavior. It flips to a hard failure the moment the gate is added, alerting whoever closes
-        the gap that the lock-in assertions above must be updated.
-
-Track boundary: HL test — imports only from domain / venues / redis_layer / risk / agents;
+Track boundary: HL test — imports only from domain / venues / redis_layer / agents;
 never from contracts.
 """
 
@@ -55,7 +43,6 @@ from redis_layer.keys import (
 )
 from redis_layer.keys import system_data_stale
 from redis_layer.operations import RedisOperations
-from risk.hl_kill_switch import HLKillSwitch
 from venues.hyperliquid.config import HLConfig
 
 SYMBOL = "BTC"
@@ -159,63 +146,6 @@ def _build_executor(redis_client, default_config) -> HLExecutorAgent:
 
 
 @pytest.mark.integration
-def test_executor_DOES_fill_approved_signal_when_data_stale(redis_client):
-    """Lock-in of CURRENT (unsafe) behavior: the executor fills the approval despite data_stale=1.
-
-    HLExecutorAgent.run_cycle (src/agents/hl_executor_agent.py:159) gates only on
-    hl:kill_switch; it never reads system:data_stale. If this test ever starts failing, the
-    fail-safe has been implemented and the companion xfail test below is the new source of truth.
-    """
-    redis_ops = RedisOperations(redis_client)
-    # The exemplar (test_hl_unified_pipeline_e2e.py) constructs the agent with a real
-    # GlobalConfig from load_config(), not the conftest default_config fixture.
-    from config.loader import load_config
-
-    default_config = load_config()
-
-    executor = _build_executor(redis_client, default_config)
-    # Bind the seeded ops AFTER init so the same fake server is used end-to-end.
-    executor.redis_ops = redis_ops
-    executor._kill_switch._ops = redis_ops
-    executor._circuit_breaker._ops = redis_ops
-    executor._metrics._ops = redis_ops
-
-    _seed_approved_then_flip_stale(redis_ops, default_config)
-    assert redis_ops.stream_len(hl_risk_approved(SYMBOL)) == 1
-    from redis_layer.keys import system_data_stale
-
-    assert redis_ops.string_get(system_data_stale()) == "1"
-    assert not HLKillSwitch(redis_ops).is_active()
-
-    executor.run_cycle()
-
-    # CURRENT behavior: a trade log WAS written (executor ignored staleness).
-    trade_keys = redis_ops.keys_scan("hl:trade_log:*", count=50)
-    assert trade_keys, (
-        "CURRENT behavior: run_cycle gates only on hl:kill_switch, so the approved signal is "
-        "filled and an hl:trade_log:* hash is written even though system:data_stale == '1'."
-    )
-
-    # Position was opened and a fill was counted — concrete observable evidence of the unsafe fill.
-    positions = json.loads(redis_ops.string_get(hl_executor_positions()) or "{}")
-    assert SYMBOL in positions and float(positions[SYMBOL]["size"]) > 0
-    metrics = redis_ops.hash_get(hl_monitoring_metrics()) or {}
-    assert int(metrics.get("fills_total", 0) or 0) >= 1
-
-
-@pytest.mark.integration
-@pytest.mark.xfail(
-    reason=(
-        "Coverage gap: HLExecutorAgent.run_cycle (src/agents/hl_executor_agent.py:154-165) "
-        "gates ONLY on self._kill_switch.is_active() (line 159) and never reads "
-        "system_data_stale(); hl_risk_agent.py:120 and hl_ta_agent.py:120 likewise never "
-        "consult the shared flag. So a signal approved before the staleness flip is filled on "
-        "data the system has declared stale. The fail-safe default ('any failure -> HALT') "
-        "requires the HL critical path to abstain while system:data_stale == '1'. This xfail "
-        "encodes the intended-correct behavior and will XPASS once an HL staleness gate is added."
-    ),
-    strict=True,
-)
 def test_executor_SHOULD_abstain_while_data_stale(redis_client):
     """Intended fail-safe: with system:data_stale=='1' the executor must not fill the approval."""
     redis_ops = RedisOperations(redis_client)

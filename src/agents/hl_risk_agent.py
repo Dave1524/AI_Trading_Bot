@@ -13,6 +13,7 @@ from agents.concerns import (
     SafeStateManager,
     SyncCycleLoop,
 )
+from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
 from monitoring.metrics import MetricsEmitter
@@ -125,6 +126,9 @@ class HLRiskAgent(BaseAgent):
         assert self._pre_trade_validator is not None
 
         if self._kill_switch.is_active():
+            return
+        if not is_data_fresh(self.redis_ops):
+            logger.warning("[hl_risk] Data stale — abstaining")
             return
 
         for unified in self._signal_source.get_signals():

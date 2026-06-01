@@ -14,6 +14,7 @@ from agents.concerns import (
     SafeStateManager,
     SyncCycleLoop,
 )
+from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
 from execution.paper_sim import Order, PaperSim
@@ -157,6 +158,9 @@ class HLExecutorAgent(BaseAgent):
         assert self._metrics is not None
 
         if self._kill_switch.is_active():
+            return
+        if not is_data_fresh(self.redis_ops):
+            logger.warning("[hl_executor] Data stale — skipping cycle")
             return
 
         for symbol in self._hl_config.symbols:
