@@ -67,6 +67,7 @@ SettlementLatencyWriter = Callable[[int], None]
 FailureAlerter = Callable[[str, Optional[str]], None]
 MidReader = Callable[[str], Optional[float]]
 FuseSignalFn = Callable[..., FusedSignal]
+DataFreshCheck = Callable[[], bool]
 
 
 @dataclass
@@ -108,6 +109,7 @@ class MarketProcessor:
         rejection_counts: dict[str, int],
         metrics: dict[str, int | float],
         fuse_fn: FuseSignalFn,
+        data_fresh_check: DataFreshCheck,
         logger: logging.Logger,
     ) -> None:
         self._config = config
@@ -125,6 +127,7 @@ class MarketProcessor:
         self._rejection_counts = rejection_counts
         self._metrics = metrics
         self._fuse_fn = fuse_fn
+        self._data_fresh_check = data_fresh_check
         self._logger = logger
 
     # ------------------------------------------------------------------
@@ -141,31 +144,43 @@ class MarketProcessor:
         min_conf: float,
         min_buffer_bps: float,
         max_slip: float,
-    ) -> None:
+    ) -> bool:
+        """Run the full per-market pipeline for one market id.
+
+        Returns ``False`` ONLY when a mid-cycle data-staleness flip is detected
+        (the caller must halt the remaining cycle); ``True`` in all other cases
+        (traded or per-market skip).
+        """
         settlement_start_ms = int(time.monotonic() * 1000)
         if self._market_already_traded(market_id):
-            return
+            return True
         if self._paper_position_open(market_id):
-            return
+            return True
         market_ctx = self._context_reader.collect(market_id)
+        if not self._data_fresh_check():
+            self._logger.warning(
+                "[Executor] Data went stale mid-cycle — halting before placing %s", market_id
+            )
+            return False
         fused = self._fuse_with_per_setup_weights(cycle_id, market_ctx, weights, min_conf)
         if not self._is_signal_actionable(market_id, market_ctx, fused, min_conf, settlement_start_ms):
-            return
+            return True
         ta_signal = market_ctx.ta_signal  # non-None per _is_signal_actionable
         assert ta_signal is not None  # narrow type for mypy
         if not self._passes_order_validation(cycle_id, market_id, ta_signal, min_buffer_bps, max_slip, settlement_start_ms):
-            return
+            return True
         size = self._resolve_position_size(market_id, risk_state, settlement_start_ms)
         if size is None:
-            return
+            return True
         result = self._submit_order(cycle_id, market_id, fused.direction, size, ta_signal.order_intent.value)
         self._write_settlement_latency(settlement_start_ms)
         if not result.success:
             self._handle_place_failure(market_id, result)
-            return
+            return True
         _dbg("process_market place_success", {"market_id": market_id[:16], "direction": fused.direction, "size": size}, "H5")
         self._handle_successful_placement(market_id, now_ts, fused, ta_signal, market_ctx, weights, size)
         self._mark_market_traded(market_id)
+        return True
 
     def _market_already_traded(self, market_id: str) -> bool:
         try:
