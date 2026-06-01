@@ -35,7 +35,9 @@ the cited lines before acting on it.
 
 | total | audited (crit/high) | covered | partial | missing | not audited (med/low) |
 |---|---|---|---|---|---|
-| 95 | 91 | 0 | 60 | 31 | 4 |
+| 95 | 91 | 15 | 60 | 16 | 4 |
+
+> **Update 2026-05-30.** 15 critical rows now have executable scenario tests (`tests/e2e/test_scenario_*.py`, `tests/integration/test_scenario_*.py`); 12 are characterization tests paired with a strict `xfail` that encodes the intended fix for a latent bug (no production code changed). The JSON catalog is authoritative for per-row coverage; the per-track rollup below predates this batch.
 
 ## Coverage by track / subsystem
 
@@ -135,21 +137,21 @@ Ordered missing-before-partial, then by severity. These are the candidate target
 
 | # | severity | coverage | track | scenario | id |
 |--:|---|---|---|---|---|
-| 1 | critical | missing | polymarket | Pipeline process crash causes system:data_stale TTL to expire, agents treat key-absent as stale | `pm-pipeline-crash-ttl-stale-expiry` |
-| 2 | critical | missing | polymarket | Missing risk:portfolio key halts cycle and logs skip_cycle/risk_missing | `pm-executor-risk-portfolio-missing-halt` |
-| 3 | critical | missing | polymarket | Strategist override written to Redis but never picked up by executor | `pm-strategist-override-propagation` |
-| 4 | critical | missing | polymarket | Redis failure during trade log write retains position (no double-settle) | `pm-settlement-redis-write-failure-retains-position` |
-| 5 | critical | missing | shared | Global risk:portfolio verdict from market A is applied to illiquid market B in same executor loop | `shared-race-risk-portfolio-cross-market-contamination` |
-| 6 | critical | missing | shared | Pipeline sets system:data_stale=1 after the executor's top-of-cycle freshness gate; loop keeps trading on stale data | `shared-race-data-stale-set-after-freshness-gate` |
-| 7 | critical | missing | polymarket | Partial fill on CLOB recorded as full intended size in position and trade log | `pm-partial-fill-size-recorded-as-intended` |
-| 8 | critical | missing | polymarket | Fill-then-reject must not be misclassified as a clean full reject (no phantom no-trade) | `pm-partial-fill-then-zero-remainder-reject-is-not-full-reject` |
-| 9 | critical | missing | polymarket | Market resolves YES but settlement reads stale mid -> wrong PnL/outcome fed to learner+calibration | `pm-resolution-ignored-stale-odds-wrong-pnl` |
-| 10 | critical | missing | polymarket | Resolved market dropped from active_market_ids orphans open position -> silent TTL loss, never settled, never logged | `pm-resolution-orphan-not-in-active-ids-ttl-loss` |
-| 11 | critical | missing | polymarket | Same market resolves, old position orphaned, lifecycle re-activates same id -> second position + double-count into learner | `pm-resolution-orphan-reentry-double-count-learner` |
-| 12 | critical | missing | hl | HL executor consumes a fresh-cycle risk-approved signal AFTER system:data_stale flips 0->1 (HL critical path never reads the shared staleness flag) | `hl-stale-flip-approved-signal-executed` |
-| 13 | critical | missing | polymarket | Fallback NEUTRAL narrative signal dilutes TA confidence below threshold and wrongly vetoes a valid trade once learner has activated narrative weight | `pm-llm-fallback-neutral-dilutes-ta-below-threshold` |
-| 14 | critical | missing | polymarket | Loss-cap breach logged by trade N is invisible to Executor mid-cycle; trade N+1 fires against the stale approved verdict | `pm-risk-stale-verdict-fires-n-plus-1-intracycle` |
-| 15 | critical | missing | hl | HL daily-loss cap cannot trip between trades while the loss is unrealized: open losing position past 3% still lets new entries through | `hl-daily-cap-blind-to-open-mtm-loss-keeps-approving` |
+| 1 | critical | covered | polymarket | Pipeline process crash causes system:data_stale TTL to expire, agents treat key-absent as stale | `pm-pipeline-crash-ttl-stale-expiry` |
+| 2 | critical | covered | polymarket | Missing risk:portfolio key halts cycle and logs skip_cycle/risk_missing | `pm-executor-risk-portfolio-missing-halt` |
+| 3 | critical | covered | polymarket | Strategist override written to Redis but never picked up by executor | `pm-strategist-override-propagation` |
+| 4 | critical | covered | polymarket | Redis failure during trade log write retains position (no double-settle) | `pm-settlement-redis-write-failure-retains-position` |
+| 5 | critical | covered | shared | Global risk:portfolio verdict from market A is applied to illiquid market B in same executor loop | `shared-race-risk-portfolio-cross-market-contamination` |
+| 6 | critical | covered | shared | Pipeline sets system:data_stale=1 after the executor's top-of-cycle freshness gate; loop keeps trading on stale data | `shared-race-data-stale-set-after-freshness-gate` |
+| 7 | critical | covered | polymarket | Partial fill on CLOB recorded as full intended size in position and trade log | `pm-partial-fill-size-recorded-as-intended` |
+| 8 | critical | covered | polymarket | Fill-then-reject must not be misclassified as a clean full reject (no phantom no-trade) | `pm-partial-fill-then-zero-remainder-reject-is-not-full-reject` |
+| 9 | critical | covered | polymarket | Market resolves YES but settlement reads stale mid -> wrong PnL/outcome fed to learner+calibration | `pm-resolution-ignored-stale-odds-wrong-pnl` |
+| 10 | critical | covered | polymarket | Resolved market dropped from active_market_ids orphans open position -> silent TTL loss, never settled, never logged | `pm-resolution-orphan-not-in-active-ids-ttl-loss` |
+| 11 | critical | covered | polymarket | Same market resolves, old position orphaned, lifecycle re-activates same id -> second position + double-count into learner | `pm-resolution-orphan-reentry-double-count-learner` |
+| 12 | critical | covered | hl | HL executor consumes a fresh-cycle risk-approved signal AFTER system:data_stale flips 0->1 (HL critical path never reads the shared staleness flag) | `hl-stale-flip-approved-signal-executed` |
+| 13 | critical | covered | polymarket | Fallback NEUTRAL narrative signal dilutes TA confidence below threshold and wrongly vetoes a valid trade once learner has activated narrative weight | `pm-llm-fallback-neutral-dilutes-ta-below-threshold` |
+| 14 | critical | covered | polymarket | Loss-cap breach logged by trade N is invisible to Executor mid-cycle; trade N+1 fires against the stale approved verdict | `pm-risk-stale-verdict-fires-n-plus-1-intracycle` |
+| 15 | critical | covered | hl | HL daily-loss cap cannot trip between trades while the loss is unrealized: open losing position past 3% still lets new entries through | `hl-daily-cap-blind-to-open-mtm-loss-keeps-approving` |
 | 16 | high | missing | polymarket | Pipeline writes liquidity <$5k; Risk agent vetoes via liquidity checker, no trade fires | `pm-pipeline-thin-liquidity-risk-veto` |
 | 17 | high | missing | polymarket | executor:decisions and executor:metrics correctly reflect mixed pass/reject across two markets in one cycle | `pm-executor-decisions-metrics-dual-market-mixed-outcome` |
 | 18 | high | missing | polymarket | Hold-out validation blocks weight increase when train wr beats baseline but hold-out contradicts | `pm-learner-holdout-validation-blocks-bad-update` |
