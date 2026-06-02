@@ -17,7 +17,6 @@ from redis_layer.keys import (
     risk_events,
     risk_portfolio,
     signal_ta,
-    system_data_stale,
 )
 from redis_layer.operations import RedisOperations
 from risk.evaluator import evaluate_risk
@@ -33,6 +32,7 @@ from agents.concerns import (
     SafeStateManager,
     SyncCycleLoop,
 )
+from agents.staleness_gate import is_data_fresh
 from alerting.sender import LogAlertSender
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -167,15 +167,7 @@ class RiskManagerAgent(BaseAgent):
         self._approved_this_cycle = 0
 
         # 1. Check data staleness
-        try:
-            stale_val = self.redis_ops.string_get(system_data_stale())
-        except Exception as e:
-            logger.error("[Risk] Redis read failed: %s", e)
-            self._write_veto("stale", now_ts)
-            self._vetoed_this_cycle = 1
-            self._log_cycle_complete()
-            return
-        if stale_val == "1":
+        if not is_data_fresh(self.redis_ops):
             logger.warning("[Risk] Data stale — veto")
             self._write_veto("stale", now_ts)
             self._vetoed_this_cycle = 1

@@ -134,7 +134,7 @@ redis-cli KEYS "hl:signals:*" 2>/dev/null | head -10
 for k in $(redis-cli KEYS "hl:signals:*" 2>/dev/null); do echo -n "$k: "; redis-cli XLEN "$k" 2>/dev/null; done
 redis-cli HGETALL "hl:monitoring:metrics" 2>/dev/null
 ```
-Note: HL agent does not write `system:health:*`; it is run via `python scripts/run_hl.py` (not in docker-compose). See `Docs/Trading-Tracks-Reality-Check.md`.
+Note: The decomposed HL agents DO publish `system:health:hl_{data_pipeline,ta,risk,executor}` (via BaseAgent) — check those heartbeats directly. HL still runs as a separate `python scripts/run_hl.py` process (not in docker-compose), so absent `hl_*` health keys mean the HL stack isn't started, not a crash. See `Docs/Trading-Tracks-Reality-Check.md`.
 
 ### 5. Trade activity (skip if $ARGUMENTS is "health" or "pipeline")
 
@@ -252,11 +252,15 @@ When scope is full: both Polymarket and Hyperliquid are checked. Which track you
 | executor | OK | 12:05:04 | 1s |
 | narrative | OK | 12:04:55 | 10s |
 | learner | CRITICAL | 12:03:00 | 125s |
-| monitor | OK | 12:05:01 | 4s |
+| strategist | OK | 12:05:01 | 4s |
+| hl_data_pipeline | OK | 12:05:03 | 1s |
+| hl_ta | OK | 12:05:02 | 2s |
+| hl_risk | OK | 12:05:03 | 1s |
+| hl_executor | OK | 12:05:04 | 1s |
 
 Bot state: [running/stopped/starting]
 Data stale: [no/YES — TRADING HALTED]
-(HL agent does not write system:health:*; run via scripts/run_hl.py. When scope full/hl, infer HL liveness from HL streams and hl:monitoring:metrics.)
+(The hl_* rows come from system:health:hl_* — the decomposed HL agents publish heartbeats via BaseAgent; include them only when scope is full/hl. HL still runs via scripts/run_hl.py separately, so absent hl_* keys mean the HL stack isn't started, not a crash.)
 
 ## Data Pipeline
 - Polymarket: [N markets tracked, data age: Xs]

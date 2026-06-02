@@ -27,7 +27,6 @@ from redis_layer.keys import (
     price_feed,
     signal_ta,
     ta_calibration,
-    system_data_stale,
 )
 from redis_layer.operations import RedisOperations
 from risk.trade_log_reader import get_trade_logs_since
@@ -41,6 +40,7 @@ from agents.concerns import (
     SafeStateManager,
     SyncCycleLoop,
 )
+from agents.staleness_gate import is_data_fresh
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
 from .ta_contrarian import apply_contrarian_logic
@@ -153,13 +153,7 @@ class TechnicalAnalystAgent(BaseAgent):
     def run_cycle(self) -> None:
         """One cycle: read price/odds, compute indicators (with latency fallback), build signals, write Redis."""
         # Check data staleness
-        stale_key = system_data_stale()
-        try:
-            stale_val = self.redis_ops.string_get(stale_key)
-        except Exception as e:
-            logger.error("[TA] Redis read failed: %s", e)
-            return
-        if stale_val == "1":
+        if not is_data_fresh(self.redis_ops):
             logger.warning("[TA] Data stale — skipping cycle")
             return
 
