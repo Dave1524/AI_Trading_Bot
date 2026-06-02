@@ -35,6 +35,7 @@ from executor.market_context_reader import (
 )
 from executor.size_resolver import resolve_size
 from executor.slippage_gate import check_slippage
+from liquidity.checker import check_eligibility
 from observability.latency_writer import LatencyWriter
 from redis_layer.keys import (
     executor_last_trade,
@@ -170,6 +171,11 @@ class MarketProcessor:
         if not self._passes_order_validation(cycle_id, market_id, ta_signal, min_buffer_bps, max_slip, settlement_start_ms):
             return True
         size = self._resolve_position_size(market_id, risk_state, settlement_start_ms)
+        if size is None:
+            return True
+        # issue #18: per-market liquidity guard — block illiquid markets that inherited a
+        # global approval derived from a different, liquid market.
+        size = self._apply_liquidity_guard(market_id, market_ctx, size, settlement_start_ms)
         if size is None:
             return True
         result = self._submit_order(cycle_id, market_id, fused.direction, size, ta_signal.order_intent.value)
@@ -387,6 +393,40 @@ class MarketProcessor:
             reason=reason,
             market_id=market_id,
             extra=extra,
+        )
+        self._write_settlement_latency(settlement_start_ms)
+        return None
+
+    def _apply_liquidity_guard(
+        self,
+        market_id: str,
+        market_ctx: MarketContext,
+        size: float,
+        settlement_start_ms: int,
+    ) -> float | None:
+        """Block a market whose own liquidity snapshot fails check_eligibility (issue #18).
+
+        Lenient when no snapshot is seeded (the data pipeline writes it in prod; many tests
+        do not) so trading is preserved; rejects ONLY when a present snapshot fails the floor /
+        impact checks. Size is never capped here — risk already applied the liquidity cap.
+        """
+        if market_ctx.liquidity is None:
+            self._logger.debug("[Executor] %s no liquidity snapshot — guard lenient", market_id)
+            return size
+        result = check_eligibility(
+            market_ctx.liquidity, size, self._config.liquidity, market_id=market_id
+        )
+        if result.allowed:
+            return size
+        _dbg("process_market liquidity_block", {"market_id": market_id[:16], "size": size, "detail": result.reason}, "H6")
+        self._record_decision_event(
+            decision="skip_market",
+            reason="liquidity",
+            market_id=market_id,
+            extra={
+                "detail": result.reason,
+                "available_liquidity_usd": market_ctx.liquidity.available_liquidity_usd,
+            },
         )
         self._write_settlement_latency(settlement_start_ms)
         return None

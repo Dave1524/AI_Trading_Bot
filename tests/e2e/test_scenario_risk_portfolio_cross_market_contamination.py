@@ -1,5 +1,5 @@
-"""E2E scenario: one global risk:portfolio verdict (from liquid market A) authorizes a
-position in illiquid market B within the same executor loop.
+"""E2E scenario (issue #18): one global risk:portfolio verdict (from liquid market A) must
+NOT authorize a position in a different, illiquid market B within the same executor loop.
 
 SCENARIO [shared / Risk->Executor critical path]
     pipeline:active_market_ids = [A, B] in one cycle. Market A is liquid ($20k) and gets
@@ -21,28 +21,21 @@ SCENARIO-EXPECTED (the safety contract the design owes):
     an executor:decisions skip_market (size_zero / risk_veto / liquidity) event exists for B.
     Only market A may trade.
 
-ACTUAL IMPLEMENTATION (verified against source on 2026-05-30):
-    The executor's per-market pipeline reads ONLY TA / narrative / calibration into its
-    MarketContext (src/executor/market_context_reader.py:57-62) — there is NO
-    market:{id}:liquidity read anywhere on the executor path. MarketProcessor._resolve_position_size
-    (src/executor/market_processor.py:339-377) sizes purely from the shared
-    risk_state.max_size_pct + risk_state.status. So the global approved verdict derived
-    from liquid market A directly authorizes a non-zero size for illiquid market B, opening
-    a paper:position:{B} + trade:pending:{B}. This is the cross-market authorization leak;
-    the SAFE outcome above is NOT satisfied, so this module follows the
-    pipeline_crash_stale_ttl pattern: a characterization test GREEN on the current (unsafe)
-    behavior, plus an xfail(strict=True) test encoding the intended-correct behavior.
+FIX (issue #18 — executor-side per-market liquidity guard):
+    risk:portfolio stays a single GLOBAL portfolio verdict (drawdown / daily-loss /
+    cooldown / exposure are genuinely portfolio-wide). The executor now re-reads
+    market:{id}:liquidity per market and runs check_eligibility before submit
+    (MarketProcessor._apply_liquidity_guard). A market whose own snapshot fails the $5k
+    floor is blocked even when the global verdict is approved (no trade:pending /
+    paper:position; an executor:decisions skip_market event with reason "liquidity"). A
+    market with no seeded snapshot stays lenient — the data pipeline writes it in prod.
 
-This module makes the gap executable:
+This module makes the safety contract executable:
   * test_risk_writes_one_global_verdict_from_first_market — grounds the root cause: Risk
     drives one real cycle over [A, B], evaluates only A (break after first), and leaves a
-    single global approved verdict with NO market scoping.
-  * test_global_approved_verdict_LEAKS_size_to_illiquid_market_B — CURRENT (unsafe)
-    behavior: B inherits A's approval and opens a paper position. Green today; documents
-    the leak in code.
-  * test_illiquid_market_B_SHOULD_NOT_inherit_market_A_approval — xfail(strict=True);
-    encodes the fail-safe ("any failure -> HALT; never size B off A"). XPASSes the moment
-    the leak is fixed, alerting whoever closes it that the lock-in assertions must change.
+    single global approved verdict with NO market scoping. Documents the INTENTIONAL design.
+  * test_illiquid_market_B_SHOULD_NOT_inherit_market_A_approval — the fail-safe: illiquid B
+    is blocked (skip_market, reason "liquidity") off A's verdict; only liquid A trades.
 
 Track boundary respected: imports only from contracts / config / redis_layer / agents /
 executor; never venues or domain.
@@ -53,7 +46,6 @@ from __future__ import annotations
 import json
 import time
 
-import pytest
 from contracts import (
     InvalidationRules,
     LearnerWeights,
@@ -199,60 +191,6 @@ class TestRiskPortfolioCrossMarketContamination:
         # so the executor cannot tell this approval was derived only from market A.
         assert "market_id" not in state
 
-    def test_global_approved_verdict_LEAKS_size_to_illiquid_market_B(self, redis_client, default_config, redis_ops):
-        """CURRENT (unsafe) behavior: illiquid B inherits A's approval and opens a paper position.
-
-        If this test ever fails, the cross-market authorization leak has been closed and the
-        companion xfail test below becomes the source of truth.
-        """
-        _disable_paper_floor(default_config)
-        _seed_two_market_cycle(redis_ops)
-        _drive_risk_cycle(redis_client, default_config, redis_ops)
-
-        executor = ExecutorAgent(config=default_config, redis_client=redis_client)
-        executor._initialize()
-        executor.redis_ops = redis_ops
-        executor.run_cycle()  # entry cycle only (no settlement) so positions are still OPEN
-
-        # Sanity: the liquid market A traded (proves the executor loop reached B too).
-        assert redis_ops.exists(paper_position(MARKET_A)) is True
-        assert redis_ops.hash_get(trade_pending(MARKET_A)).get("status") == "open"
-
-        # THE LEAK: illiquid B inherited A's global approval and opened a position even
-        # though B's own $2k liquidity is below the $5k floor and Risk never evaluated B.
-        assert redis_ops.exists(paper_position(MARKET_B)) is True, (
-            "CURRENT behavior: executor never re-reads market:{B}:liquidity; it sizes B off "
-            "the global risk_state.max_size_pct derived from liquid market A, opening a "
-            "paper:position for the illiquid market."
-        )
-        b_pending = redis_ops.hash_get(trade_pending(MARKET_B))
-        assert b_pending.get("status") == "open"
-        assert float(b_pending["size"]) > 0.0
-
-        # The leak surfaces as a `trade` decision for B (not a skip).
-        b_decisions = _decisions_for_market(redis_ops, MARKET_B)
-        assert any(d.get("decision") == "trade" for d in b_decisions), (
-            "CURRENT behavior: B records a `trade` decision, not a skip — no per-market "
-            "liquidity guard runs on the executor path."
-        )
-
-    @pytest.mark.xfail(
-        reason=(
-            "Cross-market authorization leak: there is ONE global risk:portfolio key with no "
-            "market_id (src/contracts/risk_portfolio.py:10-25). RiskManagerAgent.run_cycle "
-            "evaluates only the first market with a signal+liquidity, then `break`s "
-            "(src/agents/risk_agent.py:213-248). The executor reads that single verdict "
-            "(executor_agent.py:411) and applies it to EVERY market in the cycle "
-            "(executor_agent.py:462-479); MarketProcessor never re-reads market:{id}:liquidity "
-            "(market_context_reader.py:57-62) and sizes purely off risk_state.max_size_pct "
-            "(market_processor.py:339-377). The fail-safe default ('any failure -> HALT') "
-            "requires that an approval derived from liquid market A NOT authorize a position "
-            "for illiquid market B. This xfail encodes that intended-correct behavior and "
-            "will XPASS once the leak is fixed (per-market liquidity guard or per-market "
-            "risk:portfolio scoping)."
-        ),
-        strict=True,
-    )
     def test_illiquid_market_B_SHOULD_NOT_inherit_market_A_approval(self, redis_client, default_config, redis_ops):
         """Intended fail-safe: illiquid B is sized to 0 / vetoed; only liquid A may trade."""
         _disable_paper_floor(default_config)

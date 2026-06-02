@@ -8,6 +8,7 @@ helpers exactly, including their swallow-and-return-None error handling.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 
@@ -15,10 +16,11 @@ from contracts import (
     BIAS_NEUTRAL,
     BIAS_NO,
     BIAS_YES,
+    LiquiditySnapshot,
     NarrativeSignal,
     StrategySignal,
 )
-from redis_layer.keys import signal_narrative, signal_ta
+from redis_layer.keys import market_liquidity, signal_narrative, signal_ta
 from redis_layer.operations import RedisOperations
 
 logger = logging.getLogger(__name__)
@@ -31,6 +33,7 @@ class MarketContext:
     ta_signal: StrategySignal | None
     narrative_signal: NarrativeSignal | None
     calibration_bucket: int | None
+    liquidity: LiquiditySnapshot | None = None
 
 
 def narrative_bias_value(narrative_signal: NarrativeSignal | None) -> float | None:
@@ -59,6 +62,7 @@ class MarketContextReader:
             ta_signal=self.read_ta_signal(market_id),
             narrative_signal=self.read_narrative_signal(market_id),
             calibration_bucket=self.read_calibration_bucket(market_id),
+            liquidity=self.read_liquidity(market_id),
         )
 
     def read_ta_signal(self, market_id: str) -> StrategySignal | None:
@@ -88,3 +92,14 @@ class MarketContextReader:
         except Exception:
             return None
         return None
+
+    def read_liquidity(self, market_id: str) -> LiquiditySnapshot | None:
+        # A missing key stays None (the guard is lenient on None); never defaults to a
+        # zero-liquidity snapshot — only the risk agent does that.
+        try:
+            raw = self._redis_ops.string_get(market_liquidity(market_id))
+            if not raw:
+                return None
+            return LiquiditySnapshot.from_dict(json.loads(raw))
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return None
