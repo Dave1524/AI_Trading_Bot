@@ -26,6 +26,7 @@ def _dbg(m: str, d: dict, h: str = "") -> None:
 # #endregion
 
 from adapters.venue_router import VenueExecutionRouter
+from config.overrides import apply_overrides
 from config.schema import GlobalConfig
 from contracts import (
     ExitReasonCode,
@@ -442,9 +443,10 @@ class ExecutorAgent(BaseAgent):
     def _run_signal_processing_phase(self, now_ts: float, risk_state: RiskPortfolioState) -> None:
         weights = self._get_weights()
         _dbg("run_cycle risk", {"status": risk_state.status, "max_size_pct": risk_state.max_size_pct}, "H2")
-        min_conf = self.config.risk.min_confidence_threshold
-        min_buffer_bps = self.config.playbook.min_edge_buffer_bps
-        max_slip = self.config.liquidity.max_slippage_pct
+        config = apply_overrides(self.config, self.redis_ops)
+        min_conf = config.risk.min_confidence_threshold
+        min_buffer_bps = config.playbook.min_edge_buffer_bps
+        max_slip = config.liquidity.max_slippage_pct
 
         self._reset_cycle_counters()
         cycle_market_ids = self._market_ids or self._get_active_market_ids_from_redis()
