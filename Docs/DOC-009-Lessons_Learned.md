@@ -6,6 +6,24 @@
 
 ---
 
+## Dynamic Workflows — AUDIT-2026-05-28 7-item roadmap (2026-05-29)
+
+📖 **First dynamic-workflow run on this repo**: a verify→implement pipeline, one isolated git worktree per audit item, schema'd structured returns, human-gated merge. 14 agents, ~1.3M tokens, ~16 min. All 7 items landed green (`make test` 1493 passed/1 skipped; frontend 314 passed). Routes 1139→272 (+7 services), executor 1088→643, CommandCenter 542→135, PolymarketView 366→83, `Signal.price` added (3 ignores gone), `CostModelEvaluator` extracted, PDF→git-lfs.
+
+✓ **Commit WIP before launching** (existing CLAUDE.md rule) was load-bearing: item #1 decomposed `routes/hyperliquid.py`, which the just-added reset-halt endpoint had modified. Worktrees need the real file in a commit, not the working tree.
+
+✗ **Workflow `args` did not reach an inline `script`** — passing `args:[2,4,5,7]` still ran all 7 (the wave filter fell back to the all-items default). For inline scripts, hardcode the selection; `args` may bind only for named/`scriptPath` workflows.
+
+✗ **Isolated worktrees live at `.claude/worktrees/<run>/` INSIDE the repo and pollute repo-wide test globs** — vitest's default glob scanned all 7 worktrees (~280 stale duplicate test files). Backend `make test-unit` was safe (targets `tests/unit/`). ➜ Remove worktrees (or exclude `.claude/worktrees/`) before any repo-wide test run.
+
+📖 **Worktrees branch from a stale-ish base (pre-HEAD), not current HEAD** — 6 of 7 branched from the pre-WIP commit. Safe only because the 7 items touched disjoint files (clean 3-way merge). ➜ Keep workflow items file-disjoint; always re-run the FULL suite in the main tree after each gated merge — never trust the in-worktree self-test alone.
+
+✗ **Deferred-test items are unverified** — frontend agents had no `node_modules` in-worktree and wrote tests blind; 4 of 91 new assertions were wrong (`formatSignedPct` is 2-decimals so `+8.50%`≠`+8.5%`; ambiguous `getByText`→`getAllByText`; `useTradeContext` shows no loading on initial mount). The merge gate caught all four. ➜ Budget a fix pass for any item whose tests can't run in its worktree.
+
+➜ **Open follow-ups (outside the 7-item scope)**: `MarketProcessor`/`MarketContextReader` have no dedicated unit tests (covered only indirectly via existing executor tests); ExecutorAgent is 643 LOC vs the ~300 target (`_run_smoke_test`+`_dbg` still inline); `useTradeContext` has no initial-mount loading state; naming nits remain (`handleSort`→`sortBy`, `is*` booleans in `HyperliquidTerminalView`); git-lfs push will need an LFS-enabled remote.
+
+---
+
 ## Architecture — Unified agents / venue config (2026-03-15)
 
 ✗ **Agents (TA, Risk, Executor) were designed as the core decision layer but ended up Polymarket-only; HL became a second system (run_hl.py).** Plans/PRs did not state the requirement: "one set of agents, config to switch venue (Poly and/or HL)."
