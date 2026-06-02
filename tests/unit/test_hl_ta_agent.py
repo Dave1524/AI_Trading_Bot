@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -294,6 +295,131 @@ class TestHLTAAgent:
             global_config, _hl_config(["BTC"]), client, _strategy_config()
         )
         assert agent._get_cycle_interval_sec() == 1.0
+
+
+# --- Signal prioritization (Story 212 / AGT-02) ---
+
+
+def _signal(setup_id: str, confidence: float, side: Side = Side.LONG) -> Signal:
+    return Signal(
+        symbol="BTC",
+        side=side,
+        size=1.0,
+        confidence=confidence,
+        setup_id=setup_id,
+        exchange_ts=12345,
+    )
+
+
+def _mock_strategy(signal: Signal | None) -> MagicMock:
+    m = MagicMock()
+    m.on_bar.return_value = signal
+    return m
+
+
+class TestHLTASignalPrioritization:
+    def test_only_highest_confidence_published(self, global_config):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            global_config, _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        agent._strategies["BTC"] = [
+            _mock_strategy(_signal("hl_low", 0.6)),
+            _mock_strategy(_signal("hl_high", 0.9)),
+            _mock_strategy(_signal("hl_mid", 0.75)),
+        ]
+        ops.string_set(
+            hl_features("BTC"), json.dumps(_sample_features(3000)), ttl=None
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_signals("BTC")) == 1
+        _, fields = ops.stream_range(hl_signals("BTC"))[0]
+        assert fields["setup_id"] == "hl_high"
+        assert float(fields["confidence"]) == pytest.approx(0.9)
+
+    def test_tie_break_alphabetical_setup_id(self, global_config):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            global_config, _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        agent._strategies["BTC"] = [
+            _mock_strategy(_signal("hl_zzz", 0.8)),
+            _mock_strategy(_signal("hl_aaa", 0.8)),
+        ]
+        ops.string_set(
+            hl_features("BTC"), json.dumps(_sample_features(3100)), ttl=None
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_signals("BTC")) == 1
+        _, fields = ops.stream_range(hl_signals("BTC"))[0]
+        assert fields["setup_id"] == "hl_aaa"
+
+    def test_suppressed_signals_logged_at_info(self, global_config, caplog):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            global_config, _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        agent._strategies["BTC"] = [
+            _mock_strategy(_signal("hl_winner", 0.9)),
+            _mock_strategy(_signal("hl_loser", 0.6)),
+        ]
+        ops.string_set(
+            hl_features("BTC"), json.dumps(_sample_features(3200)), ttl=None
+        )
+        with caplog.at_level(logging.INFO, logger="polyscalper.agents.hl_ta"):
+            agent.run_cycle()
+        assert ops.stream_len(hl_signals("BTC")) == 1
+        suppression_records = [
+            r
+            for r in caplog.records
+            if r.name == "polyscalper.agents.hl_ta"
+            and r.levelno == logging.INFO
+            and "hl_loser" in r.getMessage()
+        ]
+        assert len(suppression_records) == 1
+        msg = suppression_records[0].getMessage()
+        assert "hl_loser" in msg  # suppressed setup_id
+        assert "hl_winner" in msg  # winning setup_id
+        assert "0.30" in msg  # confidence delta (0.9 - 0.6)
+
+    def test_single_signal_unchanged(self, global_config, caplog):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            global_config, _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        agent._strategies["BTC"] = [_mock_strategy(_signal("hl_solo", 0.7))]
+        ops.string_set(
+            hl_features("BTC"), json.dumps(_sample_features(3300)), ttl=None
+        )
+        with caplog.at_level(logging.INFO, logger="polyscalper.agents.hl_ta"):
+            agent.run_cycle()
+        assert ops.stream_len(hl_signals("BTC")) == 1
+        suppression_records = [
+            r
+            for r in caplog.records
+            if r.name == "polyscalper.agents.hl_ta" and r.levelno == logging.INFO
+        ]
+        assert suppression_records == []
+
+    def test_no_signals_no_publish(self, global_config):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            global_config, _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        agent._strategies["BTC"] = [
+            _mock_strategy(None),
+            _mock_strategy(None),
+        ]
+        ops.string_set(
+            hl_features("BTC"), json.dumps(_sample_features(3400)), ttl=None
+        )
+        agent.run_cycle()
+        assert ops.stream_len(hl_signals("BTC")) == 0
 
 
 # --- publish_signal ---

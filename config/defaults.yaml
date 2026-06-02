@@ -8,6 +8,8 @@ risk:
   consecutive_loss_cooldown_count: 5   # losses before cooldown
   consecutive_loss_cooldown_min: 15    # cooldown duration in minutes
   min_confidence_threshold: 0.58       # min aggregated confidence to trade
+  risk_feedback_threshold_delta: 0.02  # AGT-03: TA confidence-threshold nudge per Risk rejection
+  risk_feedback_threshold_cap: 0.10    # AGT-03: max raise above min_confidence_threshold
   drawdown_circuit_breaker: 0.05       # 5% 24h drawdown -> safe mode
   stale_data_threshold_sec: 30         # halt if data older than 30s
   max_exposure_pct: 0.10               # max 10% capital at risk simultaneously
@@ -137,7 +139,7 @@ narrative_agent:
   sentiment_temperature: 0.3               # low creativity for classification
   signal_ttl_sec: 90                       # 3x loop interval; stale signals expire
   enabled: true                            # can disable entire agent
-  narrative_min_trades_for_activation: 10
+  narrative_min_trades_for_activation: 5   # AGT-01: cold-start activation floor (was 10)
 
 # SPEC-004: Trader/Executor
 executor:

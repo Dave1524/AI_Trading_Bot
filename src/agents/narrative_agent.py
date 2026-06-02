@@ -124,7 +124,7 @@ class NarrativeDetectionAgent(BaseAgent):
 
     def _is_narrative_activated(self) -> bool:
         """Gate narrative execution by learner trade count and history activation."""
-        threshold = int(getattr(self._narrative_config, "narrative_min_trades_for_activation", 10))
+        threshold = int(getattr(self._narrative_config, "narrative_min_trades_for_activation", 5))
         try:
             history = self.redis_ops.list_range(learner_weights_history(), 0, -1)
             narrative_ever_active = any(
@@ -142,7 +142,13 @@ class NarrativeDetectionAgent(BaseAgent):
             if not raw:
                 return True
             health = json.loads(raw)
-            trade_count = int(health.get("last_update_trade_count", 0))
+            # AGT-01: prefer resolved_trade_count (advances every learner cycle from
+            # trade #1, so the gate can open at trade 5). Fall back to
+            # last_update_trade_count for health written by an older learner that
+            # predates this field — never more restrictive than before.
+            trade_count = int(
+                health.get("resolved_trade_count", health.get("last_update_trade_count", 0))
+            )
             return trade_count >= threshold
         except Exception:
             # Fail-open: unreadable health should not silently disable narrative analysis.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 from adapters.types import UnifiedSignal
 from agents.base import BaseAgent
@@ -24,11 +25,13 @@ from redis_layer.keys import (
     hl_executor_realized_pnl,
     hl_features,
     hl_risk_approved,
+    hl_risk_feedback,
 )
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
 from risk.hl_sizing import compute_size
 from strategy.base import Signal
+from strategy.feedback import FEEDBACK_TTL_SEC
 from venues.hyperliquid.adapters import HLSignalSource
 from venues.hyperliquid.config import HLConfig
 
@@ -190,6 +193,7 @@ class HLRiskAgent(BaseAgent):
                 signal.setup_id,
                 block_reason,
             )
+            self._write_feedback(symbol, "pre_trade_block", signal.confidence)
             self._metrics.increment("rejects_total")
             return
 
@@ -223,12 +227,14 @@ class HLRiskAgent(BaseAgent):
                     total_pnl,
                     cap,
                 )
+            self._write_feedback(symbol, "daily_loss", signal.confidence)
             self._metrics.increment("rejects_total")
             return
 
         size_usd = signal.size * ref_for_usd
         ps = self._risk_limits.check_position_size(size_usd, self._capital_usd)
         if not ps.approved:
+            self._write_feedback(symbol, "position_size", signal.confidence)
             self._metrics.increment("rejects_total")
             return
 
@@ -242,6 +248,7 @@ class HLRiskAgent(BaseAgent):
 
         exp = self._risk_limits.check_exposure(open_sizes, size_usd, self._capital_usd)
         if not exp.approved:
+            self._write_feedback(symbol, "exposure", signal.confidence)
             self._metrics.increment("rejects_total")
             return
 
@@ -260,6 +267,32 @@ class HLRiskAgent(BaseAgent):
         logger.debug(
             "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
         )
+
+    def _write_feedback(self, symbol: str, reason: str, confidence: float) -> None:
+        """Write one-way Risk → TA rejection feedback (Story 213 / AGT-03).
+
+        Writes the hl:risk:feedback:{symbol} hash {reason, confidence, ts_ms} and
+        sets a FEEDBACK_TTL_SEC (300s) TTL. Fail-safe: any error here is swallowed
+        so a feedback-write failure can never block or alter the reject path.
+        """
+        try:
+            key = hl_risk_feedback(symbol)
+            self.redis_ops.hash_set(
+                key,
+                {
+                    "reason": reason,
+                    "confidence": str(confidence),
+                    "ts_ms": str(int(time.time() * 1000)),
+                },
+            )
+            self.redis_ops.set_ttl(key, FEEDBACK_TTL_SEC)
+        except Exception:
+            logger.error(
+                "[hl_risk] feedback write failed symbol=%s reason=%s",
+                symbol,
+                reason,
+                exc_info=True,
+            )
 
     def _compute_open_mtm(self, positions: dict, mark_px: float) -> float:
         """Return total unrealized PnL across all open positions at mark_px."""

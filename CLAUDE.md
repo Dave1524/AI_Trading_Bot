@@ -64,6 +64,7 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `hl:bar_close:{symbol}` — pub/sub channel for M1 bar close notifications
 - `hl:signals:{symbol}` — Redis Stream of trading signals (strategy layer → risk)
 - `hl:risk_approved:{symbol}` — Redis Stream of risk-approved signals (HLRiskAgent → HLExecutorAgent)
+- `hl:risk:feedback:{symbol}` — one-way A2A feedback Risk → TA (hash `{reason, confidence, ts_ms}`, TTL 300s; HLRiskAgent writes on every reject, HLTAAgent reads at cycle start)
 - `hl:executor:positions` — JSON dict of open positions per symbol
 - `hl:executor:realized_pnl` — daily realized PnL in USD
 - `hl:trade_log:{trade_id}` — HL paper trade execution record (hash; mirrors Polymarket trade:log fields)
