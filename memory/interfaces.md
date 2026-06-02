@@ -1606,3 +1606,30 @@ python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config PATH] [--capi
 
 ## src/executor/market_processor.py  [2026-06-02 — issue #18]
 - `MarketProcessor._apply_liquidity_guard(market_id, market_ctx, size, settlement_start_ms) → float | None` (private) — per-market liquidity gate wired into `process_market` AFTER size resolution, BEFORE submit. Lenient when `market_ctx.liquidity is None` (returns `size` unchanged). Else runs `check_eligibility(market_ctx.liquidity, size, self._config.liquidity, market_id=market_id)`; on `not allowed` records an `executor:decisions` `skip_market` event with `reason="liquidity"` (+`extra={detail, available_liquidity_usd}`), writes settlement latency, and returns `None` to block. Never caps size (risk already applied the liquidity cap). Closes the issue-#18 cross-market leak: an illiquid market can no longer trade off the single global `risk:portfolio` approval derived from a different, liquid market. `process_market` signature unchanged.
+
+---
+
+## src/strategy/feedback.py  [2026-06-02 — Story 213 / AGT-03]
+`compute_feedback_threshold(base: float, delta: float, cap: float) → float` — pure stdlib helper for the Risk → TA confidence-threshold nudge. Returns `min(base + delta, base + cap)`; never raises. `base = config.risk.min_confidence_threshold`, `delta = config.risk.risk_feedback_threshold_delta`, `cap = config.risk.risk_feedback_threshold_cap`.
+- `FEEDBACK_TTL_SEC = 300` — TTL on the `hl:risk:feedback:{symbol}` hash. Fixed by the AC, lives in code (not config).
+- `FEEDBACK_WINDOW_SEC = 60` — "recent rejection" window; a rejection older than this no longer raises the threshold.
+
+## src/redis_layer/keys.py — hl_risk_feedback  [2026-06-02 — Story 213 / AGT-03]
+`hl_risk_feedback(symbol: str) → str` → `"hl:risk:feedback:{symbol}"`. Type `hash`; TTL 300s. KEY_REGISTRY entry `"hl:risk:feedback:{symbol}": "hash"` (registry count 43 → 44; `test_redis_keys.py::test_registry_count` bumped to 44). One-way A2A contract: WRITER `HLRiskAgent` writes `{reason, confidence, ts_ms}` on every reject; READER `HLTAAgent` reads at cycle start. TA never writes it; Risk never reads it.
+
+## src/config/schema.py — RiskConfig  [2026-06-02 — Story 213 / AGT-03]
+- `risk_feedback_threshold_delta: float = 0.02` — per-rejection confidence-threshold nudge.
+- `risk_feedback_threshold_cap: float = 0.10` — max raise above `min_confidence_threshold`.
+
+## src/agents/hl_ta_agent.py  [2026-06-02 — Stories 212 + 213]
+- AGT-02 (publication / cycle TAIL): when >1 strategy fires in a cycle, only the highest-confidence signal is published to `hl:signals:{symbol}`. Ranking `sorted(signals, key=lambda s: (-s.confidence, s.setup_id))` (confidence desc, `setup_id` asc — deterministic tie-break). Suppressed signals logged at INFO with strategy + confidence delta. `signals_total` still counts every firing signal; only publication is gated. Private: `_select_top_signal`, `_publish`.
+- AGT-03 (cycle HEAD): `run_cycle` reads `hl_risk_feedback(symbol)` per symbol; within `FEEDBACK_WINDOW_SEC` of a rejection the effective confidence threshold is raised via `compute_feedback_threshold`. Sub-threshold signals are dropped BEFORE the `signals_total` increment and BEFORE the AGT-02 prioritization. Private: `_read_feedback_threshold`. Reads `self.config.risk` (BaseAgent stores config as `self.config`, never `self._config`).
+
+## src/agents/hl_risk_agent.py  [2026-06-02 — Story 213 / AGT-03]
+- On every rejection (`pre_trade_block` / `daily_loss` / `position_size` / `exposure`), `_write_feedback(symbol, reason, confidence)` writes the `hl_risk_feedback(symbol)` hash `{reason, confidence, ts_ms}` then sets TTL 300s. Wrapped in try/except — a feedback-write failure can never block the reject path. Approval path writes nothing.
+
+## src/agents/learner_agent.py  [2026-06-02 — Story 211 / AGT-01]
+- `learner:health` JSON now carries `resolved_trade_count` — cumulative count of filled, non-ABSTAIN trade logs (same predicate as `weight_updater._win_rate`). Emitted on EVERY `run_cycle` (read-modify-write of `learner:health`) BEFORE the no-logs early-return, so it advances from trade #1 — unlike `last_update_trade_count`, which only moves at the 50-trade weight-update boundary. Threaded into all `_write_health` call sites via new private kwarg `resolved_trade_count: int = 0`.
+
+## src/agents/narrative_agent.py  [2026-06-02 — Story 211 / AGT-01]
+- `_is_narrative_activated()` gates on `learner:health.resolved_trade_count` (fallback to `last_update_trade_count` for health written by an older learner) vs `config.narrative_agent.narrative_min_trades_for_activation` (default lowered 10 → 5; config-driven, not hard-coded). Fail-open preserved (returns `True` on missing/unreadable health).

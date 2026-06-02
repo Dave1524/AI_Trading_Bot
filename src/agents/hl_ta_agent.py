@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 from agents.base import BaseAgent
 from agents.concerns import (
@@ -16,7 +17,7 @@ from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
-from redis_layer.keys import hl_features
+from redis_layer.keys import hl_features, hl_risk_feedback
 from strategy import (
     BreakoutStrategy,
     MeanReversionStrategy,
@@ -24,6 +25,7 @@ from strategy import (
     TrendContinuationStrategy,
     publish_signal,
 )
+from strategy.feedback import FEEDBACK_WINDOW_SEC, compute_feedback_threshold
 from venues.hyperliquid.config import HLConfig
 
 logger = logging.getLogger("polyscalper.agents.hl_ta")
@@ -136,39 +138,79 @@ class HLTAAgent(BaseAgent):
                 continue
 
             self._last_processed_ts[symbol] = updated_ts
-            self._evaluate_strategies(symbol, features)
 
-    def _evaluate_strategies(self, symbol: str, features: dict) -> None:
-        """Run all strategies for a symbol; publish signals for those that fire."""
+            # Story 213 (AGT-03): read Risk → TA feedback at cycle start and derive
+            # the effective confidence threshold for this symbol this cycle.
+            threshold = self._read_feedback_threshold(symbol)
+            self._evaluate_strategies(symbol, features, threshold)
+
+    def _read_feedback_threshold(self, symbol: str) -> float:
+        """Derive the effective confidence threshold from Risk → TA feedback.
+
+        Story 213 (AGT-03). Reads the hl:risk:feedback:{symbol} hash. The base is
+        ``self.config.risk.min_confidence_threshold``. If a rejection landed within
+        the last FEEDBACK_WINDOW_SEC (60s), the base is raised by one config delta
+        (bounded by the config cap) via ``compute_feedback_threshold``; otherwise the
+        base is returned unchanged.
+
+        Fail-safe: an empty hash or a malformed ``ts_ms`` returns the base.
+        """
+        base = self.config.risk.min_confidence_threshold
+        feedback = self.redis_ops.hash_get(hl_risk_feedback(symbol))
+        if not feedback:
+            return base
+        try:
+            ts_ms = int(feedback["ts_ms"])
+        except (KeyError, ValueError, TypeError):
+            return base
+        if (int(time.time() * 1000) - ts_ms) <= FEEDBACK_WINDOW_SEC * 1000:
+            return compute_feedback_threshold(
+                base,
+                delta=self.config.risk.risk_feedback_threshold_delta,
+                cap=self.config.risk.risk_feedback_threshold_cap,
+            )
+        return base
+
+    def _evaluate_strategies(
+        self, symbol: str, features: dict, threshold: float
+    ) -> None:
+        """Run all strategies for a symbol; publish only the top-confidence signal.
+
+        When more than one strategy fires in a cycle, the signals are ranked and
+        only the winner is published to hl:signals:{symbol}; each suppressed
+        signal is logged at INFO with its setup_id, the winner's setup_id, and
+        the confidence delta. This gives downstream Risk a single, unambiguous
+        setup per symbol per cycle (Story 212 / AGT-02).
+        """
         strategies = self._strategies.get(symbol, [])
         if not strategies:
             return
 
         ref_px: float = features.get("mark_px") or features.get("oracle_px") or 1.0
 
+        # Collect all firing signals first; publication is gated to the winner.
+        fired: list[Signal] = []
         for strategy in strategies:
             try:
                 signal: Signal | None = strategy.on_bar(features)
                 if signal is None:
                     continue
 
+                # --- Story 213 (AGT-03) confidence gate ---------------------
+                # Risk → TA back-pressure: drop signals below the (possibly
+                # feedback-raised) threshold before publication. A dropped signal
+                # is NOT counted in signals_total and never reaches the Story 212
+                # prioritization path below.
+                if signal.confidence < threshold:
+                    continue
+                # -----------------------------------------------------------
+
                 assert self._metrics is not None
                 self._metrics.increment("signals_total")
 
                 # Enrich signal with reference price (no sizing — that's Phase 4 Risk agent)
                 signal.price = ref_px
-
-                # Publish to Redis stream
-                publish_signal(self.redis_ops, signal)
-
-                logger.debug(
-                    "Signal: symbol=%s setup=%s side=%s confidence=%.2f price=%.2f",
-                    signal.symbol,
-                    signal.setup_id,
-                    signal.side.value,
-                    signal.confidence,
-                    ref_px,
-                )
+                fired.append(signal)
 
             except Exception:
                 logger.error(
@@ -177,6 +219,51 @@ class HLTAAgent(BaseAgent):
                     symbol,
                     exc_info=True,
                 )
+
+        if not fired:
+            return
+
+        if len(fired) == 1:
+            self._publish(fired[0], ref_px)
+            return
+
+        winner, suppressed = self._select_top_signal(fired)
+        self._publish(winner, ref_px)
+        for sig in suppressed:
+            logger.info(
+                "Signal suppressed: symbol=%s setup=%s confidence=%.2f "
+                "lost to setup=%s confidence=%.2f delta=%.2f",
+                sig.symbol,
+                sig.setup_id,
+                sig.confidence,
+                winner.setup_id,
+                winner.confidence,
+                winner.confidence - sig.confidence,
+            )
+
+    def _select_top_signal(
+        self, signals: list[Signal]
+    ) -> tuple[Signal, list[Signal]]:
+        """Return (winner, suppressed). Rank by confidence desc, then setup_id asc.
+
+        Deterministic and reproducible across runs (tie-break by setup_id
+        alphabetical). Precondition: len(signals) >= 1. Does not mutate the
+        input list.
+        """
+        ranked = sorted(signals, key=lambda s: (-s.confidence, s.setup_id))
+        return ranked[0], ranked[1:]
+
+    def _publish(self, signal: Signal, ref_px: float) -> None:
+        """Publish the winning signal to the stream and emit the debug trace."""
+        publish_signal(self.redis_ops, signal)
+        logger.debug(
+            "Signal: symbol=%s setup=%s side=%s confidence=%.2f price=%.2f",
+            signal.symbol,
+            signal.setup_id,
+            signal.side.value,
+            signal.confidence,
+            ref_px,
+        )
 
     def _cleanup(self) -> None:
         """Stop heartbeat; no other resources to release."""

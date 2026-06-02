@@ -7,8 +7,13 @@ from redis_layer.keys import learner_health, learner_weights_history
 
 
 def test_narrative_activation_uses_config_threshold(redis_client, redis_ops, default_config):
+    # AGT-01: default activation threshold is now 5 (was 10). The gate falls back
+    # to last_update_trade_count when resolved_trade_count is absent, so a count of
+    # 5 meets the threshold and activates; 4 stays gated.
     agent = NarrativeDetectionAgent(default_config, redis_client)
     redis_ops.string_set(learner_health(), json.dumps({"last_update_trade_count": 5}))
+    assert agent._is_narrative_activated() is True
+    redis_ops.string_set(learner_health(), json.dumps({"last_update_trade_count": 4}))
     assert agent._is_narrative_activated() is False
 
 
@@ -37,6 +42,31 @@ def test_narrative_activation_halving_floor_is_five(redis_client, redis_ops, def
     )
     redis_ops.string_set(learner_health(), json.dumps({"last_update_trade_count": 5}))
     assert agent._is_narrative_activated() is True
+
+
+def test_narrative_activates_within_five_trades_cold_session(
+    redis_client, redis_ops, default_config
+):
+    """AGT-01: on a fresh session (empty weights history) the gate opens at the
+    cumulative resolved-trade count of 5, even though last_update_trade_count is
+    still 0 (it only advances at the 50-trade weight-update boundary).
+
+    This is the AC-1 evidence: narrative activates within the first 5 trades.
+    """
+    # Cold session: no learner:weights:history entries -> no halving, full threshold.
+    redis_ops.string_set(
+        learner_health(),
+        json.dumps({"resolved_trade_count": 5, "last_update_trade_count": 0}),
+    )
+    agent = NarrativeDetectionAgent(default_config, redis_client)
+    assert agent._is_narrative_activated() is True
+
+    # Boundary: one resolved trade short must stay gated.
+    redis_ops.string_set(
+        learner_health(),
+        json.dumps({"resolved_trade_count": 4, "last_update_trade_count": 0}),
+    )
+    assert agent._is_narrative_activated() is False
 
 
 def test_run_cycle_returns_early_when_not_activated(

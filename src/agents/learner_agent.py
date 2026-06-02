@@ -16,7 +16,7 @@ from config.overrides import apply_overrides
 from config.schema import GlobalConfig
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
-from contracts import LearnerWeights
+from contracts import LearnerWeights, TradeOutcome
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
     learner_weights_current,
@@ -122,6 +122,25 @@ class MetaLearnerAgent(BaseAgent):
             with self.latency_writer.track_stage(cycle_id, "learner_agent", "backtesting"):
                 since = now_timestamp() - LOOKBACK_SEC
                 logs = get_trade_logs_since(self.redis_ops, since, max_keys=500)
+
+            # AGT-01: emit a cumulative resolved-trade counter on EVERY cycle so the
+            # narrative activation gate has a signal that advances from trade #1.
+            # (last_update_trade_count only moves at the 50-trade weight-update
+            # boundary; on a cold session no other health field advances before
+            # trade 50, so a threshold-only change would be a no-op.) Resolved =
+            # filled, non-ABSTAIN — same predicate as weight_updater._win_rate.
+            # Read-modify-write merges only this field into learner:health so the
+            # no-update path (trades 1-49) still advances it without disturbing
+            # baseline_win_rate / frozen / last_update_trade_count.
+            resolved_count = sum(
+                1 for t in logs if t.filled and t.outcome != TradeOutcome.ABSTAIN
+            )
+            existing_health = self._read_health()
+            existing_health["resolved_trade_count"] = resolved_count
+            existing_health.setdefault("agent", "learner")
+            existing_health["timestamp"] = now_timestamp()
+            self.redis_ops.string_set(learner_health(), json.dumps(existing_health))
+
             if not logs:
                 return
 
@@ -135,6 +154,7 @@ class MetaLearnerAgent(BaseAgent):
                         baseline_win_rate=health.get("baseline_win_rate", 0.53),
                         frozen=False,
                         last_update_trade_count=health.get("last_update_trade_count", 0),
+                        resolved_trade_count=resolved_count,
                     )
                 return
 
@@ -149,6 +169,7 @@ class MetaLearnerAgent(BaseAgent):
                     frozen=True,
                     last_update_trade_count=health.get("last_update_trade_count", 0),
                     reason="circuit_breaker",
+                    resolved_trade_count=resolved_count,
                 )
                 return
 
@@ -199,6 +220,7 @@ class MetaLearnerAgent(BaseAgent):
                     last_update_trade_count=new_last,
                     regime=regime,
                     extra=extra,
+                    resolved_trade_count=resolved_count,
                 )
         except Exception as e:
             logger.error("[learner] Cycle error: %s", e)
@@ -230,11 +252,18 @@ class MetaLearnerAgent(BaseAgent):
         reason: str | None = None,
         regime: str | None = None,
         extra: dict | None = None,
+        resolved_trade_count: int = 0,
     ) -> None:
+        # AGT-01: resolved_trade_count is a cumulative count of resolved trades
+        # (filled, non-ABSTAIN) that advances from trade #1 — unlike
+        # last_update_trade_count, which only moves at the learning_update_interval
+        # (50-trade) weight-update boundary. The narrative activation gate reads it
+        # so it can open within the first 5 trades of a cold session.
         payload = {
             "baseline_win_rate": baseline_win_rate,
             "frozen": frozen,
             "last_update_trade_count": last_update_trade_count,
+            "resolved_trade_count": resolved_trade_count,
             "timestamp": now_timestamp(),
             "agent": "learner",
         }

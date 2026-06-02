@@ -11,6 +11,11 @@ class RiskConfig:
     consecutive_loss_cooldown_count: int = 5
     consecutive_loss_cooldown_min: int = 15
     min_confidence_threshold: float = 0.58
+    # Story 213 (AGT-03): Risk → TA feedback loop. On a Risk rejection, TA raises
+    # its effective confidence threshold by this delta (per rejection), hard-capped
+    # so it never exceeds min_confidence_threshold + risk_feedback_threshold_cap.
+    risk_feedback_threshold_delta: float = 0.02
+    risk_feedback_threshold_cap: float = 0.10
     drawdown_circuit_breaker: float = 0.05
     stale_data_threshold_sec: int = 30
     max_exposure_pct: float = 0.10  # max 10% capital at risk simultaneously
@@ -211,7 +216,9 @@ class NarrativeAgentConfig:
     sentiment_temperature: float = 0.3      # Low creativity for classification
     signal_ttl_sec: int = 90                # 3x loop interval; stale signals expire
     enabled: bool = True                    # Can disable entire agent
-    narrative_min_trades_for_activation: int = 10
+    # AGT-01: cold-start activation floor — narrative may run after this many
+    # cumulative resolved trades (default 5; was 10). Kept in sync with YAML.
+    narrative_min_trades_for_activation: int = 5
 
 
 @dataclass

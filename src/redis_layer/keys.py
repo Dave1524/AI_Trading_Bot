@@ -192,6 +192,15 @@ def hl_risk_approved(symbol: str) -> str:
     return f"hl:risk_approved:{symbol}"
 
 
+def hl_risk_feedback(symbol: str) -> str:
+    """Hash: one-way A2A feedback Risk → TA. {reason, confidence, ts_ms}; TTL 300s.
+
+    Writer: HLRiskAgent (on every reject). Reader: HLTAAgent (at cycle start).
+    One-way only — TA never writes it, Risk never reads it.
+    """
+    return f"hl:risk:feedback:{symbol}"
+
+
 def hl_executor_realized_pnl() -> str:
     """String: daily realized PnL in USD (written by HLExecutorAgent)."""
     return "hl:executor:realized_pnl"
@@ -253,6 +262,7 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:circuit_breaker:state": "hash",
     "hl:signals:{symbol}": "stream",
     "hl:risk_approved:{symbol}": "stream",
+    "hl:risk:feedback:{symbol}": "hash",
     "hl:executor:realized_pnl": "string",
     "hl:executor:positions": "string",
     "hl:trade_log:{trade_id}": "hash",
