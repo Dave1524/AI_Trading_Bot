@@ -11,6 +11,7 @@ from typing import Any
 
 import pandas as pd
 
+from config.overrides import apply_overrides
 from config.schema import GlobalConfig
 from contracts import CostModelOutput, LiquidityCheckResult, LiquiditySnapshot
 from contracts.enums import MarketState
@@ -218,6 +219,7 @@ class TechnicalAnalystAgent(BaseAgent):
         htf_max_points: int,
         htf_bias_cache: dict[str, float],
     ) -> None:
+        config = apply_overrides(self.config, self.redis_ops)
         for market_id in cycle_market_ids:
             self._markets_processed_this_cycle += 1
             try:
@@ -280,6 +282,7 @@ class TechnicalAnalystAgent(BaseAgent):
                     prices_series,
                     price_series,
                     daily_trades_today,
+                    config,
                 )
             except Exception as e:
                 logger.exception("[TA] Error for market %s: %s", market_id, e)
@@ -451,8 +454,13 @@ class TechnicalAnalystAgent(BaseAgent):
         prices_series: pd.Series,
         price_series: list[tuple[float, float]],
         daily_trades_today: int,
+        config: GlobalConfig,
     ) -> None:
-        """Read odds/liquidity for one market, run hypotheses + playbook or baseline TA, write signal to Redis."""
+        """Read odds/liquidity for one market, run hypotheses + playbook or baseline TA, write signal to Redis.
+
+        `config` is the per-cycle strategist-override-applied config (see config/overrides.py);
+        read playbook/risk params from it, not from self.config, so live overrides take effect.
+        """
         # AC-M-01: apply per-market calibration before contrarian/playbook logic
         calibration_bucket, sample_count, ta_probability = self._apply_calibration(market_id, ta_probability)
 
@@ -507,7 +515,7 @@ class TechnicalAnalystAgent(BaseAgent):
                 result: LiquidityCheckResult = check_eligibility(
                     snapshot,
                     order_size_usd=100.0,
-                    liquidity_config=self.config.liquidity,
+                    liquidity_config=config.liquidity,
                     market_id=market_id,
                 )
                 fill_prob = 1.0 if result.allowed else 0.0
@@ -537,7 +545,7 @@ class TechnicalAnalystAgent(BaseAgent):
             price_series=price_series,
             liquidity_snapshot=snapshot,
         )
-        hypothesis_results = evaluate_hypotheses_from_config(hypothesis_input, self.config)
+        hypothesis_results = evaluate_hypotheses_from_config(hypothesis_input, config)
         volume_series: list[float] | None = None  # Pipeline does not provide volume yet
         playbook_signal = try_playbook_signal(
             market_id=market_id,
@@ -547,7 +555,7 @@ class TechnicalAnalystAgent(BaseAgent):
             fill_prob=fill_prob,
             market_odds=mid,
             daily_trades_today=daily_trades_today,
-            config=self.config,
+            config=config,
             price_series=price_series if price_series else None,
             volume_series=volume_series,
             ta_probability=adj_prob,
@@ -570,7 +578,7 @@ class TechnicalAnalystAgent(BaseAgent):
                     )
                     return
 
-                min_entry_odds_distance = getattr(self.config.playbook, "min_entry_odds_distance", 0.04)
+                min_entry_odds_distance = getattr(config.playbook, "min_entry_odds_distance", 0.04)
                 if abs(mid - 0.5) < min_entry_odds_distance:
                     logger.info(
                         "event=signal_abstain reason=baseline_mid_market market_id=%s market_odds=%.4f min_distance=%.4f",

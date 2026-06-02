@@ -7,6 +7,7 @@ import logging
 import os
 import time
 
+from config.overrides import apply_overrides
 from config.schema import GlobalConfig
 from contracts import LiquiditySnapshot, RiskPortfolioState, StrategySignal
 from redis_layer.client import RedisClient
@@ -206,6 +207,7 @@ class RiskManagerAgent(BaseAgent):
             self._vetoed_this_cycle = 1
             self._log_cycle_complete()
             return
+        config = apply_overrides(self.config, self.redis_ops)
         evaluated = False
         with self.latency_writer.track_stage(cycle_id, "risk_agent", "eligibility_check"):
             for market_id in cycle_market_ids:
@@ -230,7 +232,7 @@ class RiskManagerAgent(BaseAgent):
                         capital_usd=self._capital_usd,
                         open_positions=open_positions,
                         now_ts=now_ts,
-                        config=self.config,
+                        config=config,
                     )
                     if state.reason == "drawdown_circuit_breaker":
                         LogAlertSender().send(

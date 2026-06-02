@@ -12,6 +12,7 @@ import time
 
 from agents.base import BaseAgent
 from agents.concerns import HeartbeatPublisher, SafeStateManager
+from config.overrides import apply_overrides
 from config.schema import GlobalConfig
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
@@ -137,9 +138,11 @@ class MetaLearnerAgent(BaseAgent):
                     )
                 return
 
+            config = apply_overrides(self.config, self.redis_ops)
+
             # Circuit breaker check (AC-06)
             baseline_wr = health.get("baseline_win_rate", 0.53)
-            if should_revert(logs[-100:], baseline_wr, self.config):
+            if should_revert(logs[-100:], baseline_wr, config):
                 self._revert_weights(current)
                 self._write_health(
                     baseline_win_rate=baseline_wr,
@@ -152,12 +155,12 @@ class MetaLearnerAgent(BaseAgent):
             # Weight update (AC-04) with regime awareness
             with self.latency_writer.track_stage(cycle_id, "learner_agent", "weight_calibration"):
                 last_n = health.get("last_update_trade_count", 0)
-                result, new_last = compute_weight_update(current, logs, self.config, last_n, regime=regime)
+                result, new_last = compute_weight_update(current, logs, config, last_n, regime=regime)
             if result is not None:
                 self.redis_ops.hash_set(learner_weights_current(), result.to_redis_hash())
                 self._append_history(result, trigger="weight_update")
-                if getattr(self.config.learning, "per_setup_weights_enabled", True):
-                    per_setup_updates = compute_per_setup_weight_updates(current, logs, self.config)
+                if getattr(config.learning, "per_setup_weights_enabled", True):
+                    per_setup_updates = compute_per_setup_weight_updates(current, logs, config)
                     for setup_id, setup_weights in per_setup_updates.items():
                         try:
                             self.redis_ops.hash_set(
@@ -171,13 +174,13 @@ class MetaLearnerAgent(BaseAgent):
                                 e,
                             )
                 if getattr(
-                    self.config.learning,
+                    config.learning,
                     "cost_model_slippage_validation_enabled",
                     True,
                 ):
                     try:
                         from edge_model.slippage_validation import validate_slippage_assumptions
-                        validate_slippage_assumptions(logs, self.config)
+                        validate_slippage_assumptions(logs, config)
                     except Exception as e:
                         logger.warning("[learner] Slippage validation failed: %s", e)
 

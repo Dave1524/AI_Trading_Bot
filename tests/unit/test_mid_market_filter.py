@@ -210,6 +210,7 @@ class TestTaAgentAbstainsWhenNoHypothesis:
                 prices_series=prices,
                 price_series=price_series,
                 daily_trades_today=0,
+                config=agent.config,
             )
 
         key = signal_ta(market_id)
