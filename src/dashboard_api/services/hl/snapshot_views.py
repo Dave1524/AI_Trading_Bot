@@ -17,21 +17,30 @@ from dashboard_api.services.hl._safe import safe_float
 
 
 def current_position(
-    symbol: str, mark_price: float | None, trades: list[dict[str, Any]]
+    symbol: str,
+    mark_price: float | None,
+    position_record: dict[str, Any] | None,
+    now_ms: int,
 ) -> dict[str, Any] | None:
-    if not trades:
+    """Shape the executor's open-position record into the wire position view.
+
+    ``position_record`` is the authoritative entry from ``hl:executor:positions``
+    (``{"side", "size", "entry_px"}``); None / missing fields ⇒ flat (no position).
+    """
+    if not position_record:
         return None
-    latest = trades[0]
-    entry_price = latest["fillPrice"]
-    side = latest["side"]
-    size = latest["size"]
-    mark = mark_price or entry_price
+    entry_price = safe_float(position_record.get("entry_px"))
+    size = safe_float(position_record.get("size"))
+    side = str(position_record.get("side", "")).lower()
+    if not entry_price or size is None or not side:
+        return None
     direction = 1 if side in {"buy", "long"} else -1
+    mark = mark_price if mark_price is not None else entry_price
     unrealized = (mark - entry_price) * size * direction
     notional = abs(mark * size)
     leverage = 1.0
     margin_used = notional / leverage if leverage else notional
-    pnl_pct = ((mark - entry_price) / entry_price) * 100.0 * direction if entry_price else 0.0
+    pnl_pct = ((mark - entry_price) / entry_price) * 100.0 * direction
     return {
         "symbol": symbol,
         "side": "long" if direction > 0 else "short",
@@ -42,8 +51,8 @@ def current_position(
         "unrealizedPnlPct": pnl_pct,
         "marginUsedUsd": margin_used,
         "leverage": leverage,
-        "lastUpdated": latest["timestamp"],
-        "source": "hl_trade_log",
+        "lastUpdated": now_ms,
+        "source": "hl_executor_positions",
     }
 
 

@@ -165,6 +165,12 @@ def _seed_hl_data(ops: RedisOperations) -> None:
             "rejects_total": "0",
         },
     )
+    # Distinct from the trade-log fill_px (65200) so tests prove the position is
+    # sourced from authoritative executor state, not the trade log.
+    ops.string_set(
+        "hl:executor:positions",
+        json.dumps({"BTC": {"side": "LONG", "size": 0.1, "entry_px": 64000.0}}),
+    )
     ops.string_set("system:data_stale", "0")
     ops.string_set("hl:kill_switch", "0")
 
@@ -183,6 +189,8 @@ def test_hl_bootstrap_normalizes_snapshot(redis_ops):
     assert data["orderBook"]["bids"][0]["price"] == 65249.5
     assert data["signals"]["setupId"] == "hl_trend_continuation"
     assert data["position"]["side"] == "long"
+    assert data["position"]["entryPrice"] == 64000.0  # from hl:executor:positions, not trade log
+    assert data["position"]["source"] == "hl_executor_positions"
     assert data["systemStatus"]["automationStatus"] == "active"
 
 

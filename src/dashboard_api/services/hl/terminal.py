@@ -22,7 +22,7 @@ from fastapi import HTTPException
 
 from dashboard_api.hl_remote_info import HLRemoteInfo
 from dashboard_api.models.hl_terminal_models import HLSnapshotResponse
-from dashboard_api.services.hl import fills, order_book, snapshot_views, status
+from dashboard_api.services.hl import fills, order_book, positions, snapshot_views, status
 from dashboard_api.services.hl._safe import safe_float, safe_int
 from dashboard_api.services.hl.manual_orders import list_orders
 from dashboard_api.services.hl.status import HL_FEATURE_STALE_MS, HL_STALE_SIGNAL_AGE_SEC
@@ -154,7 +154,8 @@ def build_snapshot(
     display_price = rest_mid if rest_mid is not None else rest_mid_fallback or oracle_px or mark_px
     trades, fill_counts = fills.scan_trade_logs(ops, symbol, limit=25)
     recent_trades = order_book.load_recent_trades(ops, symbol)
-    position = snapshot_views.current_position(symbol, display_price or mark_px, trades)
+    open_position = positions.load_open_position(ops, symbol)
+    position = snapshot_views.current_position(symbol, display_price or mark_px, open_position, now_ms)
     signals = _latest_signal(ops, symbol, feature_snapshot, now_ms)
     metrics = status.load_monitoring_metrics(ops)
     terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)
