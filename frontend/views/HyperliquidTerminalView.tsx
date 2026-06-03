@@ -90,8 +90,8 @@ export function HyperliquidTerminalView() {
       />
       <PositionCard
         position={position}
-        flattenDisabled={halted || ticket.ticketStatus.kind === 'pending'}
-        onFlatten={(side, size) => void ticket.flatten(side, size, position?.leverage ?? 1)}
+        closeDisabled={halted || ticket.ticketStatus.kind === 'pending'}
+        onClosePosition={(side, size) => void ticket.closePosition(side, size, position?.leverage ?? 1)}
         className={mobileVis('position')}
       />
       <div className="grid flex-1 gap-4 xl:grid-cols-[minmax(0,7fr)_minmax(260px,3fr)_minmax(260px,2fr)]">

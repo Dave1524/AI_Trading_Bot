@@ -18,7 +18,7 @@ vi.mock('../hooks/useOrderTicket', () => ({
     setTicketState: vi.fn(),
     ticketStatus: { kind: 'idle', message: 'Paper mode is active.' },
     submitOrder: vi.fn(),
-    flatten: vi.fn(),
+    closePosition: vi.fn(),
   })),
 }))
 vi.mock('../hooks/useHaltReset', () => ({
