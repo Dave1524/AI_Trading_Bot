@@ -1,6 +1,5 @@
 """E2E: Paper trading volume and win rate (Phase 5 gates 3, 4)."""
 
-import random
 import time
 
 import pytest
@@ -15,6 +14,7 @@ from contracts import (
 from redis_layer.keys import (
     learner_weights_current,
     market_odds,
+    paper_position,
     risk_portfolio,
     signal_ta,
     system_data_stale,
@@ -39,9 +39,9 @@ def _seed_pipeline(redis_ops: RedisOperations, market_id: str, probability: floa
         direction="YES",
         probability=probability,
         confidence=0.70,
-        expected_edge_bps=100.0,
+        expected_edge_bps=300.0,
         expected_cost_bps=50.0,
-        ev_after_costs_bps=50.0,
+        ev_after_costs_bps=250.0,  # > playbook.min_edge_buffer_bps (200) -> consumption passes
         expected_fill_prob=0.85,
         time_horizon_sec=300,
         invalidations=InvalidationRules(),
@@ -87,10 +87,15 @@ class TestPaperTrading:
         agent = ExecutorAgent(config=default_config, redis_client=redis_client)
         agent._initialize()
         agent.run_cycle()   # entry cycle: entry_odds = 0.60 per market
-        # Re-seed odds higher before settlement so YES trades win
+        # settle_paper_trade holds a winning position (pnl > 0) until its time
+        # horizon is reached (rule 2). Re-seed odds higher AND age each position
+        # past the seeded time_horizon_sec (300) so the +8.3% move settles as a
+        # realized WIN this cycle instead of staying open.
+        aged_entry_time = time.time() - 301  # > _seed_pipeline time_horizon_sec (300)
         for mid in market_ids:
             _seed_odds(redis_ops, mid, mid=0.65)
-        agent.run_cycle()   # settlement cycle: current_mid = 0.65 → WIN
+            redis_ops.hash_set(paper_position(mid), {"entry_time": str(aged_entry_time)})
+        agent.run_cycle()   # settlement cycle: horizon reached, current_mid = 0.65 → WIN
         keys = redis_ops.keys_scan("trade:log:*", count=600)
         assert len(keys) >= 500
         wins = 0

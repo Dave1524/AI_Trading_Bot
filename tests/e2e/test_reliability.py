@@ -38,9 +38,9 @@ def _seed_pipeline(redis_ops: RedisOperations, market_id: str) -> None:
         direction="YES",
         probability=0.60,
         confidence=0.70,
-        expected_edge_bps=100.0,
+        expected_edge_bps=300.0,
         expected_cost_bps=50.0,
-        ev_after_costs_bps=50.0,
+        ev_after_costs_bps=250.0,  # > playbook.min_edge_buffer_bps (200) -> consumption passes
         expected_fill_prob=0.85,
         time_horizon_sec=300,
         invalidations=InvalidationRules(),

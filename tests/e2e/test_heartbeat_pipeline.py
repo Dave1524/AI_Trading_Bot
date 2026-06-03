@@ -7,6 +7,7 @@ import pytest
 import fakeredis
 
 from agents.base import BaseAgent
+from agents.concerns.heartbeat import HeartbeatPublisher
 from contracts.enums import AgentStatus
 from config.schema import GlobalConfig
 from redis_layer.client import RedisClient
@@ -14,21 +15,57 @@ from redis_layer.keys import system_health
 
 
 class HeartbeatTestAgent(BaseAgent):
+    """Minimal agent wired with the HeartbeatPublisher concern.
+
+    BaseAgent no longer publishes heartbeats itself — each agent composes a
+    HeartbeatPublisher and drives it from its lifecycle hooks (see e.g.
+    MetaLearnerAgent). This stub mirrors that wiring so the e2e assertion
+    exercises the real publish path.
+    """
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.cycles_run = 0
         self.max_cycles = 2
+        sys_cfg = self.config.system
+        self._heartbeat = HeartbeatPublisher(
+            agent_name=self.name,
+            redis_ops=self.redis_ops,
+            status_callback=lambda: self._status,
+            interval_sec=sys_cfg.heartbeat_interval_sec,
+            ttl_sec=sys_cfg.heartbeat_ttl_sec,
+        )
 
     def _initialize(self):
-        pass
+        self._heartbeat.start()
+
+    def _run_loop(self):
+        while self._running and not self._shutdown_event.is_set():
+            self.run_cycle()
+        self._await_first_heartbeat()
 
     def run_cycle(self):
         self.cycles_run += 1
         if self.cycles_run >= self.max_cycles:
             self._running = False
 
+    def _await_first_heartbeat(self, timeout: float = 2.0):
+        """Block until the heartbeat thread has published once.
+
+        The publisher writes on a daemon timer; the bounded cycles can finish
+        and _cleanup can stop the publisher before its first write, racing the
+        assertion. This is the e2e analog of the _wait_for_writes helper in the
+        HeartbeatPublisher unit tests.
+        """
+        deadline = time.time() + timeout
+        key = system_health(self.name)
+        while time.time() < deadline:
+            if self.redis_ops.string_get(key) is not None:
+                return
+            time.sleep(0.005)
+
     def _cleanup(self):
-        pass
+        self._heartbeat.stop()
 
 
 AGENT_NAMES = ["data_pipeline", "ta_agent", "risk_manager", "executor", "narrative", "learner"]
