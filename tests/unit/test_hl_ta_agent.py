@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -21,7 +22,13 @@ from config.loader import load_config
 from config.schema import RedisConfig
 from domain.types import Side
 from redis_layer.client import RedisClient
-from redis_layer.keys import hl_features, hl_signals, system_data_stale
+from redis_layer.keys import (
+    hl_executor_positions,
+    hl_features,
+    hl_risk_feedback,
+    hl_signals,
+    system_data_stale,
+)
 from redis_layer.operations import RedisOperations
 from strategy.base import Signal, publish_signal
 from redis_layer.stream_utils import exclusive_stream_start
@@ -295,6 +302,288 @@ class TestHLTAAgent:
             global_config, _hl_config(["BTC"]), client, _strategy_config()
         )
         assert agent._get_cycle_interval_sec() == 1.0
+
+
+# --- Contrarian-direction threshold rule (Story 223 / AGT-06) ---
+
+
+def _contrarian_config(
+    *, base: float = 0.58, contrarian_delta: float = 0.05, feedback_delta: float = 0.02
+):
+    """GlobalConfig with explicit base / contrarian / feedback deltas for 223 tests."""
+    cfg = load_config()
+    cfg.risk.min_confidence_threshold = base
+    cfg.risk.contrarian_signal_delta = contrarian_delta
+    cfg.risk.risk_feedback_threshold_delta = feedback_delta
+    cfg.risk.risk_feedback_threshold_cap = 0.10
+    return cfg
+
+
+def _seed_open_position(ops: RedisOperations, symbol: str, side: str) -> None:
+    """Write hl:executor:positions JSON with one open position for `symbol`."""
+    ops.string_set(
+        hl_executor_positions(),
+        json.dumps({symbol: {"side": side, "size": 1.0, "entry_px": 50000.0}}),
+        ttl=None,
+    )
+
+
+def _run_with_signal(
+    ops: RedisOperations,
+    agent: HLTAAgent,
+    sig: Signal,
+    updated_ts_ms: int,
+) -> None:
+    """Drive one cycle with a single mock strategy that fires `sig`."""
+    agent._strategies[sig.symbol] = [_mock_strategy(sig)]
+    ops.string_set(
+        hl_features(sig.symbol),
+        json.dumps(_sample_features(updated_ts_ms)),
+        ttl=None,
+    )
+    agent.run_cycle()
+
+
+class TestRiskConfigContrarianField:
+    def test_contrarian_signal_delta_default(self):
+        from config.schema import RiskConfig
+
+        assert RiskConfig().contrarian_signal_delta == pytest.approx(0.05)
+
+    def test_loaded_config_has_contrarian_signal_delta(self):
+        cfg = load_config()
+        assert cfg.risk.contrarian_signal_delta == pytest.approx(0.05)
+
+
+class TestHLTAReadOpenPositionSide:
+    def test_returns_side_for_open_symbol(self):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            load_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        _seed_open_position(ops, "BTC", "LONG")
+        assert agent._read_open_position_side("BTC") == "LONG"
+
+    def test_short_side(self):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            load_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        _seed_open_position(ops, "BTC", "SHORT")
+        assert agent._read_open_position_side("BTC") == "SHORT"
+
+    def test_missing_key_returns_none(self):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            load_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        assert agent._read_open_position_side("BTC") is None
+
+    def test_empty_dict_returns_none(self):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            load_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        ops.string_set(hl_executor_positions(), json.dumps({}), ttl=None)
+        assert agent._read_open_position_side("BTC") is None
+
+    def test_symbol_absent_returns_none(self):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            load_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        _seed_open_position(ops, "ETH", "LONG")
+        assert agent._read_open_position_side("BTC") is None
+
+    def test_missing_side_field_returns_none(self):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            load_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        ops.string_set(
+            hl_executor_positions(),
+            json.dumps({"BTC": {"size": 1.0, "entry_px": 50000.0}}),
+            ttl=None,
+        )
+        assert agent._read_open_position_side("BTC") is None
+
+    def test_malformed_json_returns_none(self):
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            load_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        ops.string_set(hl_executor_positions(), "{not json", ttl=None)
+        assert agent._read_open_position_side("BTC") is None
+
+
+class TestHLTAContrarianThresholdRule:
+    """Story 223: raise the confidence gate when a candidate contradicts the open side.
+
+    Base=0.58, contrarian_delta=0.05 → contrarian gate = 0.63.
+    """
+
+    def test_contradiction_under_gate_suppressed_and_logged(self, caplog):
+        # (a) Open LONG; candidate SHORT at 0.60 (in [base, base+delta)) → suppressed + logged.
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "LONG")
+        with caplog.at_level(logging.INFO, logger="polyscalper.agents.hl_ta"):
+            _run_with_signal(ops, agent, _signal("hl_ct", 0.60, Side.SHORT), 9100)
+        assert ops.stream_len(hl_signals("BTC")) == 0
+        records = [
+            r
+            for r in caplog.records
+            if r.name == "polyscalper.agents.hl_ta"
+            and r.levelno == logging.INFO
+            and "Contrarian" in r.getMessage()
+        ]
+        assert len(records) == 1
+        msg = records[0].getMessage()
+        assert "contrarian_delta" in msg
+        assert "0.05" in msg  # the delta, logged
+        assert "0.63" in msg  # effective_threshold = base + contrarian_delta
+
+    def test_agreement_at_base_published(self):
+        # (b) Open LONG; candidate LONG at exactly base (0.58) → published (no bump).
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "LONG")
+        _run_with_signal(ops, agent, _signal("hl_agree", 0.58, Side.LONG), 9200)
+        assert ops.stream_len(hl_signals("BTC")) == 1
+
+    def test_contradiction_confident_enough_published(self):
+        # (c) Open LONG; candidate SHORT at 0.65 (>= gate 0.63) → published (rule raises, not blocks).
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "LONG")
+        _run_with_signal(ops, agent, _signal("hl_strong", 0.65, Side.SHORT), 9300)
+        assert ops.stream_len(hl_signals("BTC")) == 1
+        _, fields = ops.stream_range(hl_signals("BTC"))[0]
+        assert fields["setup_id"] == "hl_strong"
+
+    def test_mirror_direction_short_open_long_candidate_suppressed(self, caplog):
+        # (d) Mirror: open SHORT; candidate LONG at 0.60 → suppressed + logged (symmetric).
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "SHORT")
+        with caplog.at_level(logging.INFO, logger="polyscalper.agents.hl_ta"):
+            _run_with_signal(ops, agent, _signal("hl_mirror", 0.60, Side.LONG), 9400)
+        assert ops.stream_len(hl_signals("BTC")) == 0
+        records = [
+            r
+            for r in caplog.records
+            if r.name == "polyscalper.agents.hl_ta"
+            and r.levelno == logging.INFO
+            and "Contrarian" in r.getMessage()
+        ]
+        assert len(records) == 1
+        assert "contrarian_delta" in records[0].getMessage()
+
+    def test_no_open_position_no_bump(self):
+        # (e) No open position; candidate at base (0.58) → published (gate stays at feedback threshold).
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        # No hl:executor:positions seeded.
+        _run_with_signal(ops, agent, _signal("hl_nopos", 0.58, Side.SHORT), 9500)
+        assert ops.stream_len(hl_signals("BTC")) == 1
+
+    def test_stacking_guard_is_max_not_additive_suppressed(self, caplog):
+        # (f) Feedback rejection (within 60s) AND contradicting open position.
+        # base=0.58, feedback_delta=0.02, contrarian_delta=0.05 → gate = max = 0.63 (NOT 0.65).
+        # Candidate at 0.62 is below 0.63 → suppressed.
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "LONG")
+        ops.hash_set(
+            hl_risk_feedback("BTC"),
+            {"reason": "x", "confidence": "0.6", "ts_ms": str(int(time.time() * 1000))},
+        )
+        with caplog.at_level(logging.INFO, logger="polyscalper.agents.hl_ta"):
+            _run_with_signal(ops, agent, _signal("hl_stk_lo", 0.62, Side.SHORT), 9600)
+        assert ops.stream_len(hl_signals("BTC")) == 0
+        records = [
+            r
+            for r in caplog.records
+            if r.name == "polyscalper.agents.hl_ta"
+            and r.levelno == logging.INFO
+            and "Contrarian" in r.getMessage()
+        ]
+        assert len(records) == 1
+        # effective_threshold is the max (0.63), never the additive 0.65.
+        assert "0.63" in records[0].getMessage()
+
+    def test_stacking_guard_is_max_not_additive_published(self):
+        # (f cont.) Candidate at 0.64 is >= max gate 0.63 but BELOW an additive 0.65 gate.
+        # It MUST publish — proving the gate is max(...), not base+feedback+contrarian.
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "LONG")
+        ops.hash_set(
+            hl_risk_feedback("BTC"),
+            {"reason": "x", "confidence": "0.6", "ts_ms": str(int(time.time() * 1000))},
+        )
+        _run_with_signal(ops, agent, _signal("hl_stk_hi", 0.64, Side.SHORT), 9700)
+        assert ops.stream_len(hl_signals("BTC")) == 1
+        _, fields = ops.stream_range(hl_signals("BTC"))[0]
+        assert fields["setup_id"] == "hl_stk_hi"
+
+    def test_stacking_guard_boundary_at_max_gate_published(self):
+        # (f cont.) Candidate exactly at the max gate (0.63) publishes (gate is `< effective`, so == passes).
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "LONG")
+        ops.hash_set(
+            hl_risk_feedback("BTC"),
+            {"reason": "x", "confidence": "0.6", "ts_ms": str(int(time.time() * 1000))},
+        )
+        _run_with_signal(ops, agent, _signal("hl_stk_eq", 0.63, Side.SHORT), 9800)
+        assert ops.stream_len(hl_signals("BTC")) == 1
+
+    def test_non_contrarian_drop_is_silent(self, caplog):
+        # A below-gate candidate that AGREES with the open side is dropped silently
+        # (normal feedback/confidence gate), with no Contrarian INFO log.
+        client, ops = _redis_client_and_ops()
+        agent = HLTAAgent(
+            _contrarian_config(), _hl_config(["BTC"]), client, _strategy_config()
+        )
+        agent._initialize()
+        _seed_open_position(ops, "BTC", "LONG")
+        with caplog.at_level(logging.INFO, logger="polyscalper.agents.hl_ta"):
+            # Candidate LONG at 0.50 < base 0.58 → dropped by the plain gate, no bump.
+            _run_with_signal(ops, agent, _signal("hl_silent", 0.50, Side.LONG), 9900)
+        assert ops.stream_len(hl_signals("BTC")) == 0
+        contrarian_records = [
+            r
+            for r in caplog.records
+            if r.name == "polyscalper.agents.hl_ta"
+            and r.levelno == logging.INFO
+            and "Contrarian" in r.getMessage()
+        ]
+        assert contrarian_records == []
 
 
 # --- Signal prioritization (Story 212 / AGT-02) ---

@@ -221,6 +221,22 @@ def hl_monitoring_metrics() -> str:
     return "hl:monitoring:metrics"
 
 
+def hl_executor_paused() -> str:
+    """String: '1' = HL trading paused (session drawdown breach). TTL = seconds to next 00:00 UTC.
+
+    Writer: HLExecutorAgent. Reader: HLRiskAgent (vetoes new entries; never blocks exits).
+    """
+    return "hl:executor:paused"
+
+
+def hl_executor_session_baseline() -> str:
+    """String: 'YYYY-MM-DD|<equity_usd>' — session-start realized+unrealized equity baseline.
+
+    TTL = seconds to next 00:00 UTC. Writer+Reader: HLExecutorAgent only (restart survival).
+    """
+    return "hl:executor:session_baseline"
+
+
 # Registry: pattern -> Redis type (for documentation and validation)
 KEY_REGISTRY: dict[str, str] = {
     "pipeline:active_market_ids": "string",
@@ -267,4 +283,6 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:executor:positions": "string",
     "hl:trade_log:{trade_id}": "hash",
     "hl:monitoring:metrics": "hash",
+    "hl:executor:paused": "string",
+    "hl:executor:session_baseline": "string",
 }

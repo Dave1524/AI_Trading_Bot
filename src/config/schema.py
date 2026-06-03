@@ -16,6 +16,8 @@ class RiskConfig:
     # so it never exceeds min_confidence_threshold + risk_feedback_threshold_cap.
     risk_feedback_threshold_delta: float = 0.02
     risk_feedback_threshold_cap: float = 0.10
+    # Story 223 (AGT-06): when a candidate signal contradicts the open position direction for that symbol, TA raises its effective confidence threshold by this delta before the confidence gate.
+    contrarian_signal_delta: float = 0.05
     drawdown_circuit_breaker: float = 0.05
     stale_data_threshold_sec: int = 30
     max_exposure_pct: float = 0.10  # max 10% capital at risk simultaneously

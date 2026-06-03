@@ -61,6 +61,8 @@ Redis Streams  (shared redis_layer — same instance as Polymarket)
          Via: HLOrderClient → Hyperliquid CLOB (EIP-712 signed)
 ```
 
+**Goal-aware gates (HL Sprint 2, 2026-06-03).** `HLExecutorAgent` owns the session-drawdown auto-pause: it captures a per-UTC-day equity baseline on the first fill and, each cycle, sets `hl:executor:paused` (TTL → midnight UTC) when equity drops ≥ `session_drawdown_pause_pct` (2%) of capital from that baseline; `HLRiskAgent` vetoes new entries while paused (reject reason `executor_paused`) — open-position exits never traverse risk. `HLRiskAgent` also rejects a proposed entry whose size exceeds `position_size_anomaly_multiplier` (3×) the rolling `position_size_anomaly_window` (50) median of approved sizes (reject reason `position_size_anomaly`). `HLTAAgent` raises its effective confidence threshold by `contrarian_signal_delta` (0.05) for a candidate that contradicts the open position's direction.
+
 ---
 
 ## 3. Supporting Components

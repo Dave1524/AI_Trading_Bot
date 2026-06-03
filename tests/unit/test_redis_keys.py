@@ -7,6 +7,7 @@ from redis_layer.keys import (
     learner_baseline, learner_health, system_health,
     system_data_stale, paper_position,
     hl_bar_close,
+    hl_executor_paused, hl_executor_session_baseline,
     KEY_REGISTRY,
 )
 
@@ -53,6 +54,12 @@ class TestKeyGeneration:
     def test_hl_bar_close(self):
         assert hl_bar_close("BTC") == "hl:bar_close:BTC"
 
+    def test_hl_executor_paused(self):
+        assert hl_executor_paused() == "hl:executor:paused"
+
+    def test_hl_executor_session_baseline(self):
+        assert hl_executor_session_baseline() == "hl:executor:session_baseline"
+
 
 class TestKeyRegistry:
     def test_registry_has_all_patterns(self):
@@ -83,8 +90,12 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["system:health:{agent}"] == "string"
         assert KEY_REGISTRY["learner:weights:history"] == "list"
 
+    def test_hl_executor_pause_keys_in_registry(self):
+        assert KEY_REGISTRY["hl:executor:paused"] == "string"
+        assert KEY_REGISTRY["hl:executor:session_baseline"] == "string"
+
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 44
+        assert len(KEY_REGISTRY) == 46
 
     def test_system_data_stale_in_registry(self):
         assert KEY_REGISTRY["system:data_stale"] == "string"
