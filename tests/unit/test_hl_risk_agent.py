@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from collections import deque
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,12 +23,14 @@ from config.schema import RedisConfig
 from domain.types import Side
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
     hl_features,
     hl_kill_switch,
     hl_monitoring_metrics,
     hl_risk_approved,
+    hl_risk_feedback,
     hl_signals,
     system_data_stale,
     system_health,
@@ -413,6 +416,183 @@ class TestHLRiskAgent:
             _strategy_config(),
         )
         assert agent._get_cycle_interval_sec() == 1.0
+
+
+class TestExecutorPausedVeto:
+    """Story 221 — risk vetoes new entries while hl:executor:paused is set."""
+
+    def _agent(self, client) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+
+    def _publish_approvable(self, ops, exchange_ts: int = 4321) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def test_paused_vetoes_new_entry_with_reason(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_executor_paused(), "1", ttl=None)
+        self._publish_approvable(ops)
+        agent.run_cycle()
+        # No entry streamed while paused.
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        # Feedback hash carries the exact reject reason.
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "executor_paused"
+        # rejects_total incremented.
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_not_paused_allows_normal_approval(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Flag absent → veto must NOT fire; normal sizing/gates approve.
+        self._publish_approvable(ops)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_paused_zero_value_allows_approval(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Only the literal "1" pauses; "0" (or any other value) does not.
+        ops.string_set(hl_executor_paused(), "0", ttl=None)
+        self._publish_approvable(ops)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_paused_never_blocks_exits_only_entries_traverse_risk(self, global_config):
+        """Exits are executor-internal: _process_signal only consumes hl:signals (entries).
+
+        With paused set, the approved stream stays empty across multiple cycles — there
+        is no exit path through risk that the blanket veto could block.
+        """
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_executor_paused(), "1", ttl=None)
+        self._publish_approvable(ops)
+        agent.run_cycle()
+        agent.run_cycle()
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+
+
+class TestPositionSizeAnomaly:
+    """Story 222 — reject a proposed size > 3x the rolling median of approved sizes.
+
+    Sizing arithmetic (shared by these tests): mark_px=50_000, capital=10_000,
+    max_position_pct=0.05 → absolute cap = $500. A full window of 50x$100 gives
+    median $100 → 3x band = $300. compute_size→0.008 makes size_usd = 0.008 *
+    50_000 = $400, which is > $300 (anomalous) AND < $500 (clears the absolute
+    cap, so the earlier position_size gate does NOT fire first).
+    """
+
+    def _agent(self, client) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+
+    def _publish_btc(self, ops, exchange_ts: int = 5000) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def test_size_over_3x_median_rejected_with_anomaly_reason(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Full window of small approved sizes → median 100 → 3x band = 300.
+        agent._recent_sizes["BTC"] = deque(
+            [100.0] * agent._anomaly_window, maxlen=agent._anomaly_window
+        )
+        self._publish_btc(ops)
+        # size_usd = 0.008 * 50_000 = 400 → > 300 (anomalous), < 500 (under cap).
+        with patch("agents.hl_risk_agent.compute_size", return_value=0.008):
+            agent.run_cycle()
+        # Vetoed: nothing approved.
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        # Exact reject reason on the feedback hash.
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "position_size_anomaly"
+        assert fb.get("confidence") == "0.65"
+        # rejects_total incremented.
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_window_not_full_is_noop_large_size_still_approved(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Under-full window (5 of 50) → anomaly gate must NOT fire.
+        agent._recent_sizes["BTC"] = deque(
+            [100.0] * 5, maxlen=agent._anomaly_window
+        )
+        self._publish_btc(ops)
+        # Same $400 size_usd that WOULD be anomalous if the window were full;
+        # still under the $500 absolute cap, so it reaches approval.
+        with patch("agents.hl_risk_agent.compute_size", return_value=0.008):
+            agent.run_cycle()
+        # Approved — the anomaly rule did not reject.
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+        # No anomaly feedback was written.
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") != "position_size_anomaly"
+
+    def test_fresh_agent_empty_window_approves_normally(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # No deque seeded → gate is a pure no-op; normal sizing/gates approve.
+        self._publish_btc(ops)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_approve_path_records_size_into_window(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish_btc(ops)
+        # Deterministic size: 0.002 * 50_000 = $100 recorded on approval.
+        with patch("agents.hl_risk_agent.compute_size", return_value=0.002):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+        # The approved USD size landed in the per-symbol rolling window.
+        sizes = agent._recent_sizes.get("BTC")
+        assert sizes is not None
+        assert len(sizes) == 1
+        assert sizes[-1] == pytest.approx(100.0)
 
 
 class TestHLAdaptersRiskExecution:

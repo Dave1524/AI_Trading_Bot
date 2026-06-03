@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import deque
 
 from adapters.types import UnifiedSignal
 from agents.base import BaseAgent
@@ -21,6 +22,7 @@ from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
     hl_features,
@@ -29,6 +31,7 @@ from redis_layer.keys import (
 )
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
+from risk.hl_position_anomaly import is_size_anomalous
 from risk.hl_sizing import compute_size
 from strategy.base import Signal
 from strategy.feedback import FEEDBACK_TTL_SEC
@@ -53,6 +56,17 @@ class HLRiskAgent(BaseAgent):
         super().__init__("hl_risk", config, redis_client)
         self._hl_config = hl_config
         self._risk_config = risk_config
+        # Story 222: per-symbol rolling window of APPROVED sizes (USD) for the
+        # position-size anomaly gate. Deques are created lazily per symbol with
+        # maxlen=window. In-memory only (lost on restart → gate is a no-op until
+        # the window refills; the absolute cap is the guard meanwhile).
+        self._recent_sizes: dict[str, deque[float]] = {}
+        self._anomaly_window = int(
+            risk_config.get("position_size_anomaly_window", 50)
+        )
+        self._anomaly_multiplier = float(
+            risk_config.get("position_size_anomaly_multiplier", 3.0)
+        )
         self._strategy_config = strategy_config
         self._capital_usd = capital_usd
         self._kill_switch: HLKillSwitch | None = None
@@ -144,6 +158,20 @@ class HLRiskAgent(BaseAgent):
         assert self._pre_trade_validator is not None
 
         symbol = unified.symbol
+
+        # Story 221: session-drawdown auto-pause. The executor sets hl:executor:paused
+        # on a session-drawdown breach (TTL → next 00:00 UTC). While paused, veto every
+        # NEW entry signal here. Exits are executor-internal and never traverse risk, so
+        # this blanket veto cannot block an exit.
+        if self.redis_ops.string_get(hl_executor_paused()) == "1":
+            logger.info(
+                "[hl_risk] Executor paused (session drawdown) — vetoing new entry symbol=%s",
+                symbol,
+            )
+            self._write_feedback(symbol, "executor_paused", float(unified.confidence))
+            self._metrics.increment("rejects_total")
+            return
+
         raw = self.redis_ops.string_get(hl_features(symbol))
         if not raw:
             logger.debug("[hl_risk] No features for %s — skipping sized signal", symbol)
@@ -238,6 +266,23 @@ class HLRiskAgent(BaseAgent):
             self._metrics.increment("rejects_total")
             return
 
+        # Story 222: peer-relative anomaly gate. Reject a proposal whose USD size
+        # exceeds anomaly_multiplier x the rolling median of recently APPROVED
+        # sizes for this symbol. No-op until the window is full — the absolute
+        # cap (check_position_size, above) is the fallback in that regime; no
+        # second cap call is added here.
+        sizes = self._recent_sizes.get(symbol)
+        if (
+            sizes is not None
+            and len(sizes) >= self._anomaly_window
+            and is_size_anomalous(
+                size_usd, list(sizes), self._anomaly_multiplier, self._anomaly_window
+            )
+        ):
+            self._write_feedback(symbol, "position_size_anomaly", signal.confidence)
+            self._metrics.increment("rejects_total")
+            return
+
         open_sizes: list[float] = []
         for pdata in positions.values():
             if not isinstance(pdata, dict):
@@ -264,6 +309,12 @@ class HLRiskAgent(BaseAgent):
             "pre_trade_context": pre_trade_ctx.to_json(),
         }
         self.redis_ops.stream_add(hl_risk_approved(symbol), fields, maxlen=1000)
+        # Story 222: record the APPROVED size (USD) into this symbol's rolling
+        # window so the median reflects sizes the system actually accepted (not
+        # rejected proposals). O(1) append on a bounded deque; no I/O.
+        self._recent_sizes.setdefault(
+            symbol, deque(maxlen=self._anomaly_window)
+        ).append(size_usd)
         logger.debug(
             "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
         )

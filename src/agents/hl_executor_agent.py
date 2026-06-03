@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from agents.base import BaseAgent
 from agents.concerns import (
@@ -22,8 +23,10 @@ from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
+    hl_executor_session_baseline,
     hl_features,
     hl_risk_approved,
     hl_trade_log,
@@ -82,6 +85,12 @@ class HLExecutorAgent(BaseAgent):
         self._last_ids: dict[str, str] = {}
         self._open_positions: dict[str, _OpenPosition] = {}
         self._realized_pnl_usd: float = 0.0
+        # Story 221 — session-drawdown auto-pause state.
+        self._session_drawdown_pause_pct = float(
+            risk_config.get("session_drawdown_pause_pct", 0.02)
+        )
+        self._session_baseline_equity: float | None = None
+        self._session_date_utc: str | None = None
 
         sys_cfg = config.system
         self._heartbeat = HeartbeatPublisher(
@@ -167,6 +176,7 @@ class HLExecutorAgent(BaseAgent):
             self._consume_and_execute(symbol)
 
         self._publish_state()
+        self._session_drawdown_guard()
 
     def _consume_and_execute(self, symbol: str) -> None:
         assert self._circuit_breaker is not None
@@ -298,6 +308,11 @@ class HLExecutorAgent(BaseAgent):
             entry_px=fill_px,
         )
 
+        # Story 221: capture the session-start equity baseline on the first fill
+        # of the UTC day (AFTER the position dict reflects this fill so the
+        # baseline includes the just-applied fill).
+        self._record_session_baseline_if_first_fill()
+
         trade_id = f"hl_{sym}_{time.time_ns()}"
         slippage_bps = float(getattr(paper_result, "slippage_bps", 0.0) or 0.0)
         self._write_trade_log(
@@ -367,6 +382,120 @@ class HLExecutorAgent(BaseAgent):
             )
         except Exception:
             logger.warning("[hl_executor] Failed to publish state", exc_info=True)
+
+    # --- Story 221: session-drawdown auto-pause ---
+
+    def _session_unrealized_pnl(self) -> float:
+        """Sum unrealized PnL (USD) across open positions using per-symbol marks.
+
+        mark = hl:features:{symbol}:latest mark_px → oracle_px → entry_px (term 0).
+        Each symbol's feature read is fail-safe: an unreadable symbol contributes 0
+        so the guard can never crash on a missing/corrupt feature snapshot.
+        """
+        total = 0.0
+        for sym, pos in self._open_positions.items():
+            try:
+                raw = self.redis_ops.string_get(hl_features(sym))
+                features = json.loads(raw) if raw else {}
+                mark = float(
+                    features.get("mark_px")
+                    or features.get("oracle_px")
+                    or pos.entry_px
+                )
+            except Exception:
+                # Fail-safe: treat an unreadable symbol as 0 contribution.
+                continue
+            if pos.side == Side.LONG:
+                total += (mark - pos.entry_px) * pos.size
+            else:
+                total += (pos.entry_px - mark) * pos.size
+        return total
+
+    def _session_equity(self) -> float:
+        """Current session equity (USD) = realized + unrealized PnL."""
+        return self._realized_pnl_usd + self._session_unrealized_pnl()
+
+    def _seconds_to_midnight_utc(self) -> int:
+        """Seconds remaining until the next 00:00 UTC (TTL for the pause/baseline keys)."""
+        now = datetime.now(timezone.utc)
+        tomorrow = (now + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        return max(1, int((tomorrow - now).total_seconds()))
+
+    def _record_session_baseline_if_first_fill(self) -> None:
+        """On the first fill of the UTC day, capture + persist the equity baseline.
+
+        Idempotent within a day: once the baseline exists for `today`, later fills do
+        not reset it. A new UTC day re-baselines on its first fill.
+        """
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if self._session_date_utc == today and self._session_baseline_equity is not None:
+            return
+        baseline = self._session_equity()
+        self._session_baseline_equity = baseline
+        self._session_date_utc = today
+        try:
+            self.redis_ops.string_set(
+                hl_executor_session_baseline(),
+                f"{today}|{baseline}",
+                ttl=self._seconds_to_midnight_utc(),
+            )
+        except Exception:
+            logger.warning(
+                "[hl_executor] Failed to persist session baseline", exc_info=True
+            )
+
+    def _load_persisted_baseline_if_same_day(self) -> None:
+        """Adopt a persisted baseline only if it belongs to the current UTC day.
+
+        A stale-day value (process restarted after midnight) is ignored so the
+        next fill re-baselines the new session.
+        """
+        try:
+            raw = self.redis_ops.string_get(hl_executor_session_baseline())
+        except Exception:
+            return
+        if not raw or "|" not in raw:
+            return
+        date_str, _, val = raw.partition("|")
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if date_str != today:
+            return
+        try:
+            self._session_baseline_equity = float(val)
+            self._session_date_utc = date_str
+        except (TypeError, ValueError):
+            return
+
+    def _session_drawdown_guard(self) -> None:
+        """Pause trading when session equity drops >= threshold below the baseline.
+
+        Sets hl:executor:paused = "1" (TTL → next 00:00 UTC) so HLRiskAgent vetoes new
+        entries. Never clears the flag explicitly — it auto-expires at midnight UTC.
+        Fully fail-safe: any error is logged and swallowed so a guard failure can never
+        crash the executor cycle or block exits.
+        """
+        try:
+            if self._session_baseline_equity is None:
+                self._load_persisted_baseline_if_same_day()
+            if self._session_baseline_equity is None:
+                return  # no fills yet today → nothing to guard
+            drawdown = self._session_baseline_equity - self._session_equity()
+            if drawdown >= self._session_drawdown_pause_pct * self._capital_usd:
+                self.redis_ops.string_set(
+                    hl_executor_paused(), "1", ttl=self._seconds_to_midnight_utc()
+                )
+                logger.warning(
+                    "[hl_executor] Session drawdown %.2f >= %.2f (%.2f%% of %.2f) — "
+                    "trading paused until 00:00 UTC",
+                    drawdown,
+                    self._session_drawdown_pause_pct * self._capital_usd,
+                    self._session_drawdown_pause_pct * 100.0,
+                    self._capital_usd,
+                )
+        except Exception:
+            logger.error("[hl_executor] Session drawdown guard failed", exc_info=True)
 
     def _cleanup(self) -> None:
         self._heartbeat.stop()

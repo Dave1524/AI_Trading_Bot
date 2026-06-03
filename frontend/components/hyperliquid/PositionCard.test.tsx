@@ -15,18 +15,18 @@ const samplePosition: HLPositionState = {
   marginUsedUsd: 8800,
   leverage: 3,
   lastUpdated: 1710000005000,
-  source: 'hl_trade_log',
+  source: 'hl_executor_positions',
 }
 
 describe('PositionCard', () => {
-  it('renders the flat state with no Flatten button when position is null', () => {
-    render(<PositionCard position={null} flattenDisabled={false} onFlatten={vi.fn()} />)
+  it('renders the flat state with no Close button when position is null', () => {
+    render(<PositionCard position={null} closeDisabled={false} onClosePosition={vi.fn()} />)
     expect(screen.getByText(/flat/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /flatten/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /close/i })).not.toBeInTheDocument()
   })
 
   it('renders all six tile values fully visible', () => {
-    render(<PositionCard position={samplePosition} flattenDisabled={false} onFlatten={vi.fn()} />)
+    render(<PositionCard position={samplePosition} closeDisabled={false} onClosePosition={vi.fn()} />)
     expect(screen.getByText('0.4321')).toBeInTheDocument()
     expect(screen.getByText('$65,000.00')).toBeInTheDocument()
     expect(screen.getByText('$65,250.00')).toBeInTheDocument()
@@ -35,32 +35,32 @@ describe('PositionCard', () => {
     expect(screen.getByText('$8,800.00')).toBeInTheDocument()
   })
 
-  it('calls onFlatten with the opposite side and current size when clicked', () => {
-    const onFlatten = vi.fn()
+  it('calls onClosePosition with the opposite side and current size when clicked', () => {
+    const onClosePosition = vi.fn()
     render(
-      <PositionCard position={samplePosition} flattenDisabled={false} onFlatten={onFlatten} />,
+      <PositionCard position={samplePosition} closeDisabled={false} onClosePosition={onClosePosition} />,
     )
-    fireEvent.click(screen.getByRole('button', { name: /flatten/i }))
-    expect(onFlatten).toHaveBeenCalledWith('sell', 0.4321)
+    fireEvent.click(screen.getByRole('button', { name: /close/i }))
+    expect(onClosePosition).toHaveBeenCalledWith('sell', 0.4321)
   })
 
   it('sends a buy side when the position is short', () => {
-    const onFlatten = vi.fn()
+    const onClosePosition = vi.fn()
     render(
       <PositionCard
         position={{ ...samplePosition, side: 'short', size: 0.2 }}
-        flattenDisabled={false}
-        onFlatten={onFlatten}
+        closeDisabled={false}
+        onClosePosition={onClosePosition}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: /flatten/i }))
-    expect(onFlatten).toHaveBeenCalledWith('buy', 0.2)
+    fireEvent.click(screen.getByRole('button', { name: /close/i }))
+    expect(onClosePosition).toHaveBeenCalledWith('buy', 0.2)
   })
 
-  it('disables the Flatten button when flattenDisabled is true', () => {
+  it('disables the Close button when closeDisabled is true', () => {
     render(
-      <PositionCard position={samplePosition} flattenDisabled={true} onFlatten={vi.fn()} />,
+      <PositionCard position={samplePosition} closeDisabled={true} onClosePosition={vi.fn()} />,
     )
-    expect(screen.getByRole('button', { name: /flatten/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /close/i })).toBeDisabled()
   })
 })

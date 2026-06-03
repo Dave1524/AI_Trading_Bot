@@ -9,12 +9,12 @@ import type { HLPositionState } from '../../schemas/hyperliquid'
 
 type PositionCardProps = {
   position: HLPositionState | null
-  flattenDisabled: boolean
-  onFlatten: (side: 'buy' | 'sell', size: number) => void
+  closeDisabled: boolean
+  onClosePosition: (side: 'buy' | 'sell', size: number) => void
   className?: string
 }
 
-export function PositionCard({ position, flattenDisabled, onFlatten, className }: PositionCardProps) {
+export function PositionCard({ position, closeDisabled, onClosePosition, className }: PositionCardProps) {
   return (
     <Card className={className}>
       <CardHeader>
@@ -28,10 +28,10 @@ export function PositionCard({ position, flattenDisabled, onFlatten, className }
           <Button
             size="sm"
             variant="secondary"
-            disabled={flattenDisabled}
-            onClick={() => onFlatten(oppositeSide(position.side), position.size)}
+            disabled={closeDisabled}
+            onClick={() => onClosePosition(oppositeSide(position.side), position.size)}
           >
-            Flatten
+            Close
           </Button>
         )}
       </CardHeader>

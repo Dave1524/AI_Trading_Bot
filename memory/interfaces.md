@@ -1633,3 +1633,16 @@ python scripts/run_hl.py [--testnet] [--symbols BTC ETH] [--config PATH] [--capi
 
 ## src/agents/narrative_agent.py  [2026-06-02 — Story 211 / AGT-01]
 - `_is_narrative_activated()` gates on `learner:health.resolved_trade_count` (fallback to `last_update_trade_count` for health written by an older learner) vs `config.narrative_agent.narrative_min_trades_for_activation` (default lowered 10 → 5; config-driven, not hard-coded). Fail-open preserved (returns `True` on missing/unreadable health).
+
+## src/redis_layer/keys.py — HL executor keys  [2026-06-03 — HL Sprint 2 / Story 221]
+- `hl_executor_paused() → str` → `"hl:executor:paused"`. Type `string`; value `"1"` = HL trading paused on session-drawdown breach; TTL = seconds to next 00:00 UTC. WRITER `HLExecutorAgent`; READER `HLRiskAgent` (vetoes new entries with reject reason `executor_paused`). Open-position exits never traverse risk.
+- `hl_executor_session_baseline() → str` → `"hl:executor:session_baseline"`. Type `string`; value `"YYYY-MM-DD|<equity_usd>"`; TTL = seconds to next 00:00 UTC. WRITER + READER `HLExecutorAgent`.
+- KEY_REGISTRY count 44 → 46 (`test_redis_keys.py::test_registry_count` bumped to 46).
+
+## src/risk/hl_position_anomaly.py  [2026-06-03 — HL Sprint 2 / Story 222]
+New pure module (stdlib only; never raises).
+- `median_position_size(sizes: list[float]) → float`
+- `is_size_anomalous(proposed: float, sizes: list[float], multiplier: float, window: int) → bool`
+
+## src/config/schema.py — RiskConfig  [2026-06-03 — HL Sprint 2 / Story 223 / AGT-06]
+- `contrarian_signal_delta: float = 0.05` — TA raises its effective confidence threshold by this delta for a candidate contradicting the open position.

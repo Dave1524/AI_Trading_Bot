@@ -17,7 +17,7 @@ from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
-from redis_layer.keys import hl_features, hl_risk_feedback
+from redis_layer.keys import hl_executor_positions, hl_features, hl_risk_feedback
 from strategy import (
     BreakoutStrategy,
     MeanReversionStrategy,
@@ -142,7 +142,10 @@ class HLTAAgent(BaseAgent):
             # Story 213 (AGT-03): read Risk → TA feedback at cycle start and derive
             # the effective confidence threshold for this symbol this cycle.
             threshold = self._read_feedback_threshold(symbol)
-            self._evaluate_strategies(symbol, features, threshold)
+            # Story 223 (AGT-06): read the open position side once per symbol per
+            # cycle so the per-candidate contrarian gate can be computed below.
+            open_side = self._read_open_position_side(symbol)
+            self._evaluate_strategies(symbol, features, threshold, open_side)
 
     def _read_feedback_threshold(self, symbol: str) -> float:
         """Derive the effective confidence threshold from Risk → TA feedback.
@@ -171,8 +174,31 @@ class HLTAAgent(BaseAgent):
             )
         return base
 
+    def _read_open_position_side(self, symbol: str) -> str | None:
+        """Return the open position side ("LONG"/"SHORT") for ``symbol``, else None.
+
+        Story 223 (AGT-06). Reads the shared hl:executor:positions JSON dict
+        (written by HLExecutorAgent) and indexes it by ``symbol``. Used to apply a
+        contrarian confidence bump when a candidate signal contradicts the open
+        position direction.
+
+        Fail-safe: a missing key, empty/malformed JSON, an absent symbol, or a
+        missing ``side`` field all return ``None`` (no contrarian bump applied).
+        """
+        raw = self.redis_ops.string_get(hl_executor_positions())
+        if not raw:
+            return None
+        try:
+            positions = json.loads(raw)
+            side = positions[symbol]["side"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return None
+        if not side:
+            return None
+        return str(side).upper()
+
     def _evaluate_strategies(
-        self, symbol: str, features: dict, threshold: float
+        self, symbol: str, features: dict, threshold: float, open_side: str | None
     ) -> None:
         """Run all strategies for a symbol; publish only the top-confidence signal.
 
@@ -187,6 +213,8 @@ class HLTAAgent(BaseAgent):
             return
 
         ref_px: float = features.get("mark_px") or features.get("oracle_px") or 1.0
+        base = self.config.risk.min_confidence_threshold
+        contrarian_delta = self.config.risk.contrarian_signal_delta
 
         # Collect all firing signals first; publication is gated to the winner.
         fired: list[Signal] = []
@@ -196,12 +224,35 @@ class HLTAAgent(BaseAgent):
                 if signal is None:
                     continue
 
-                # --- Story 213 (AGT-03) confidence gate ---------------------
-                # Risk → TA back-pressure: drop signals below the (possibly
-                # feedback-raised) threshold before publication. A dropped signal
+                # --- Story 213/223 confidence gate --------------------------
+                # Risk → TA back-pressure (213): drop signals below the (possibly
+                # feedback-raised) threshold before publication. Story 223 (AGT-06)
+                # adds a contrarian bump: when this candidate's side contradicts
+                # the open position side, the effective gate is the MAX of the
+                # feedback threshold and base+contrarian_delta (NOT additive — the
+                # 213 and 223 deltas express the same "be more selective now"
+                # intent, so taking max keeps the gate bounded). A dropped signal
                 # is NOT counted in signals_total and never reaches the Story 212
                 # prioritization path below.
-                if signal.confidence < threshold:
+                is_contrarian = open_side is not None and signal.side.value != open_side
+                if is_contrarian:
+                    effective_threshold = max(threshold, base + contrarian_delta)
+                else:
+                    effective_threshold = threshold
+                if signal.confidence < effective_threshold:
+                    if is_contrarian:
+                        logger.info(
+                            "Contrarian signal suppressed: symbol=%s setup=%s "
+                            "side=%s confidence=%.2f open_side=%s "
+                            "effective_threshold=%.2f contrarian_delta=%.2f",
+                            signal.symbol,
+                            signal.setup_id,
+                            signal.side.value,
+                            signal.confidence,
+                            open_side,
+                            effective_threshold,
+                            contrarian_delta,
+                        )
                     continue
                 # -----------------------------------------------------------
 

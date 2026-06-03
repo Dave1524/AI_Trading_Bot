@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,15 +15,18 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
-from agents.hl_executor_agent import HLExecutorAgent
+from agents.hl_executor_agent import HLExecutorAgent, _OpenPosition
 from config.loader import load_config
 from config.schema import RedisConfig
+from domain.types import Side
 from pre_trade import build_context_from_signal
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
     hl_circuit_breaker_state,
+    hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
+    hl_executor_session_baseline,
     hl_features,
     hl_kill_switch,
     hl_monitoring_metrics,
@@ -59,6 +63,7 @@ def _hl_config(symbols: list[str] | None = None) -> HLConfig:
 def _risk_config() -> dict:
     return {
         "daily_loss_cap_pct": 0.03,
+        "session_drawdown_pause_pct": 0.02,
         "max_position_pct": 0.05,
         "max_total_exposure_pct": 0.20,
         "cooldown_sec": 300,
@@ -337,6 +342,141 @@ class TestHLExecutorAgent:
             _risk_config(),
         )
         assert agent._get_cycle_interval_sec() == 1.0
+
+
+class TestSessionDrawdownPause:
+    """Story 221 — session-drawdown auto-pause owned by the executor."""
+
+    def _agent(self, ops_client, capital: float = 10_000.0) -> HLExecutorAgent:
+        return HLExecutorAgent(
+            load_config(),
+            _hl_config(),
+            ops_client,
+            _risk_config(),
+            capital_usd=capital,
+        )
+
+    def test_baseline_recorded_on_first_fill_of_day(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        # A fill occurred.
+        assert [k for k in ops._r.keys("hl:trade_log:*")]
+        # Baseline persisted with today's UTC date prefix and a float equity.
+        raw = ops.string_get(hl_executor_session_baseline())
+        assert raw is not None
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        assert raw.startswith(today + "|")
+        float(raw.split("|", 1)[1])  # parses as float
+        # In-memory baseline captured.
+        assert agent._session_baseline_equity is not None
+
+    def test_no_pause_when_within_threshold(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        # Second cycle: no adverse move, mark unchanged → no drawdown.
+        agent.run_cycle()
+        assert ops.string_get(hl_executor_paused()) is None
+
+    def test_pause_flag_set_with_ttl_on_breach(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, capital=10_000.0)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()  # baseline recorded at equity 0.0
+        assert agent._session_baseline_equity == pytest.approx(0.0)
+        # Drive equity far underwater via an open LONG whose mark is well below entry.
+        # unrealized = (mark - entry) * size = (50_000 - 60_000) * 0.1 = -1_000
+        # dd = baseline(0.0) - (-1_000) = 1_000 >= 0.02 * 10_000 = 200 → pause.
+        agent._open_positions["BTC"] = _OpenPosition(
+            symbol="BTC", side=Side.LONG, size=0.1, entry_px=60_000.0
+        )
+        agent.run_cycle()
+        assert ops.string_get(hl_executor_paused()) == "1"
+        ttl = ops._r.ttl("hl:executor:paused")
+        assert ttl > 0
+        assert ttl <= 86_400
+
+    def test_pause_flag_set_via_direct_guard_no_positions(self, global_config):
+        """Deterministic alt path: realized loss alone, baseline set in-memory."""
+        client, ops = _redis()
+        agent = self._agent(client, capital=10_000.0)
+        agent._initialize()
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        agent._session_baseline_equity = 0.0
+        agent._session_date_utc = today
+        agent._realized_pnl_usd = -200.0  # exactly at threshold (>= breach)
+        agent._session_drawdown_guard()
+        assert ops.string_get(hl_executor_paused()) == "1"
+
+    def test_restart_re_reads_persisted_baseline(self, global_config):
+        client, ops = _redis()
+        # Seed a same-day persisted baseline directly in fakeredis.
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        ops.string_set(hl_executor_session_baseline(), f"{today}|123.5", ttl=3600)
+        # Fresh agent on the same server — no in-memory baseline yet.
+        agent = self._agent(client)
+        agent._initialize()
+        assert agent._session_baseline_equity is None
+        agent._session_drawdown_guard()  # first guard call adopts persisted value
+        assert agent._session_baseline_equity == pytest.approx(123.5)
+        assert agent._session_date_utc == today
+        # No re-baseline write — value still matches what was seeded.
+        raw = ops.string_get(hl_executor_session_baseline())
+        assert raw == f"{today}|123.5"
+
+    def test_stale_day_baseline_ignored(self, global_config):
+        client, ops = _redis()
+        # Yesterday's date prefix → must NOT be adopted.
+        ops.string_set(
+            hl_executor_session_baseline(), "2000-01-01|999.0", ttl=3600
+        )
+        agent = self._agent(client)
+        agent._initialize()
+        agent._session_drawdown_guard()
+        # Stale baseline ignored → no baseline adopted → no pause.
+        assert agent._session_baseline_equity is None
+        assert ops.string_get(hl_executor_paused()) is None
+
+    def test_heartbeat_unchanged_after_guard(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        time.sleep(0.25)
+        hb = ops.string_get(system_health("hl_executor"))
+        assert hb is not None
+        assert "hl_executor" in hb
+        agent._heartbeat.stop()
+
+    def test_guard_survives_unreadable_features(self, global_config):
+        """Open symbol with missing/corrupt features → guard treats as 0 unrealized, never raises."""
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        agent._session_baseline_equity = 0.0
+        agent._session_date_utc = today
+        # Open position but corrupt features for that symbol.
+        agent._open_positions["BTC"] = _OpenPosition(
+            symbol="BTC", side=Side.LONG, size=0.1, entry_px=50_000.0
+        )
+        ops.string_set(hl_features("BTC"), "not-json", ttl=None)
+        # Must not raise, and run_cycle keeps heartbeating.
+        agent.run_cycle()
+        time.sleep(0.25)
+        hb = ops.string_get(system_health("hl_executor"))
+        assert hb is not None
 
 
 def test_track_boundary_no_contracts_in_hl_executor_agent():

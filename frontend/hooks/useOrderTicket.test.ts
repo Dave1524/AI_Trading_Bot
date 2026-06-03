@@ -81,12 +81,12 @@ describe('useOrderTicket', () => {
     expect(result.current.ticketStatus.message).toBe('insufficient margin')
   })
 
-  it('flatten issues a market order with given side+size and reports filled', async () => {
+  it('closePosition issues a market order with given side+size and reports filled', async () => {
     vi.mocked(api.createHLOrder).mockResolvedValueOnce({ ..._filled, status: 'filled' })
     const { result } = _renderHook()
 
     await act(async () => {
-      await result.current.flatten('sell', 1.5, 2)
+      await result.current.closePosition('sell', 1.5, 2)
     })
 
     expect(api.createHLOrder).toHaveBeenCalledWith(
@@ -100,18 +100,18 @@ describe('useOrderTicket', () => {
       }),
     )
     expect(result.current.ticketStatus.kind).toBe('filled')
-    expect(result.current.ticketStatus.message).toBe('Position flattened.')
+    expect(result.current.ticketStatus.message).toBe('Position closed.')
   })
 
-  it('flatten reports pending message when order is not yet filled', async () => {
+  it('closePosition reports pending message when order is not yet filled', async () => {
     vi.mocked(api.createHLOrder).mockResolvedValueOnce(_pending)
     const { result } = _renderHook()
 
     await act(async () => {
-      await result.current.flatten('sell', 1)
+      await result.current.closePosition('sell', 1)
     })
 
     expect(result.current.ticketStatus.kind).toBe('pending')
-    expect(result.current.ticketStatus.message).toBe('Flatten order accepted.')
+    expect(result.current.ticketStatus.message).toBe('Close order accepted.')
   })
 })
