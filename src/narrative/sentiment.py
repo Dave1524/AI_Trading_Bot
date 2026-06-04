@@ -84,13 +84,24 @@ def _parse_llm_response(response: str) -> tuple[str, float]:
     return bias, confidence
 
 
-def _neutral_signal(market_id: str, source: str, from_fallback: bool, summary: str = "") -> NarrativeSignal:
-    """Create a neutral/fallback signal."""
+def _neutral_signal(
+    market_id: str,
+    source: str,
+    from_fallback: bool,
+    summary: str = "",
+    timestamp: float | None = None,
+) -> NarrativeSignal:
+    """Create a neutral/fallback signal.
+
+    ``timestamp`` defaults to ``now_timestamp()`` for standalone callers (tests),
+    but ``analyze_sentiment`` passes the single ``now`` it captured so the minted
+    decision_id stays byte-reconstructable from ``signal.timestamp`` (Story 227).
+    """
     return NarrativeSignal(
         market_id=market_id,
         bias=BIAS_NEUTRAL,
         confidence=0.0,
-        timestamp=now_timestamp(),
+        timestamp=now_timestamp() if timestamp is None else timestamp,
         source=source,
         from_fallback=from_fallback,
         summary=summary,
@@ -102,13 +113,24 @@ def analyze_sentiment(
     market_context: dict,
     wrapper: OpenRouterWrapper,
     config: NarrativeAgentConfig,
+    *,
+    decision_id: str | None = None,
 ) -> NarrativeSignal:
     """Analyze sentiment for a market via LLM.
 
     Returns NarrativeSignal. On any failure: NEUTRAL with confidence 0.0.
     Enforces max_analysis_latency_ms — returns neutral if over budget.
+
+    Story 227 (additive): captures one ``now = now_timestamp()`` at the top,
+    mints ``decision_id=f"narrative:{market_id}:{int(now*1000)}"`` (unless the
+    caller passed one), emits the call record with it via ``wrapper.complete``,
+    AND stamps that SAME ``now`` onto every returned ``NarrativeSignal.timestamp``
+    so the id is byte-reconstructable from ``signal.timestamp`` at settlement.
     """
     start = time.time()
+    now = now_timestamp()
+    if decision_id is None:
+        decision_id = f"narrative:{market_id}:{int(now * 1000)}"
 
     messages = [
         {"role": "system", "content": _SYSTEM_PROMPT},
@@ -120,6 +142,8 @@ def analyze_sentiment(
         messages=messages,
         max_tokens=config.sentiment_max_tokens,
         temperature=config.sentiment_temperature,
+        decision_id=decision_id,
+        feature="narrative",
     )
 
     # Check latency budget (NFR-01)
@@ -129,12 +153,16 @@ def analyze_sentiment(
             "Sentiment analysis for %s took %.0fms (budget %dms) — returning neutral",
             market_id, elapsed, config.max_analysis_latency_ms,
         )
-        return _neutral_signal(market_id, SOURCE_FALLBACK, True, f"latency {elapsed:.0f}ms")
+        return _neutral_signal(
+            market_id, SOURCE_FALLBACK, True, f"latency {elapsed:.0f}ms", timestamp=now
+        )
 
     # Fallback path (AC-03)
     if from_fallback or content is None:
         logger.info("Sentiment fallback for %s (from_fallback=%s)", market_id, from_fallback)
-        return _neutral_signal(market_id, SOURCE_FALLBACK, True, "openrouter_fallback")
+        return _neutral_signal(
+            market_id, SOURCE_FALLBACK, True, "openrouter_fallback", timestamp=now
+        )
 
     # Parse LLM response
     bias, confidence = _parse_llm_response(content)
@@ -147,7 +175,7 @@ def analyze_sentiment(
         market_id=market_id,
         bias=bias,
         confidence=confidence,
-        timestamp=now_timestamp(),
+        timestamp=now,
         source=SOURCE_LLM,
         from_fallback=False,
         summary=content.strip()[:200] if content else "",

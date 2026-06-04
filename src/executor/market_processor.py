@@ -32,6 +32,7 @@ from executor.market_context_reader import (
     MarketContext,
     MarketContextReader,
     narrative_bias_value,
+    narrative_decision_id,
 )
 from executor.size_resolver import resolve_size
 from executor.slippage_gate import check_slippage
@@ -528,6 +529,13 @@ class MarketProcessor:
         gas_usd: float,
     ) -> PaperPosition:
         setup_id = getattr(ta_signal, "setup_id", "unknown")
+        # Story 227: capture the narrative LLM decision_id(s) that influenced this
+        # trade so settlement can attribute realized PnL back. Derived from the
+        # signal's OWN timestamp (NOT entry_time) so it is byte-equal to the
+        # call-record id minted by analyze_sentiment. A NEUTRAL signal still counts
+        # (it is a real LLM decision); the helper returns None only when no signal.
+        decision_id = narrative_decision_id(market_id, market_ctx.narrative_signal)
+        decision_ids = json.dumps([decision_id]) if decision_id is not None else None
         return PaperPosition(
             trade_id=trade_id,
             market_id=market_id,
@@ -549,6 +557,7 @@ class MarketProcessor:
                 {"ta": weights.ta, "narrative": weights.narrative, "learner": weights.learner}
             ),
             calibration_bucket=market_ctx.calibration_bucket,
+            decision_ids=decision_ids,
         )
 
     def _write_trade_pending(self, market_id: str, position: PaperPosition) -> None:

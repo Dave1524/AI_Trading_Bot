@@ -65,6 +65,13 @@ llm:
     strategy_review: anthropic/claude-3.5-sonnet
     strategy_major_review: anthropic/claude-sonnet-4-20250514
 
+# Story 227: LLM A/B experiment flags. arm_split = fraction of decisions in the "on" arm.
+experiments:
+  features:
+    narrative:
+      enabled: true
+      arm_split: 1.0                    # full-on until Story 233 flips to 0.5
+
 logging:
   log_level: "INFO"
   log_format: "json"                   # json (prod) or console (dev)

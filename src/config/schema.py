@@ -94,6 +94,26 @@ class LLMConfig:
 
 
 @dataclass
+class ExperimentConfig:
+    """Story 227: per-feature A/B experiment flags."""
+    enabled: bool = True
+    arm_split: float = 1.0  # fraction of decisions in the "on" arm (0.0–1.0)
+
+
+@dataclass
+class ExperimentsConfig:
+    """Story 227: container of per-feature experiment configs keyed by feature name."""
+    features: dict[str, ExperimentConfig] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # YAML hands us plain dicts; coerce so cls(**section_data) works in loader.
+        self.features = {
+            k: v if isinstance(v, ExperimentConfig) else ExperimentConfig(**v)
+            for k, v in (self.features or {}).items()
+        }
+
+
+@dataclass
 class LoggingConfig:
     log_level: str = "INFO"
     log_format: str = "json"
@@ -304,3 +324,4 @@ class GlobalConfig:
     executor: ExecutorConfig = field(default_factory=ExecutorConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
     strategist: StrategistConfig = field(default_factory=StrategistConfig)
+    experiments: ExperimentsConfig = field(default_factory=ExperimentsConfig)

@@ -219,6 +219,29 @@ class TestPaperPositionSerialization:
         assert restored.price_below is None
         assert restored.price_above is None
 
+    def test_roundtrip_decision_ids_present(self):
+        """Story 227: decision_ids (JSON array) survives a serialize/deserialize round-trip."""
+        p = _pos(decision_ids='["narrative:m1:1717000000000"]')
+        h = p.to_redis_hash()
+        assert h["decision_ids"] == '["narrative:m1:1717000000000"]'
+        restored = PaperPosition.from_redis_hash(h)
+        assert restored.decision_ids == '["narrative:m1:1717000000000"]'
+
+    def test_decision_ids_defaults_none_when_absent(self):
+        """Backward-compat: a hash without decision_ids must default to None, never KeyError."""
+        p = _pos()
+        h = p.to_redis_hash()
+        assert "decision_ids" not in h  # not serialized when None
+        restored = PaperPosition.from_redis_hash(h)
+        assert restored.decision_ids is None
+
+    def test_from_redis_hash_missing_decision_ids_no_keyerror(self):
+        """An older position hash (pre-227) deserializes without raising."""
+        data = _pos().to_redis_hash()
+        data.pop("decision_ids", None)  # simulate an older payload
+        restored = PaperPosition.from_redis_hash(data)
+        assert restored.decision_ids is None
+
 
 # ── Redis-backed tracker ────────────────────────────────────────────────────
 

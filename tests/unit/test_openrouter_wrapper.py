@@ -128,3 +128,120 @@ class TestOpenRouterWrapper:
         assert cost == 0.0
         assert from_fallback is True
         mock_post.assert_not_called()
+
+
+class TestOpenRouterWrapperInstrumentation:
+    """Story 227: additive llm_calls emission, failure-isolated (LSP)."""
+
+    @patch("openrouter.client.requests.post")
+    def test_no_emission_without_decision_id(self, mock_post, config):
+        # decision_id/feature default None => no record_llm_call even with redis_ops.
+        mock_post.return_value = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.0001},
+            },
+        )
+        redis_ops = MagicMock()
+        wrapper = OpenRouterWrapper(config, redis_ops=redis_ops)
+        with patch.dict(os.environ, {"POLYSCALPER_OPENROUTER_API_KEY": "sk-test"}):
+            wrapper.complete(task_type="sentiment", messages=[{"role": "user", "content": "hi"}])
+        redis_ops.stream_add.assert_not_called()
+
+    @patch("openrouter.client.requests.post")
+    def test_emits_on_success_path(self, mock_post, config):
+        mock_post.return_value = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.0007},
+            },
+        )
+        redis_ops = MagicMock()
+        wrapper = OpenRouterWrapper(config, redis_ops=redis_ops)
+        with patch.dict(os.environ, {"POLYSCALPER_OPENROUTER_API_KEY": "sk-test"}):
+            content, cost, from_fallback = wrapper.complete(
+                task_type="sentiment",
+                messages=[{"role": "user", "content": "hi"}],
+                decision_id="narrative:m1:1717000000000",
+                feature="narrative",
+            )
+        assert content == "OK"
+        assert from_fallback is False
+        redis_ops.stream_add.assert_called_once()
+        key, fields = redis_ops.stream_add.call_args.args[:2]
+        assert key == "system:metrics:llm_calls"
+        assert fields["feature"] == "narrative"
+        assert fields["decision_id"] == "narrative:m1:1717000000000"
+        assert float(fields["cost_usd"]) == 0.0007
+
+    @patch("openrouter.client.requests.post")
+    def test_emits_zero_cost_on_cap_reached(self, mock_post, config):
+        # Every per-feature cap zeroed => cap-reached early return still emits a record.
+        config.llm.llm_daily_spend_caps = {
+            "narrative": 0.0,
+            "regime_bias": 0.0,
+            "attribution": 0.0,
+            "filter": 0.0,
+            "default": 0.0,
+        }
+        redis_ops = MagicMock()
+        wrapper = OpenRouterWrapper(config, redis_ops=redis_ops)
+        content, cost, from_fallback = wrapper.complete(
+            task_type="sentiment",
+            messages=[{"role": "user", "content": "hi"}],
+            decision_id="narrative:m1:1717000000000",
+            feature="narrative",
+        )
+        assert content is None
+        assert from_fallback is True
+        mock_post.assert_not_called()
+        redis_ops.stream_add.assert_called_once()
+        fields = redis_ops.stream_add.call_args.args[1]
+        assert fields["feature"] == "narrative"
+        assert float(fields["cost_usd"]) == 0.0
+
+    @patch("openrouter.client.requests.post")
+    def test_feature_defaults_to_task_type(self, mock_post, config):
+        mock_post.return_value = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.0002},
+            },
+        )
+        redis_ops = MagicMock()
+        wrapper = OpenRouterWrapper(config, redis_ops=redis_ops)
+        with patch.dict(os.environ, {"POLYSCALPER_OPENROUTER_API_KEY": "sk-test"}):
+            wrapper.complete(
+                task_type="sentiment",
+                messages=[{"role": "user", "content": "hi"}],
+                decision_id="narrative:m1:1717000000000",
+            )
+        fields = redis_ops.stream_add.call_args.args[1]
+        assert fields["feature"] == "sentiment"
+
+    @patch("openrouter.client.requests.post")
+    def test_emission_failure_does_not_break_return(self, mock_post, config):
+        mock_post.return_value = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.0007},
+            },
+        )
+        redis_ops = MagicMock()
+        redis_ops.stream_add.side_effect = RuntimeError("redis down")
+        wrapper = OpenRouterWrapper(config, redis_ops=redis_ops)
+        with patch.dict(os.environ, {"POLYSCALPER_OPENROUTER_API_KEY": "sk-test"}):
+            content, cost, from_fallback = wrapper.complete(
+                task_type="sentiment",
+                messages=[{"role": "user", "content": "hi"}],
+                decision_id="narrative:m1:1717000000000",
+                feature="narrative",
+            )
+        # LSP: instrumentation failure must NOT change the (content, cost, from_fallback) contract.
+        assert content == "OK"
+        assert cost == 0.0007
+        assert from_fallback is False

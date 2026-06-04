@@ -101,6 +101,64 @@ class TestConfigDefaults:
         assert ta.min_confidence_threshold == 0.58
 
 
+class TestExperimentsConfig:
+    """Story 227: experiments.features.{feature}.{enabled,arm_split} A/B section."""
+
+    def test_narrative_experiment_seeded(self, default_config):
+        cfg = default_config
+        narrative = cfg.experiments.features["narrative"]
+        assert narrative.enabled is True
+        assert narrative.arm_split == 1.0
+
+    def test_missing_feature_has_no_entry(self, default_config):
+        cfg = default_config
+        assert "regime_bias" not in cfg.experiments.features
+
+    def test_features_coerced_from_dicts(self, tmp_path):
+        """YAML hands plain dicts; __post_init__ coerces to ExperimentConfig."""
+        from config.schema import ExperimentConfig
+        yaml_content = """
+experiments:
+  features:
+    narrative:
+      enabled: false
+      arm_split: 0.5
+"""
+        config_file = tmp_path / "exp.yaml"
+        config_file.write_text(yaml_content)
+        cfg = load_config(config_file)
+        narrative = cfg.experiments.features["narrative"]
+        assert isinstance(narrative, ExperimentConfig)
+        assert narrative.enabled is False
+        assert narrative.arm_split == 0.5
+
+    def test_arm_split_above_one_raises(self, tmp_path):
+        yaml_content = """
+experiments:
+  features:
+    narrative:
+      enabled: true
+      arm_split: 1.5
+"""
+        config_file = tmp_path / "exp_high.yaml"
+        config_file.write_text(yaml_content)
+        with pytest.raises(ValueError, match="arm_split"):
+            load_config(config_file)
+
+    def test_arm_split_below_zero_raises(self, tmp_path):
+        yaml_content = """
+experiments:
+  features:
+    narrative:
+      enabled: true
+      arm_split: -0.1
+"""
+        config_file = tmp_path / "exp_low.yaml"
+        config_file.write_text(yaml_content)
+        with pytest.raises(ValueError, match="arm_split"):
+            load_config(config_file)
+
+
 class TestEnvOverrides:
     def test_env_override_risk(self, monkeypatch):
         monkeypatch.setenv("POLYSCALPER_MAX_POSITION_PCT", "0.001")

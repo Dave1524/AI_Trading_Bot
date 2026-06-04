@@ -27,6 +27,7 @@ from .schema import (
     ExecutorConfig,
     StorageConfig,
     StrategistConfig,
+    ExperimentsConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -94,6 +95,7 @@ _SECTION_CLASSES = {
     "executor": ExecutorConfig,
     "storage": StorageConfig,
     "strategist": StrategistConfig,
+    "experiments": ExperimentsConfig,
 }
 
 
@@ -140,6 +142,12 @@ def _validate_config(config: GlobalConfig) -> None:
         raise ValueError(
             f"gas_usd_per_trade must be non-negative, got {config.cost_model.gas_usd_per_trade}"
         )
+    for feature, experiment in config.experiments.features.items():
+        if not (0.0 <= experiment.arm_split <= 1.0):
+            raise ValueError(
+                f"experiments.features[{feature!r}].arm_split must be in [0, 1], "
+                f"got {experiment.arm_split}"
+            )
 
 
 def load_config(path: str | Path | None = None) -> GlobalConfig:
