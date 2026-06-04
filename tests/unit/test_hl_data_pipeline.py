@@ -159,6 +159,97 @@ class TestHLDataPipelineAgent:
         pipe._check_staleness()
         assert ops.string_get(system_data_stale()) == "0"
 
+    def test_skew_ignores_candle_open_time(self):
+        """Regression: Candle.exchange_ts is bar-OPEN time (up to one timeframe behind
+        wall-clock). Feeding it into the skew EMA falsely pinned system:data_stale=1 and
+        halted the whole HL chain. Candles must not drive skew detection."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        open_ms = int(time.time() * 1000) - 60_000  # bar opened ~60s ago (normal mid-minute)
+        candle = Candle(
+            exchange_ts=open_ms,
+            market="BTC",
+            timeframe=Timeframe.M1,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=10.0,
+            trades=5,
+        )
+        pipe._on_ws_event(candle, snapshot=False)
+
+        assert pipe._clock.exchange_offset_ms() == 0
+        assert ops.string_get(system_data_stale()) != "1"
+
+    def test_skew_tracks_point_in_time_events(self):
+        """Trade/L2Book exchange_ts are point-in-time and still drive skew detection."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        tr = Trade(
+            exchange_ts=int(time.time() * 1000) - 300,
+            market="BTC",
+            side=Side.LONG,
+            price=100.5,
+            qty=0.1,
+            trade_id="t1",
+        )
+        pipe._on_ws_event(tr, snapshot=False)
+
+        assert pipe._clock.exchange_offset_ms() != 0
+
+    def test_normal_feed_latency_does_not_trip_halt(self):
+        """~1.2s WS transport latency (typical for HL) must not set data_stale=1."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        now = int(time.time() * 1000)
+        for i in range(40):
+            tr = Trade(
+                exchange_ts=now - 1200,
+                market="BTC",
+                side=Side.LONG,
+                price=100.5,
+                qty=0.1,
+                trade_id=f"t{i}",
+            )
+            pipe._on_ws_event(tr, snapshot=False)
+
+        assert ops.string_get(system_data_stale()) != "1"
+
+    def test_large_clock_skew_still_trips_halt(self):
+        """A genuine multi-second offset must still halt — the gate stays meaningful."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        now = int(time.time() * 1000)
+        for i in range(80):
+            tr = Trade(
+                exchange_ts=now - 6000,
+                market="BTC",
+                side=Side.LONG,
+                price=100.5,
+                qty=0.1,
+                trade_id=f"t{i}",
+            )
+            pipe._on_ws_event(tr, snapshot=False)
+
+        assert ops.string_get(system_data_stale()) == "1"
+
     def test_bar_close_publishes_pubsub(self):
         client, ops = _redis_client_and_ops()
         gcfg = load_config()

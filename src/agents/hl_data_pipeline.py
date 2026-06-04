@@ -32,6 +32,12 @@ logger = logging.getLogger("polyscalper.agents.hl_data_pipeline")
 
 _STALENESS_THRESHOLD_SEC = 30.0
 
+# Exchange-skew halt threshold. The measured offset is (local_arrival - exchange_ts),
+# which includes normal WS transport latency (~1s for HL), not just clock skew — so the
+# threshold sits well above that. Candle bar-OPEN timestamps are excluded entirely (see
+# _track_clock_skew); they are not point-in-time samples and would falsely trip the halt.
+_SKEW_THRESHOLD_MS = 2000
+
 
 class HLDataPipelineAgent(BaseAgent):
     """Owns HL WS feed, StreamWriter, OnlineFeatureEngine, RawWriter, SystemClock."""
@@ -150,10 +156,7 @@ class HLDataPipelineAgent(BaseAgent):
             if not snapshot:
                 self._stream_writer.write(raw_event)
             self._feature_engine.on_event(raw_event)
-            _ts = getattr(raw_event, "exchange_ts", None)
-            if _ts is not None:
-                self._clock.update_from_exchange(_ts)
-                self._clock.skew_ok()
+            self._track_clock_skew(raw_event)
             d = raw_event.model_dump(mode="json")
             if snapshot:
                 d["_snapshot"] = True
@@ -163,6 +166,20 @@ class HLDataPipelineAgent(BaseAgent):
                 self.redis_ops.publish(hl_bar_close(raw_event.market), "")
         except Exception:
             logger.error("_on_ws_event: unexpected error", exc_info=True)
+
+    def _track_clock_skew(self, raw_event: Any) -> None:
+        """Drive exchange-skew detection from point-in-time events only.
+
+        A Candle's ``exchange_ts`` is the bar-OPEN time — up to one timeframe behind
+        wall-clock — so feeding it into the skew EMA falsely trips the staleness halt.
+        """
+        if isinstance(raw_event, Candle):
+            return
+        exchange_ts = getattr(raw_event, "exchange_ts", None)
+        if exchange_ts is None:
+            return
+        self._clock.update_from_exchange(exchange_ts)
+        self._clock.skew_ok(_SKEW_THRESHOLD_MS)
 
     def run_cycle(self) -> None:
         self._check_staleness()
