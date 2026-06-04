@@ -36,6 +36,7 @@ def _make_position(
     gas_usd: float = 0.0,
     hypothesis_ids: Optional[str] = None,
     calibration_bucket: Optional[int] = None,
+    decision_ids: Optional[str] = None,
 ) -> PaperPosition:
     return PaperPosition(
         trade_id=f"{market_id}:1000",
@@ -54,6 +55,7 @@ def _make_position(
         gas_usd=gas_usd,
         hypothesis_ids=hypothesis_ids,
         calibration_bucket=calibration_bucket,
+        decision_ids=decision_ids,
     )
 
 
@@ -256,3 +258,84 @@ class TestPaperSettlementService:
 
         log = redis_ops.hash_get(redis_ops.keys_scan("trade:log:*", count=10)[0])
         assert log["market_slug"] == "test-market-slug"
+
+
+class TestLlmValueAttribution:
+    """Story 227 Step 3: settlement attributes realized PnL back to the narrative
+    decision_id(s) stored on the position — after the Redis log write, failure-isolated."""
+
+    def test_attributes_when_decision_ids_present(self, redis_ops):
+        from redis_layer.keys import system_metrics_llm_returns
+
+        service, tracker = _make_service(redis_ops, mids={"m1": 0.60})
+        tracker.store(
+            _make_position(
+                entry_odds=0.50,
+                size=10.0,
+                decision_ids=json.dumps(["narrative:m1:1717000000000"]),
+            )
+        )
+
+        settled = service.settle_cycle(now_ts=1_400.0, active_market_ids=["m1"])
+
+        assert settled == 1
+        raw = redis_ops.sorted_set_rev_range_by_rank(
+            system_metrics_llm_returns("narrative"), 0, -1, withscores=True
+        )
+        assert len(raw) == 1
+        member, _score = raw[0]
+        assert member.split("|")[0] == "narrative:m1:1717000000000"
+
+    def test_no_attribution_when_decision_ids_none(self, redis_ops):
+        from redis_layer.keys import system_metrics_llm_returns
+
+        service, tracker = _make_service(redis_ops, mids={"m1": 0.60})
+        tracker.store(_make_position(entry_odds=0.50, decision_ids=None))
+
+        settled = service.settle_cycle(now_ts=1_400.0, active_market_ids=["m1"])
+
+        assert settled == 1
+        assert (
+            redis_ops.sorted_set_rev_range_by_rank(
+                system_metrics_llm_returns("narrative"), 0, -1, withscores=True
+            )
+            == []
+        )
+
+    def test_no_attribution_when_decision_ids_empty_array(self, redis_ops):
+        from redis_layer.keys import system_metrics_llm_returns
+
+        service, tracker = _make_service(redis_ops, mids={"m1": 0.60})
+        tracker.store(_make_position(entry_odds=0.50, decision_ids="[]"))
+
+        service.settle_cycle(now_ts=1_400.0, active_market_ids=["m1"])
+
+        assert (
+            redis_ops.sorted_set_rev_range_by_rank(
+                system_metrics_llm_returns("narrative"), 0, -1, withscores=True
+            )
+            == []
+        )
+
+    def test_attribution_failure_does_not_abort_settlement(self, redis_ops, monkeypatch):
+        # Force attribute_settlement to raise; the trade log must STILL be written
+        # and the position cleared (attribution is best-effort).
+        import executor.paper_settlement as ps
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("attribution down")
+
+        monkeypatch.setattr(ps, "attribute_settlement", _boom)
+
+        service, tracker = _make_service(redis_ops, mids={"m1": 0.60})
+        tracker.store(
+            _make_position(
+                entry_odds=0.50, decision_ids=json.dumps(["narrative:m1:1717000000000"])
+            )
+        )
+
+        settled = service.settle_cycle(now_ts=1_400.0, active_market_ids=["m1"])
+
+        assert settled == 1
+        assert len(redis_ops.keys_scan("trade:log:*", count=10)) == 1
+        assert tracker.has_open("m1") is False

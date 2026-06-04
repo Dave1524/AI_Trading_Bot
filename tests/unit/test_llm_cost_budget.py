@@ -46,7 +46,7 @@ class TestLLMCostBudget:
         assert total < 1.10, f"At 45-min interval, cost ${total:.2f} should be under $1.10"
 
     def test_default_llm_cap(self):
-        """Default LLM cap is $1.00/day."""
+        """Default LLM cap is $1.00/day (Story 226: per-feature 'default' budget)."""
         from config.schema import GlobalConfig
         config = GlobalConfig()
-        assert config.llm.llm_daily_spend_cap_usd == 1.00
+        assert config.llm.llm_daily_spend_caps["default"] == 1.00

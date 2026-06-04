@@ -27,6 +27,7 @@ from .schema import (
     ExecutorConfig,
     StorageConfig,
     StrategistConfig,
+    ExperimentsConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -58,7 +59,9 @@ _ENV_OVERRIDES: dict[str, tuple[str, str, type | Callable[[str], Any]]] = {
     "CYCLE_INTERVAL_SEC": ("system", "cycle_interval_sec", int),
     "CRITICAL_PATH_BUDGET_MS": ("system", "critical_path_budget_ms", int),
     "HEARTBEAT_INTERVAL_SEC": ("system", "heartbeat_interval_sec", int),
-    "LLM_DAILY_SPEND_CAP_USD": ("llm", "llm_daily_spend_cap_usd", float),
+    # Story 226: per-feature LLM caps are a dict with no clean single-float env
+    # representation, so the old POLYSCALPER_LLM_DAILY_SPEND_CAP_USD override is
+    # dropped. Caps are configured via the YAML `llm.llm_daily_spend_caps` block.
     "LLM_TIMEOUT_SEC": ("llm", "llm_timeout_sec", int),
     "LOG_LEVEL": ("logging", "log_level", str),
     "LOG_FORMAT": ("logging", "log_format", str),
@@ -92,6 +95,7 @@ _SECTION_CLASSES = {
     "executor": ExecutorConfig,
     "storage": StorageConfig,
     "strategist": StrategistConfig,
+    "experiments": ExperimentsConfig,
 }
 
 
@@ -123,8 +127,13 @@ def _validate_config(config: GlobalConfig) -> None:
         raise ValueError(f"min_liquidity_usd must be positive, got {config.liquidity.min_liquidity_usd}")
     if config.system.critical_path_budget_ms <= 0:
         raise ValueError(f"critical_path_budget_ms must be positive, got {config.system.critical_path_budget_ms}")
-    if config.llm.llm_daily_spend_cap_usd < 0:
-        raise ValueError(f"llm_daily_spend_cap_usd must be non-negative, got {config.llm.llm_daily_spend_cap_usd}")
+    if "default" not in config.llm.llm_daily_spend_caps:
+        raise ValueError("llm_daily_spend_caps must include a 'default' fallback key")
+    for feature, cap in config.llm.llm_daily_spend_caps.items():
+        if cap < 0:
+            raise ValueError(
+                f"llm_daily_spend_caps[{feature!r}] must be non-negative, got {cap}"
+            )
     if not (0 < config.cost_model.payoff_fraction <= 1):
         raise ValueError(
             f"payoff_fraction must be in (0, 1], got {config.cost_model.payoff_fraction}"
@@ -133,6 +142,12 @@ def _validate_config(config: GlobalConfig) -> None:
         raise ValueError(
             f"gas_usd_per_trade must be non-negative, got {config.cost_model.gas_usd_per_trade}"
         )
+    for feature, experiment in config.experiments.features.items():
+        if not (0.0 <= experiment.arm_split <= 1.0):
+            raise ValueError(
+                f"experiments.features[{feature!r}].arm_split must be in [0, 1], "
+                f"got {experiment.arm_split}"
+            )
 
 
 def load_config(path: str | Path | None = None) -> GlobalConfig:

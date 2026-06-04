@@ -46,7 +46,12 @@ system:
   redis_reconnect_max_delay_sec: 30.0  # max backoff delay
 
 llm:
-  llm_daily_spend_cap_usd: 1.00       # $1/day LLM budget
+  llm_daily_spend_caps:                # Story 226: per-feature daily budgets (USD); unknown feature -> default
+    narrative: 1.00
+    regime_bias: 1.00
+    attribution: 1.00
+    filter: 1.00
+    default: 1.00
   llm_timeout_sec: 3                   # max LLM call duration
   llm_fallback: "rule_based"           # fallback when LLM unavailable
   openrouter_base_url: "https://openrouter.ai/api/v1"
@@ -59,6 +64,13 @@ llm:
     reflection: anthropic/claude-3-haiku
     strategy_review: anthropic/claude-3.5-sonnet
     strategy_major_review: anthropic/claude-sonnet-4-20250514
+
+# Story 227: LLM A/B experiment flags. arm_split = fraction of decisions in the "on" arm.
+experiments:
+  features:
+    narrative:
+      enabled: true
+      arm_split: 1.0                    # full-on until Story 233 flips to 0.5
 
 logging:
   log_level: "INFO"

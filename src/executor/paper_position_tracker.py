@@ -33,6 +33,9 @@ class PaperPosition:
     narrative_bias: Optional[float] = None
     learner_weights_snapshot: Optional[str] = None  # JSON object string
     calibration_bucket: Optional[int] = None
+    # Story 227: LLM decision_ids that influenced this trade (JSON array string,
+    # e.g. '["narrative:m1:1717..."]'). Survives to settlement for value attribution.
+    decision_ids: Optional[str] = None
 
     def to_redis_hash(self) -> dict[str, str]:
         h = {
@@ -59,6 +62,8 @@ class PaperPosition:
             h["learner_weights_snapshot"] = self.learner_weights_snapshot
         if self.calibration_bucket is not None:
             h["calibration_bucket"] = str(self.calibration_bucket)
+        if self.decision_ids is not None:
+            h["decision_ids"] = self.decision_ids
         return h
 
     @classmethod
@@ -88,6 +93,8 @@ class PaperPosition:
             kwargs["learner_weights_snapshot"] = data["learner_weights_snapshot"]
         if "calibration_bucket" in data:
             kwargs["calibration_bucket"] = int(data["calibration_bucket"])
+        if "decision_ids" in data:
+            kwargs["decision_ids"] = data["decision_ids"]
         return cls(**kwargs)
 
 

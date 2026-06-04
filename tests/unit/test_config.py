@@ -45,7 +45,14 @@ class TestConfigDefaults:
 
     def test_llm_defaults(self, default_config):
         cfg = default_config
-        assert cfg.llm.llm_daily_spend_cap_usd == 1.00
+        # Story 226: per-feature daily spend caps replace the scalar cap.
+        caps = cfg.llm.llm_daily_spend_caps
+        assert set(caps) == {"narrative", "regime_bias", "attribution", "filter", "default"}
+        assert caps["default"] == 1.00
+        assert caps["narrative"] == 1.00
+        assert caps["regime_bias"] == 1.00
+        assert caps["attribution"] == 1.00
+        assert caps["filter"] == 1.00
         assert cfg.llm.llm_timeout_sec == 3
         assert cfg.llm.llm_fallback == "rule_based"
         assert cfg.llm.openrouter_base_url == "https://openrouter.ai/api/v1"
@@ -94,6 +101,64 @@ class TestConfigDefaults:
         assert ta.min_confidence_threshold == 0.58
 
 
+class TestExperimentsConfig:
+    """Story 227: experiments.features.{feature}.{enabled,arm_split} A/B section."""
+
+    def test_narrative_experiment_seeded(self, default_config):
+        cfg = default_config
+        narrative = cfg.experiments.features["narrative"]
+        assert narrative.enabled is True
+        assert narrative.arm_split == 1.0
+
+    def test_missing_feature_has_no_entry(self, default_config):
+        cfg = default_config
+        assert "regime_bias" not in cfg.experiments.features
+
+    def test_features_coerced_from_dicts(self, tmp_path):
+        """YAML hands plain dicts; __post_init__ coerces to ExperimentConfig."""
+        from config.schema import ExperimentConfig
+        yaml_content = """
+experiments:
+  features:
+    narrative:
+      enabled: false
+      arm_split: 0.5
+"""
+        config_file = tmp_path / "exp.yaml"
+        config_file.write_text(yaml_content)
+        cfg = load_config(config_file)
+        narrative = cfg.experiments.features["narrative"]
+        assert isinstance(narrative, ExperimentConfig)
+        assert narrative.enabled is False
+        assert narrative.arm_split == 0.5
+
+    def test_arm_split_above_one_raises(self, tmp_path):
+        yaml_content = """
+experiments:
+  features:
+    narrative:
+      enabled: true
+      arm_split: 1.5
+"""
+        config_file = tmp_path / "exp_high.yaml"
+        config_file.write_text(yaml_content)
+        with pytest.raises(ValueError, match="arm_split"):
+            load_config(config_file)
+
+    def test_arm_split_below_zero_raises(self, tmp_path):
+        yaml_content = """
+experiments:
+  features:
+    narrative:
+      enabled: true
+      arm_split: -0.1
+"""
+        config_file = tmp_path / "exp_low.yaml"
+        config_file.write_text(yaml_content)
+        with pytest.raises(ValueError, match="arm_split"):
+            load_config(config_file)
+
+
 class TestEnvOverrides:
     def test_env_override_risk(self, monkeypatch):
         monkeypatch.setenv("POLYSCALPER_MAX_POSITION_PCT", "0.001")
@@ -109,10 +174,13 @@ class TestEnvOverrides:
         assert cfg.redis.host == "redis.example.com"
         assert cfg.redis.port == 6380
 
-    def test_env_override_llm(self, monkeypatch):
+    def test_llm_spend_cap_env_override_dropped(self, monkeypatch):
+        # Story 226: per-feature caps are YAML-only; the old scalar env override
+        # was removed. Setting it must have no effect on the per-feature caps.
         monkeypatch.setenv("POLYSCALPER_LLM_DAILY_SPEND_CAP_USD", "2.50")
         cfg = load_config()
-        assert cfg.llm.llm_daily_spend_cap_usd == 2.50
+        assert not hasattr(cfg.llm, "llm_daily_spend_cap_usd")
+        assert cfg.llm.llm_daily_spend_caps["default"] == 1.00
 
 
 class TestConfigValidation:
@@ -162,3 +230,31 @@ risk:
         monkeypatch.setenv("POLYSCALPER_GAS_USD_PER_TRADE", "-0.01")
         with pytest.raises(ValueError, match="gas_usd_per_trade"):
             load_config()
+
+    def test_negative_llm_spend_cap_raises(self, tmp_path):
+        """Story 226: a negative per-feature LLM cap is rejected."""
+        yaml_content = """
+llm:
+  llm_daily_spend_caps:
+    narrative: -1.00
+    regime_bias: 1.00
+    attribution: 1.00
+    filter: 1.00
+    default: 1.00
+"""
+        config_file = tmp_path / "neg_cap.yaml"
+        config_file.write_text(yaml_content)
+        with pytest.raises(ValueError, match="llm_daily_spend_caps"):
+            load_config(config_file)
+
+    def test_missing_default_llm_spend_cap_raises(self, tmp_path):
+        """Story 226: the 'default' fallback cap key is required."""
+        yaml_content = """
+llm:
+  llm_daily_spend_caps:
+    narrative: 1.00
+"""
+        config_file = tmp_path / "no_default_cap.yaml"
+        config_file.write_text(yaml_content)
+        with pytest.raises(ValueError, match="default"):
+            load_config(config_file)

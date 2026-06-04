@@ -22,7 +22,7 @@ Shared only: `src/domain/`, `src/redis_layer/`, `src/config/`, `system:data_stal
 
 `max_position_pct`: 0.3% | `daily_loss_cap_pct`: 3% | `drawdown_circuit_breaker`: 5%
 `min_confidence_threshold`: 0.58 | `min_market_liquidity`: $5k | `max_slippage_pct`: 1%
-`llm_daily_spend_cap_usd`: $1.00 | `learning_update_interval`: 50 trades | `learning_max_weight_delta`: 0.05
+`llm_daily_spend_caps`: $1.00 per feature {narrative, regime_bias, attribution, filter, default} | `learning_update_interval`: 50 trades | `learning_max_weight_delta`: 0.05
 
 ## Redis Key Schema
 

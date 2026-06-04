@@ -77,7 +77,9 @@ class NarrativeDetectionAgent(BaseAgent):
         """Create OpenRouter wrapper if not injected (testability)."""
         try:
             if self._wrapper is None:
-                self._wrapper = OpenRouterWrapper(self.config)
+                # Story 227: pass the agent's Redis handle so wrapper.complete can
+                # emit one system:metrics:llm_calls record per narrative decision.
+                self._wrapper = OpenRouterWrapper(self.config, redis_ops=self.redis_ops)
             if not self._narrative_config.enabled:
                 logger.info("[narrative] Agent disabled via config; will skip all cycles")
         except Exception as e:

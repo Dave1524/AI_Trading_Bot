@@ -64,6 +64,27 @@ Create `.env` from `.env.example`. **Never commit `.env` or any file containing 
 
 **Config file:** Per S-000, config uses canonical parameter names. Example: `config/defaults.yaml` or env overrides.
 
+> **Removed (Story 226):** `POLYSCALPER_LLM_DAILY_SPEND_CAP_USD` no longer exists. The single global LLM cap was replaced by a per-feature mapping (`llm.llm_daily_spend_caps`). A `dict[str, float]` has no clean single-float env representation, so LLM budgets are **YAML-only** — set them in the `llm:` block of `config/defaults.yaml`, not via env.
+
+### 3.1 LLM Budgets (per-feature caps)
+
+Story 226 split the single `$1/day` LLM cap into per-feature daily budgets so one greedy consumer (e.g. a multi-turn Narrative tool-use loop) cannot starve the others. Configure them under the `llm:` block in `config/defaults.yaml`:
+
+```yaml
+llm:
+  llm_daily_spend_caps:        # per-feature daily budgets (USD)
+    narrative: 1.00            # NarrativeAgent sentiment calls
+    regime_bias: 1.00          # Strategist regime/strategy-review calls
+    attribution: 1.00          # reserved (no live caller yet)
+    filter: 1.00               # reserved (no live caller yet)
+    default: 1.00              # fallback for any unknown feature
+```
+
+- **Five keys:** `narrative`, `regime_bias`, `attribution`, `filter`, `default`. The `default` key is **required** (loader raises `ValueError` if missing); every value must be non-negative.
+- **Unknown feature → `default`:** any feature (or task_type that maps to a feature) not present in the map falls back to the `default` cap. This mirrors the model-routing fallback in `routing.get_model_for_task_type`.
+- **In-memory, per-process:** each `OpenRouterWrapper` keeps its own `DailySpendTracker`; budgets are not shared across processes (Narrative and Strategist track independently). Cross-process Redis-backed budgets are intentionally out of scope.
+- **Reset:** spend resets at **UTC midnight** (the tracker buckets spend by UTC date).
+
 ---
 
 ## 4. Local Setup (Development)

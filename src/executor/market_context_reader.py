@@ -51,6 +51,21 @@ def narrative_bias_value(narrative_signal: NarrativeSignal | None) -> float | No
     return None
 
 
+def narrative_decision_id(
+    market_id: str, narrative_signal: NarrativeSignal | None
+) -> str | None:
+    """Reconstruct the narrative LLM decision_id from the signal's timestamp.
+
+    Byte-equal to the id ``analyze_sentiment`` minted from the same
+    ``signal.timestamp`` (Story 227). Returns ``None`` when there is no signal.
+    Pure — no Redis. NOT derived from ``entry_time`` (narrative runs on its own
+    30s loop; an entry-time-derived id would never match the call record).
+    """
+    if narrative_signal is None:
+        return None
+    return f"narrative:{market_id}:{int(narrative_signal.timestamp * 1000)}"
+
+
 class MarketContextReader:
     """Reads per-market TA/narrative/calibration data from Redis."""
 

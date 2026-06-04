@@ -70,9 +70,20 @@ def _default_task_type_to_model() -> dict[str, str]:
     }
 
 
+def _default_llm_daily_spend_caps() -> dict[str, float]:
+    # Story 226: per-feature daily budgets (USD). Unknown feature -> "default".
+    return {
+        "narrative": 1.00,
+        "regime_bias": 1.00,
+        "attribution": 1.00,
+        "filter": 1.00,
+        "default": 1.00,
+    }
+
+
 @dataclass
 class LLMConfig:
-    llm_daily_spend_cap_usd: float = 1.00
+    llm_daily_spend_caps: dict[str, float] = field(default_factory=_default_llm_daily_spend_caps)
     llm_timeout_sec: int = 3
     llm_fallback: str = "rule_based"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
@@ -80,6 +91,26 @@ class LLMConfig:
     backoff_base_sec: float = 1.0
     backoff_max_sec: float = 60.0
     task_type_to_model: dict[str, str] = field(default_factory=_default_task_type_to_model)
+
+
+@dataclass
+class ExperimentConfig:
+    """Story 227: per-feature A/B experiment flags."""
+    enabled: bool = True
+    arm_split: float = 1.0  # fraction of decisions in the "on" arm (0.0–1.0)
+
+
+@dataclass
+class ExperimentsConfig:
+    """Story 227: container of per-feature experiment configs keyed by feature name."""
+    features: dict[str, ExperimentConfig] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # YAML hands us plain dicts; coerce so cls(**section_data) works in loader.
+        self.features = {
+            k: v if isinstance(v, ExperimentConfig) else ExperimentConfig(**v)
+            for k, v in (self.features or {}).items()
+        }
 
 
 @dataclass
@@ -293,3 +324,4 @@ class GlobalConfig:
     executor: ExecutorConfig = field(default_factory=ExecutorConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
     strategist: StrategistConfig = field(default_factory=StrategistConfig)
+    experiments: ExperimentsConfig = field(default_factory=ExperimentsConfig)

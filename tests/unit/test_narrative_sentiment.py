@@ -195,3 +195,56 @@ class TestAnalyzeSentiment:
         wrapper = self._mock_wrapper(content=long_response)
         sig = analyze_sentiment("m1", {}, wrapper, self._config())
         assert len(sig.summary) <= 200
+
+
+class TestDecisionIdCorrelation:
+    """Story 227: analyze_sentiment mints a decision_id from a single `now` and
+    stamps that SAME `now` onto signal.timestamp, so the id is byte-reconstructable."""
+
+    def _mock_wrapper(self, content="BIAS:YES CONFIDENCE:0.72", cost=0.0001, fallback=False):
+        wrapper = MagicMock()
+        wrapper.complete.return_value = (content, cost, fallback)
+        return wrapper
+
+    def _config(self):
+        return NarrativeAgentConfig(
+            loop_interval_sec=30,
+            max_analysis_latency_ms=5000,
+            default_fusion_weight=0.0,
+            sentiment_max_tokens=150,
+            sentiment_temperature=0.3,
+            signal_ttl_sec=90,
+            enabled=True,
+        )
+
+    def test_mints_decision_id_from_signal_timestamp(self):
+        wrapper = self._mock_wrapper("BIAS:YES CONFIDENCE:0.72")
+        sig = analyze_sentiment("m1", {}, wrapper, self._config())
+        minted = wrapper.complete.call_args.kwargs["decision_id"]
+        assert minted == f"narrative:m1:{int(sig.timestamp * 1000)}"
+        assert wrapper.complete.call_args.kwargs["feature"] == "narrative"
+
+    def test_neutral_signal_timestamp_matches_minted_id(self):
+        # Fallback path returns a neutral signal — its timestamp must STILL be the
+        # captured `now`, so the executor can reconstruct the id later.
+        wrapper = self._mock_wrapper(content=None, fallback=True)
+        sig = analyze_sentiment("m1", {}, wrapper, self._config())
+        minted = wrapper.complete.call_args.kwargs["decision_id"]
+        assert minted == f"narrative:m1:{int(sig.timestamp * 1000)}"
+
+    def test_explicit_decision_id_used_verbatim(self):
+        wrapper = self._mock_wrapper("BIAS:YES CONFIDENCE:0.72")
+        sig = analyze_sentiment(
+            "m1", {}, wrapper, self._config(), decision_id="custom:abc:123"
+        )
+        assert wrapper.complete.call_args.kwargs["decision_id"] == "custom:abc:123"
+        # signal.timestamp remains a valid epoch float regardless of the explicit id.
+        assert isinstance(sig.timestamp, float) and sig.timestamp > 0
+
+    def test_signal_timestamp_is_valid_epoch(self):
+        import time as _time
+        before = _time.time()
+        wrapper = self._mock_wrapper("BIAS:YES CONFIDENCE:0.72")
+        sig = analyze_sentiment("m1", {}, wrapper, self._config())
+        after = _time.time()
+        assert before <= sig.timestamp <= after

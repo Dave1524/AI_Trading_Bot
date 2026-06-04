@@ -8,6 +8,9 @@ from redis_layer.keys import (
     system_data_stale, paper_position,
     hl_bar_close,
     hl_executor_paused, hl_executor_session_baseline,
+    system_metrics_llm_calls,
+    system_metrics_llm_returns,
+    system_metrics_llm_value_per_dollar,
     KEY_REGISTRY,
 )
 
@@ -60,6 +63,18 @@ class TestKeyGeneration:
     def test_hl_executor_session_baseline(self):
         assert hl_executor_session_baseline() == "hl:executor:session_baseline"
 
+    def test_system_metrics_llm_calls(self):
+        assert system_metrics_llm_calls() == "system:metrics:llm_calls"
+
+    def test_system_metrics_llm_returns(self):
+        assert system_metrics_llm_returns("narrative") == "system:metrics:llm_returns:narrative"
+
+    def test_system_metrics_llm_value_per_dollar(self):
+        assert (
+            system_metrics_llm_value_per_dollar("narrative")
+            == "system:metrics:llm_value_per_dollar:narrative"
+        )
+
 
 class TestKeyRegistry:
     def test_registry_has_all_patterns(self):
@@ -94,8 +109,13 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["hl:executor:paused"] == "string"
         assert KEY_REGISTRY["hl:executor:session_baseline"] == "string"
 
+    def test_llm_metrics_keys_in_registry(self):
+        assert KEY_REGISTRY["system:metrics:llm_calls"] == "stream"
+        assert KEY_REGISTRY["system:metrics:llm_returns:{feature}"] == "sorted_set"
+        assert KEY_REGISTRY["system:metrics:llm_value_per_dollar:{feature}"] == "sorted_set"
+
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 46
+        assert len(KEY_REGISTRY) == 49
 
     def test_system_data_stale_in_registry(self):
         assert KEY_REGISTRY["system:data_stale"] == "string"

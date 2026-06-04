@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Callable, Optional
 
@@ -16,6 +17,7 @@ from executor.trade_log_writer import (
     write_trade_log_to_redis,
     write_trade_log_to_sqlite,
 )
+from experiments.value_attribution import attribute_settlement
 from redis_layer.keys import ta_calibration, trade_pending
 from redis_layer.operations import RedisOperations
 
@@ -108,6 +110,7 @@ class PaperSettlementService:
         log = self._build_log(market_id, position, outcome, net_pnl, exit_code, now_ts)
         if not self._write_redis_log(position.trade_id, log, market_id):
             return False
+        self._attribute_llm_value(market_id, position, net_pnl, now_ts)
         self._delete_pending(market_id)
         self._update_calibration(market_id, position, outcome)
         self._write_hypothesis_outcome(market_id, position, outcome, net_pnl, now_ts)
@@ -214,6 +217,50 @@ class PaperSettlementService:
         self._redis_ops.hash_set(
             cal_key, {total_field: str(new_total), wins_field: str(new_wins)}
         )
+
+    def _attribute_llm_value(
+        self,
+        market_id: str,
+        position: PaperPosition,
+        net_pnl: float,
+        now_ts: float,
+    ) -> None:
+        """Story 227: attribute this trade's realized return to its LLM decision_id(s).
+
+        Runs AFTER the Redis log write (idempotent: the close re-runs next cycle if
+        that write fails) and is failure-isolated like ``_write_hypothesis_outcome`` —
+        attribution must never abort settlement. ``net_pnl`` is the per-trade
+        ``pnl_pct`` (the Sharpe return); ``net_pnl * size`` is forwarded only for
+        optional USD framing and never enters the Sharpe math. Skipped when the
+        position carries no decision_ids.
+        """
+        decision_ids = self._parse_decision_ids(position)
+        if not decision_ids:
+            return
+        try:
+            attribute_settlement(
+                self._redis_ops,
+                decision_ids=decision_ids,
+                pnl_pct=net_pnl,
+                realized_pnl_usd=net_pnl * position.size,
+                ts=now_ts,
+            )
+        except Exception as e:
+            logger.warning(
+                "[PaperSettlement] LLM value attribution failed for %s: %s", market_id, e
+            )
+
+    @staticmethod
+    def _parse_decision_ids(position: PaperPosition) -> list[str]:
+        """Decode the position's decision_ids JSON array; empty list on missing/bad data."""
+        raw = getattr(position, "decision_ids", None)
+        if not raw:
+            return []
+        try:
+            ids = json.loads(raw)
+            return ids if isinstance(ids, list) else []
+        except (json.JSONDecodeError, TypeError):
+            return []
 
     def _write_hypothesis_outcome(
         self,

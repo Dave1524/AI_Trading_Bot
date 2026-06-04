@@ -21,6 +21,18 @@ class TestValidateDecisions:
             d = StrategistDecision(param, "0", "1", "test")
             assert validate_decisions([d]) == []
 
+    def test_llm_spend_caps_immutable(self):
+        # Story 226: the per-feature caps map itself is immutable.
+        d = StrategistDecision("llm.llm_daily_spend_caps", "1.00", "5.00", "test")
+        assert validate_decisions([d]) == []
+
+    def test_llm_spend_caps_sub_path_immutable(self):
+        # Story 226: per-feature sub-paths (prefix match) are also blocked.
+        d = StrategistDecision(
+            "llm.llm_daily_spend_caps.narrative", "1.00", "5.00", "test"
+        )
+        assert validate_decisions([d]) == []
+
     def test_out_of_bounds_blocked(self):
         # Min confidence too high
         d = StrategistDecision("risk.min_confidence_threshold", "0.58", "0.90", "test")

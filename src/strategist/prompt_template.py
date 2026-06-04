@@ -11,7 +11,7 @@ Rules:
 2. Each change must have: parameter_path, old_value, new_value, reason.
 3. You can recommend "pause" by setting playbook.daily_trade_cap to 0 with a reason.
 4. Be conservative — small incremental changes only.
-5. Never change immutable safety parameters (drawdown_circuit_breaker, max_exposure_pct, paper_mode, llm_daily_spend_cap_usd).
+5. Never change immutable safety parameters (drawdown_circuit_breaker, max_exposure_pct, paper_mode, llm_daily_spend_caps).
 6. If performance is acceptable, return an empty array [].
 
 Parameter bounds:

@@ -122,6 +122,31 @@ def risk_events() -> str:
     return "risk:events"
 
 
+def system_metrics_llm_calls() -> str:
+    """Redis Stream of per-call LLM cost records (rolling 1000-entry window).
+
+    Fields: feature, cost_usd, decision_id, timestamp, experiment_arm (on|off|control).
+    """
+    return "system:metrics:llm_calls"
+
+
+def system_metrics_llm_returns(feature: str) -> str:
+    """Sorted set per feature: raw per-decision return/cost/arm samples.
+
+    Source of truth for rolling Sharpe + per-arm A/B series. score=timestamp,
+    member='{decision_id}|{pnl_pct:.6f}|{cost_usd:.6f}|{arm}'. Capped at 1000.
+    """
+    return f"system:metrics:llm_returns:{feature}"
+
+
+def system_metrics_llm_value_per_dollar(feature: str) -> str:
+    """Sorted set per feature: rolling-Sharpe/cost SNAPSHOT series.
+
+    member='{decision_id}|{value_per_dollar:.6f}', score=timestamp. Capped at 1000.
+    """
+    return f"system:metrics:llm_value_per_dollar:{feature}"
+
+
 def executor_metrics() -> str:
     """Hash of executor fill/reject/slippage counters."""
     return "executor:metrics"
@@ -264,6 +289,9 @@ KEY_REGISTRY: dict[str, str] = {
     "learner:weights:per_setup:{setup_id}": "hash",
     "latency:events": "stream",
     "risk:events": "sorted_set",
+    "system:metrics:llm_calls": "stream",
+    "system:metrics:llm_returns:{feature}": "sorted_set",
+    "system:metrics:llm_value_per_dollar:{feature}": "sorted_set",
     "executor:metrics": "hash",
     "metrics:latency:cycle": "sorted_set",
     "metrics:latency:settlement": "sorted_set",
