@@ -33,8 +33,15 @@ class TestOpenRouterWrapper:
 
     @patch("openrouter.client.requests.post")
     def test_cap_reached_returns_fallback(self, mock_post, config):
-        # Use a config with very low cap
-        config.llm.llm_daily_spend_cap_usd = 0.0
+        # Story 226 Step 4: every per-feature cap is zeroed, so the
+        # sentiment->narrative cap-check blocks the call before any HTTP.
+        config.llm.llm_daily_spend_caps = {
+            "narrative": 0.0,
+            "regime_bias": 0.0,
+            "attribution": 0.0,
+            "filter": 0.0,
+            "default": 0.0,
+        }
         wrapper = OpenRouterWrapper(config)
         content, cost, from_fallback = wrapper.complete(
             task_type="sentiment",
@@ -67,6 +74,27 @@ class TestOpenRouterWrapper:
         call_kwargs = mock_post.call_args[1]
         body = call_kwargs["json"]
         assert body["model"] == "anthropic/claude-3.5-sonnet"
+
+    @patch("openrouter.client.requests.post")
+    def test_success_records_into_feature_bucket(self, mock_post, config):
+        # Story 226 Step 4: a successful sentiment call spends from the
+        # "narrative" bucket (sentiment -> narrative), leaving "default" at 0.
+        mock_post.return_value = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": 0.0007},
+            },
+        )
+        wrapper = OpenRouterWrapper(config)
+        with patch.dict(os.environ, {"POLYSCALPER_OPENROUTER_API_KEY": "sk-test"}):
+            wrapper.complete(
+                task_type="sentiment",
+                messages=[{"role": "user", "content": "hi"}],
+            )
+        tracker = wrapper._spend_tracker
+        assert tracker.get_daily_spend("narrative") == pytest.approx(0.0007)
+        assert tracker.get_daily_spend("default") == 0.0
 
     @patch("openrouter.client.requests.post")
     def test_sentiment_uses_haiku_model(self, mock_post, config):

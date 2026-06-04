@@ -10,9 +10,20 @@ IMMUTABLE_PARAMS = frozenset({
     "risk.drawdown_circuit_breaker",
     "risk.max_exposure_pct",
     "executor.paper_mode",
-    "llm.llm_daily_spend_cap_usd",
+    "llm.llm_daily_spend_caps",
     "risk.max_position_pct_hard_cap",
 })
+
+
+def _is_immutable(path: str) -> bool:
+    """True if path is an immutable param or a sub-path under one.
+
+    A prefix match (immutable + ".") blocks per-feature sub-paths such as
+    ``llm.llm_daily_spend_caps.narrative`` (Story 226), not just the exact key.
+    """
+    if path in IMMUTABLE_PARAMS:
+        return True
+    return any(path.startswith(p + ".") for p in IMMUTABLE_PARAMS)
 
 # Adjustable parameters with min/max bounds
 ADJUSTABLE_BOUNDS: dict[str, tuple[float, float]] = {
@@ -45,8 +56,8 @@ def validate_decisions(decisions: list[StrategistDecision]) -> list[StrategistDe
     """
     valid = []
     for d in decisions:
-        # Check immutable
-        if d.parameter_path in IMMUTABLE_PARAMS:
+        # Check immutable (exact key or per-feature sub-path)
+        if _is_immutable(d.parameter_path):
             logger.warning(
                 "Strategist guardrail: blocked change to immutable param %s",
                 d.parameter_path,

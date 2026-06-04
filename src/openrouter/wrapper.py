@@ -9,6 +9,7 @@ import requests
 from alerting.sender import LogAlertSender
 from config.schema import GlobalConfig, LLMConfig
 from openrouter.client import OpenRouterClient
+from openrouter.feature_map import feature_for_task_type
 from openrouter.routing import get_model_for_task_type
 from openrouter.spend_tracker import DailySpendTracker
 
@@ -48,9 +49,12 @@ class OpenRouterWrapper:
             (content, cost_usd, from_fallback)
             When from_fallback=True: content may be None; cost_usd=0.
         """
-        # Cap check before call
-        if self._spend_tracker.is_at_cap():
-            logger.warning("LLM daily cap reached; returning fallback")
+        # Resolve which per-feature budget this task_type spends from (Story 226).
+        feature = feature_for_task_type(task_type)
+
+        # Cap check before call — gated on this feature's budget only.
+        if self._spend_tracker.is_at_cap(feature):
+            logger.warning("LLM daily cap reached for feature=%s; returning fallback", feature)
             return None, 0.0, True
 
         model_id = get_model_for_task_type(task_type, self._llm_config)
@@ -65,11 +69,12 @@ class OpenRouterWrapper:
                     max_tokens=max_tokens,
                     temperature=temperature,
                 )
-                self._spend_tracker.add(cost_usd)
+                self._spend_tracker.add(cost_usd, feature)
                 self._reset_failure_state()
                 logger.info(
-                    "OpenRouter complete: task=%s model=%s cost=%.6f",
+                    "OpenRouter complete: task=%s feature=%s model=%s cost=%.6f",
                     task_type,
+                    feature,
                     model_id,
                     cost_usd,
                 )

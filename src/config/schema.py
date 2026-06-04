@@ -70,9 +70,20 @@ def _default_task_type_to_model() -> dict[str, str]:
     }
 
 
+def _default_llm_daily_spend_caps() -> dict[str, float]:
+    # Story 226: per-feature daily budgets (USD). Unknown feature -> "default".
+    return {
+        "narrative": 1.00,
+        "regime_bias": 1.00,
+        "attribution": 1.00,
+        "filter": 1.00,
+        "default": 1.00,
+    }
+
+
 @dataclass
 class LLMConfig:
-    llm_daily_spend_cap_usd: float = 1.00
+    llm_daily_spend_caps: dict[str, float] = field(default_factory=_default_llm_daily_spend_caps)
     llm_timeout_sec: int = 3
     llm_fallback: str = "rule_based"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"

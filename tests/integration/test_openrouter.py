@@ -54,7 +54,10 @@ class TestOpenRouterIntegration:
             },
         )
         config = load_config()
-        config.llm.llm_daily_spend_cap_usd = 0.0003  # cap below cost per call
+        # Story 226 Step 4: sentiment -> narrative feature; cap the narrative
+        # budget below per-call cost so the second sentiment call falls back
+        # while the (untouched, full) "default" budget proves feature routing.
+        config.llm.llm_daily_spend_caps["narrative"] = 0.0003  # cap below cost per call
         wrapper = OpenRouterWrapper(config)
         with patch.dict(os.environ, {"POLYSCALPER_OPENROUTER_API_KEY": "sk-test"}):
             content1, cost1, fallback1 = wrapper.complete(
