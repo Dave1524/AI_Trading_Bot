@@ -574,3 +574,52 @@ class TestGetL2SnapshotCached:
         )
         assert snap_cached["bids"] == [[49_990.0, 1.0]]
         assert snap_cached["asks"] == [[50_010.0, 1.0]]
+
+
+# ---------------------------------------------------------------------------
+# Aggregation-chain diagnostic: 5m/15m features populate from a continuous 1m
+# feed. Confirms the production null (atr_5m/ema21_5m/…) is pure warmup, not an
+# OnlineFeatureEngine / CandleAggregator bug. (HL backfill investigation)
+# ---------------------------------------------------------------------------
+
+
+def _feed_minute_bars(engine: OnlineFeatureEngine, symbol: str, count: int) -> None:
+    """Feed `count` distinct closed 1m bars on consecutive minute boundaries."""
+    for i in range(count):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * i, close=100.0 + (i % 7)))
+
+
+def test_5m_features_populate_with_continuous_1m_feed(redis_ops):
+    """130 distinct 1m bars (~2.2h) span 5m buckets 0..25 → 25 closed 5m bars.
+
+    atr_5m needs 14 closed 5m bars, ema21_5m needs 21 — both well covered. If
+    these stay None, the aggregation chain has a real bug to fix before backfill.
+    """
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+    _feed_minute_bars(engine, symbol, 130)
+
+    snap = engine.get_snapshot(symbol)
+    assert snap["atr_5m"] is not None, "atr_5m must populate after 25 closed 5m bars"
+    assert snap["atr_5m"] > 0.0
+    assert snap["ema9_5m"] is not None
+    assert snap["ema20_5m"] is not None
+    assert snap["ema21_5m"] is not None, "ema21_5m must populate after 21+ 5m bars"
+
+
+def test_15m_features_populate_with_continuous_1m_feed(redis_ops):
+    """340 distinct 1m bars (~5.7h) span 15m buckets 0..22 → 22 closed 15m bars.
+
+    Covers atr_15m (14), ema9/20/21_15m. ema20_15m is the slowest warmup at
+    ~5h of continuous uptime — the reason restarts leave 15m fields null.
+    """
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "ETH"
+    _feed_minute_bars(engine, symbol, 340)
+
+    snap = engine.get_snapshot(symbol)
+    assert snap["atr_15m"] is not None, "atr_15m must populate after 22 closed 15m bars"
+    assert snap["atr_15m"] > 0.0
+    assert snap["ema9_15m"] is not None
+    assert snap["ema20_15m"] is not None, "ema20_15m must populate after 20+ 15m bars"
+    assert snap["ema21_15m"] is not None

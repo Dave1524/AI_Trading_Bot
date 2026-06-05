@@ -95,7 +95,7 @@ GlobalConfig  — top-level config dataclass containing:
   .liquidity: LiquidityConfig  (min_liquidity_usd, max_position_pct_of_liquidity, max_slippage_pct)
   .learning: LearningConfig    (learning_window_trades, learning_update_interval, ta_default, narrative_default)
   .system: SystemConfig        (cycle_interval_sec, critical_path_budget_ms, heartbeat_interval_sec)
-  .llm: LLMConfig              (llm_daily_spend_cap_usd, llm_timeout_sec, llm_fallback)
+  .llm: LLMConfig              (llm_daily_spend_caps, llm_timeout_sec, llm_fallback)
   .redis: RedisConfig          (host, port, db, password, socket_timeout)
   .data_pipeline: DataPipelineConfig  (gamma_api_base_url, clob_api_base_url, market_ids)
   .executor: ExecutorConfig    (paper_mode, retry_max, paper_capital_usd)

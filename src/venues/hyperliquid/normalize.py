@@ -84,8 +84,8 @@ def _normalize_l2book(raw: dict) -> L2Book:
     )
 
 
-def _normalize_candle(raw: dict) -> Candle:
-    data = raw["data"]
+def _candle_from_data(data: dict) -> Candle:
+    """Map a raw candle payload (t/s/i/o/h/l/c/v/n) to a Candle. exchange_ts = `t`."""
     return Candle(
         exchange_ts=int(data["t"]),
         market=data["s"],
@@ -97,6 +97,20 @@ def _normalize_candle(raw: dict) -> Candle:
         volume=float(data["v"]),
         trades=int(data["n"]),
     )
+
+
+def _normalize_candle(raw: dict) -> Candle:
+    return _candle_from_data(raw["data"])
+
+
+def candle_from_snapshot_row(row: dict) -> Candle:
+    """Map a /info ``candleSnapshot`` row to a Candle.
+
+    Rows share the WS candle ``data`` shape, so the same mapper applies. The extra
+    ``T`` (close ms) a row carries is not part of Candle; callers use it to drop the
+    still-forming bar before replaying history into the feature engine.
+    """
+    return _candle_from_data(row)
 
 
 def _normalize_oi(raw: dict) -> OI:

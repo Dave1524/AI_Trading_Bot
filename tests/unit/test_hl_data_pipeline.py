@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import fakeredis
 import pytest
@@ -159,6 +161,97 @@ class TestHLDataPipelineAgent:
         pipe._check_staleness()
         assert ops.string_get(system_data_stale()) == "0"
 
+    def test_skew_ignores_candle_open_time(self):
+        """Regression: Candle.exchange_ts is bar-OPEN time (up to one timeframe behind
+        wall-clock). Feeding it into the skew EMA falsely pinned system:data_stale=1 and
+        halted the whole HL chain. Candles must not drive skew detection."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        open_ms = int(time.time() * 1000) - 60_000  # bar opened ~60s ago (normal mid-minute)
+        candle = Candle(
+            exchange_ts=open_ms,
+            market="BTC",
+            timeframe=Timeframe.M1,
+            open=100.0,
+            high=101.0,
+            low=99.0,
+            close=100.5,
+            volume=10.0,
+            trades=5,
+        )
+        pipe._on_ws_event(candle, snapshot=False)
+
+        assert pipe._clock.exchange_offset_ms() == 0
+        assert ops.string_get(system_data_stale()) != "1"
+
+    def test_skew_tracks_point_in_time_events(self):
+        """Trade/L2Book exchange_ts are point-in-time and still drive skew detection."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        tr = Trade(
+            exchange_ts=int(time.time() * 1000) - 300,
+            market="BTC",
+            side=Side.LONG,
+            price=100.5,
+            qty=0.1,
+            trade_id="t1",
+        )
+        pipe._on_ws_event(tr, snapshot=False)
+
+        assert pipe._clock.exchange_offset_ms() != 0
+
+    def test_normal_feed_latency_does_not_trip_halt(self):
+        """~1.2s WS transport latency (typical for HL) must not set data_stale=1."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        now = int(time.time() * 1000)
+        for i in range(40):
+            tr = Trade(
+                exchange_ts=now - 1200,
+                market="BTC",
+                side=Side.LONG,
+                price=100.5,
+                qty=0.1,
+                trade_id=f"t{i}",
+            )
+            pipe._on_ws_event(tr, snapshot=False)
+
+        assert ops.string_get(system_data_stale()) != "1"
+
+    def test_large_clock_skew_still_trips_halt(self):
+        """A genuine multi-second offset must still halt — the gate stays meaningful."""
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp())
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+
+        now = int(time.time() * 1000)
+        for i in range(80):
+            tr = Trade(
+                exchange_ts=now - 6000,
+                market="BTC",
+                side=Side.LONG,
+                price=100.5,
+                qty=0.1,
+                trade_id=f"t{i}",
+            )
+            pipe._on_ws_event(tr, snapshot=False)
+
+        assert ops.string_get(system_data_stale()) == "1"
+
     def test_bar_close_publishes_pubsub(self):
         client, ops = _redis_client_and_ops()
         gcfg = load_config()
@@ -242,9 +335,82 @@ class TestHLDataPipelineAgent:
         t.join(timeout=15.0)
 
 
+class TestHLDataPipelineBackfill:
+    """Startup candle backfill: replay recent 1m history through the feature engine
+    so 5m/15m indicators are warm within seconds of a restart (not ~5h)."""
+
+    def _pipe(self):
+        client, ops = _redis_client_and_ops()
+        gcfg = load_config()
+        pipe = _TestHLDataPipeline(
+            gcfg, _hl_config(), _meta(), client, raw_data_dir=tempfile.mkdtemp()
+        )
+        pipe._initialize()
+        pipe._clock = SystemClock(ops)
+        return pipe, ops
+
+    def _backfiller_returning(self, candles):
+        backfiller = MagicMock()
+        backfiller.fetch.return_value = candles
+        return backfiller
+
+    def test_backfill_warms_5m_features_via_feature_engine(self):
+        from tests.unit._helpers.hl_factories import make_candle
+
+        pipe, ops = self._pipe()
+        pipe._backfiller = self._backfiller_returning(
+            [make_candle("BTC", ts_ms=60_000 * i, close=100.0 + (i % 7)) for i in range(130)]
+        )
+
+        pipe._backfill_features()
+
+        raw = ops.string_get(hl_features("BTC"))
+        assert raw is not None
+        snap = json.loads(raw)
+        assert snap["atr_5m"] is not None
+        assert snap["ema21_5m"] is not None
+
+    def test_backfill_does_not_write_streams_or_drive_skew(self):
+        """Backfilled candles must reach ONLY the feature engine — never the stream
+        writer (no phantom signals), the clock-skew gate, or the staleness halt."""
+        from tests.unit._helpers.hl_factories import make_candle
+
+        pipe, ops = self._pipe()
+        pipe._backfiller = self._backfiller_returning(
+            [make_candle("BTC", ts_ms=60_000 * i, close=100.0) for i in range(20)]
+        )
+
+        pipe._backfill_features()
+
+        assert ops.stream_len(hl_stream("BTC", "candle")) == 0
+        assert pipe._clock.exchange_offset_ms() == 0
+        assert ops.string_get(system_data_stale()) != "1"
+
+    def test_backfill_best_effort_on_fetch_failure(self):
+        """A backfill fetch failure degrades to cold warmup — it must not raise."""
+        pipe, _ops = self._pipe()
+        backfiller = MagicMock()
+        backfiller.fetch.side_effect = RuntimeError("info endpoint down")
+        pipe._backfiller = backfiller
+
+        pipe._backfill_features()  # must not raise
+
+    def test_backfill_noop_when_backfiller_absent(self):
+        pipe, ops = self._pipe()
+        pipe._backfiller = None
+
+        pipe._backfill_features()  # must not raise
+
+        assert ops.string_get(hl_features("BTC")) is None
+
+
 def test_track_boundary_no_contracts_import():
     root = Path(__file__).resolve().parents[2] / "src"
-    for rel in ("agents/hl_data_pipeline.py", "venues/hyperliquid/adapters.py"):
+    for rel in (
+        "agents/hl_data_pipeline.py",
+        "venues/hyperliquid/adapters.py",
+        "venues/hyperliquid/backfill.py",
+    ):
         src = (root / rel).read_text(encoding="utf-8")
         tree = ast.parse(src)
         for node in ast.walk(tree):

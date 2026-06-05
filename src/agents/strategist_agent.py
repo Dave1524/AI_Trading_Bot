@@ -4,13 +4,13 @@ Runs every 30 min (Sonnet, ~$0.015/call) + every 6 hours major review (Opus).
 If OpenRouter fails, skip (no changes applied).
 """
 
-import json
 import logging
 import time
 
 from agents.base import BaseAgent
 from agents.concerns import HeartbeatPublisher, SafeStateManager
 from config.schema import GlobalConfig
+from openrouter.routing import get_model_for_task_type
 from redis_layer.client import RedisClient
 from strategist.context_builder import build_strategist_context
 from strategist.decision_parser import parse_decisions
@@ -83,47 +83,35 @@ class StrategistAgent(BaseAgent):
                 logger.debug("[Strategist] No LLM available, skipping")
                 return
 
-            # Call LLM
-            response = self._openrouter.complete(
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ]
+            content, cost_usd, from_fallback = self._openrouter.complete(
                 task_type=task_type,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
+                messages=messages,
             )
 
-            if response is None:
-                logger.warning("[Strategist] LLM returned None, skipping")
+            # Failure-safe: on LLM fallback, apply no overrides (mirrors the no-LLM path).
+            if from_fallback or content is None:
+                logger.warning(
+                    "[Strategist] LLM fallback (from_fallback=%s); no overrides applied",
+                    from_fallback,
+                )
                 return
 
-            response_text = response.get("content", "") if isinstance(response, dict) else str(response)
-
-            # Parse and validate
-            decisions = parse_decisions(response_text)
+            decisions = parse_decisions(content)
             valid = validate_decisions(decisions)
-
-            # Apply
             applied = apply_decisions(valid, self.redis_ops, storage_db=self._storage_db)
 
-            # Audit trail
-            if self._storage_db is not None:
-                try:
-                    from storage.strategist_repo import insert_strategist_decision
-                    insert_strategist_decision(
-                        self._storage_db,
-                        model=response.get("model", "unknown") if isinstance(response, dict) else "unknown",
-                        prompt_tokens=response.get("prompt_tokens", 0) if isinstance(response, dict) else 0,
-                        completion_tokens=response.get("completion_tokens", 0) if isinstance(response, dict) else 0,
-                        cost_usd=response.get("cost_usd", 0.0) if isinstance(response, dict) else 0.0,
-                        prompt_summary=user_prompt[:500],
-                        response_raw=response_text[:2000],
-                        decisions=[
-                            {"parameter_path": d.parameter_path, "old_value": d.old_value,
-                             "new_value": d.new_value, "reason": d.reason}
-                            for d in valid
-                        ],
-                        review_type=review_type,
-                    )
-                except Exception as e:
-                    logger.warning("[Strategist] SQLite audit failed: %s", e)
+            self._write_audit_trail(
+                task_type=task_type,
+                review_type=review_type,
+                cost_usd=cost_usd,
+                prompt_summary=user_prompt,
+                response_raw=content,
+                valid=valid,
+            )
 
             if is_major:
                 self._last_major_review = now
@@ -135,6 +123,48 @@ class StrategistAgent(BaseAgent):
 
         except Exception as e:
             logger.error("[Strategist] Cycle error: %s", e)
+
+    def _write_audit_trail(
+        self,
+        *,
+        task_type: str,
+        review_type: str,
+        cost_usd: float,
+        prompt_summary: str,
+        response_raw: str,
+        valid: list,
+    ) -> None:
+        """Persist the strategist decision to SQLite (best-effort; never raises).
+
+        ``OpenRouterWrapper.complete()`` returns only (content, cost, fallback), so
+        token counts are unavailable and the model is resolved from routing config.
+        """
+        if self._storage_db is None:
+            return
+        try:
+            from storage.strategist_repo import insert_strategist_decision
+
+            insert_strategist_decision(
+                self._storage_db,
+                model=get_model_for_task_type(task_type, self.config.llm),
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=cost_usd,
+                prompt_summary=prompt_summary[:500],
+                response_raw=response_raw[:2000],
+                decisions=[
+                    {
+                        "parameter_path": d.parameter_path,
+                        "old_value": d.old_value,
+                        "new_value": d.new_value,
+                        "reason": d.reason,
+                    }
+                    for d in valid
+                ],
+                review_type=review_type,
+            )
+        except Exception as e:
+            logger.warning("[Strategist] SQLite audit failed: %s", e)
 
     def _run_loop(self) -> None:
         """Strategist loop interval (30 min), not system cycle."""

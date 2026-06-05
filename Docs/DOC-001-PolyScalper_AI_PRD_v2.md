@@ -588,7 +588,7 @@ Optional extension: Consider OpenClaw only if it provides clear value for chat-b
 | max_slippage_pct | 1% | Maximum acceptable slippage |
 | stale_data_threshold | 30s | Halt trading if data older than this |
 | drawdown_circuit_breaker | 5% | 24h rolling drawdown to trigger safe mode |
-| llm_daily_spend_cap_usd | 1.00 | Daily LLM spend cap to prevent overruns |
+| llm_daily_spend_caps | $1.00/feature | Per-feature daily LLM spend caps (narrative, regime_bias, attribution, filter, default); unknown feature → default |
 | learning_window_trades | 250 | Window size used for learning/optimization |
 | learning_update_interval | 50 trades | How often to apply bounded weight updates |
 | learning_max_weight_delta | 0.05 | Max per-update weight change (bounded learning) |

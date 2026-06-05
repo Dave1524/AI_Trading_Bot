@@ -1646,3 +1646,17 @@ New pure module (stdlib only; never raises).
 
 ## src/config/schema.py — RiskConfig  [2026-06-03 — HL Sprint 2 / Story 223 / AGT-06]
 - `contrarian_signal_delta: float = 0.05` — TA raises its effective confidence threshold by this delta for a candidate contradicting the open position.
+
+## src/venues/hyperliquid/normalize.py — candle snapshot mapper  [2026-06-05 — HL startup backfill]
+- `candle_from_snapshot_row(row: dict) → Candle` — maps a `/info candleSnapshot` row (same `t/T/s/i/o/h/l/c/v/n` shape as the WS candle `data` payload) to a 1m `Candle`; `exchange_ts = t` (bar open). The `T` (close ms) is not part of `Candle` — callers use it to drop the still-forming bar. Shares the private `_candle_from_data` mapper with the WS path (`_normalize_candle`).
+
+## src/venues/hyperliquid/info_client.py — HLInfoClient.get_candle_snapshot  [2026-06-05 — HL startup backfill]
+- `get_candle_snapshot(symbol: str, interval: str, start_ms: int, end_ms: int) → list[dict]` — POSTs `{"type":"candleSnapshot","req":{coin,interval,startTime,endTime}}` to `/info`; returns raw candle rows oldest-first (`[]` if the response is not a list).
+
+## src/venues/hyperliquid/backfill.py — CandleBackfiller  [2026-06-05 — HL startup backfill]
+New module (HL track; imports `domain.events`, never `contracts`).
+- `CandleBackfiller(info_client: HLInfoClient, lookback_min: int = 360)`
+  - `fetch(symbol: str, now_ms: int) → list[Candle]` — fetches 1m rows in `[now_ms - lookback, now_ms]`, drops the still-forming bar (close time `T > now_ms`), returns Candles oldest-first. 360 min (6 h) warms the slowest indicator (ema20_15m = 20 closed 15m bars ≈ 5 h).
+
+## src/agents/hl_data_pipeline.py — startup feature backfill  [2026-06-05 — HL startup backfill]
+- `_initialize` builds an `HLInfoClient` + `CandleBackfiller` and calls `_backfill_features()` BEFORE the WS thread starts, so 5m/15m StreamingATR/EMA are warm within seconds of a restart (not 105 min–5 h). Private `_backfill_features()` / `_backfill_symbol(symbol, now_ms)` replay history ONLY through `feature_engine.on_event` — never the stream writer, raw writer, clock-skew gate, or bar-close pub/sub. Best-effort: a fetch failure logs and degrades to cold warmup (no halt).
