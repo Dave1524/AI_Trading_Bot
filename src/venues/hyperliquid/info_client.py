@@ -42,3 +42,25 @@ class HLInfoClient:
     def get_l2_book(self, symbol: str) -> dict:
         """Return raw L2 book snapshot for ``symbol``."""
         return self._post({"type": "l2Book", "coin": symbol})
+
+    def get_candle_snapshot(
+        self, symbol: str, interval: str, start_ms: int, end_ms: int
+    ) -> list[dict]:
+        """Return historical candle rows for ``symbol`` in ``[start_ms, end_ms]``.
+
+        Each row matches the WS candle ``data`` shape (t/T/s/i/o/h/l/c/v/n). Used to
+        backfill indicator warmup on startup. Returns an empty list if the response
+        is not a list (malformed / error payload).
+        """
+        result = self._post(
+            {
+                "type": "candleSnapshot",
+                "req": {
+                    "coin": symbol,
+                    "interval": interval,
+                    "startTime": start_ms,
+                    "endTime": end_ms,
+                },
+            }
+        )
+        return result if isinstance(result, list) else []

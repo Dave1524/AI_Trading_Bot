@@ -23,7 +23,9 @@ from features.online import OnlineFeatureEngine
 from redis_layer.client import RedisClient
 from redis_layer.keys import hl_bar_close, system_data_stale
 from storage.raw_writer import RawWriter
+from venues.hyperliquid.backfill import CandleBackfiller
 from venues.hyperliquid.config import HLConfig
+from venues.hyperliquid.info_client import HLInfoClient
 from venues.hyperliquid.meta import HLMeta
 from venues.hyperliquid.stream_writer import StreamWriter
 from venues.hyperliquid.ws_client import HLWebSocketClient
@@ -58,6 +60,8 @@ class HLDataPipelineAgent(BaseAgent):
         self._feature_engine: OnlineFeatureEngine | None = None
         self._raw_writer: RawWriter | None = None
         self._clock: SystemClock | None = None
+        self._info_client: HLInfoClient | None = None
+        self._backfiller: CandleBackfiller | None = None
         self._ws: HLWebSocketClient | None = None
         self._ws_thread: threading.Thread | None = None
         self._ws_stop = threading.Event()
@@ -104,6 +108,9 @@ class HLDataPipelineAgent(BaseAgent):
             self._feature_engine = OnlineFeatureEngine(self.redis_ops)
             self._raw_writer = RawWriter(self._raw_data_dir, self.redis_ops)
             self._clock = SystemClock(self.redis_ops)
+            self._info_client = HLInfoClient(self._hl_config)
+            self._backfiller = CandleBackfiller(self._info_client)
+            self._backfill_features()
             self._last_event_ts = 0.0
             self._ws_stop.clear()
             self._ws = HLWebSocketClient(self._hl_config, self._on_ws_event)
@@ -120,6 +127,41 @@ class HLDataPipelineAgent(BaseAgent):
             self._safe_state.enter(f"init_failure: {e}")
             raise
         self._heartbeat.start()
+
+    def _backfill_features(self) -> None:
+        """Warm 5m/15m indicators from recent 1m history before live data flows.
+
+        Best-effort: a fetch failure for a symbol logs and degrades to cold warmup
+        rather than halting the pipeline. Backfilled candles are replayed ONLY through
+        the feature engine — never the stream writer, raw writer, clock-skew gate, or
+        bar-close pub/sub — so they cannot emit phantom signals, write to live streams,
+        or trip the staleness halt.
+        """
+        if self._backfiller is None or self._feature_engine is None:
+            return
+        now_ms = int(time.time() * 1000)
+        for symbol in self._hl_config.symbols:
+            self._backfill_symbol(symbol, now_ms)
+
+    def _backfill_symbol(self, symbol: str, now_ms: int) -> None:
+        assert self._backfiller is not None
+        assert self._feature_engine is not None
+        try:
+            candles = self._backfiller.fetch(symbol, now_ms)
+        except Exception:
+            logger.warning(
+                "[hl_data_pipeline] candle backfill failed for %s; cold warmup",
+                symbol,
+                exc_info=True,
+            )
+            return
+        for candle in candles:
+            self._feature_engine.on_event(candle)
+        logger.info(
+            "[hl_data_pipeline] backfilled %d 1m candles for %s (5m/15m warm)",
+            len(candles),
+            symbol,
+        )
 
     def _ws_thread_main(self) -> None:
         loop = asyncio.new_event_loop()

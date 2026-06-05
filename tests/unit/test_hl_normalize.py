@@ -101,3 +101,38 @@ def test_fix_dispatch_calls_callback_per_trade():
 
     assert len(received) == 2
     assert all(isinstance(e, Trade) for e in received)
+
+
+def test_candle_from_snapshot_row_maps_all_fields():
+    """A /info candleSnapshot row (t/T/s/i/o/h/l/c/v/n) maps to a 1m Candle.
+
+    Rows share the WS candle `data` shape, so backfill reuses the same mapper.
+    exchange_ts is the bar-OPEN time `t`; the close time `T` is not part of Candle.
+    """
+    from domain import Candle, Timeframe
+    from venues.hyperliquid.normalize import candle_from_snapshot_row
+
+    row = {
+        "t": 1_700_000_000_000,
+        "T": 1_700_000_059_999,
+        "s": "BTC",
+        "i": "1m",
+        "o": "50000.0",
+        "h": "50100.0",
+        "l": "49950.0",
+        "c": "50050.0",
+        "v": "12.5",
+        "n": 42,
+    }
+    candle = candle_from_snapshot_row(row)
+
+    assert isinstance(candle, Candle)
+    assert candle.exchange_ts == 1_700_000_000_000
+    assert candle.market == "BTC"
+    assert candle.timeframe == Timeframe.M1
+    assert candle.open == pytest.approx(50000.0)
+    assert candle.high == pytest.approx(50100.0)
+    assert candle.low == pytest.approx(49950.0)
+    assert candle.close == pytest.approx(50050.0)
+    assert candle.volume == pytest.approx(12.5)
+    assert candle.trades == 42
