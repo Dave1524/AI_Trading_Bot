@@ -17,21 +17,22 @@ from contracts import TradeLog, TradeOutcome, OrderIntent
 
 
 class MockOpenRouter:
-    """Mock OpenRouter that returns a valid JSON decisions response."""
+    """Mock OpenRouter matching the real complete() contract.
 
-    def __init__(self, response_text: str = "[]"):
+    Real signature (src/openrouter/wrapper.py): complete(task_type, messages, ...)
+    -> (content, cost_usd, from_fallback).
+    """
+
+    def __init__(self, response_text: str = "[]", *, from_fallback: bool = False):
         self._response_text = response_text
+        self._from_fallback = from_fallback
         self.calls = []
 
-    def complete(self, task_type: str, system_prompt: str, user_prompt: str):
-        self.calls.append({"task_type": task_type, "system_prompt": system_prompt, "user_prompt": user_prompt})
-        return {
-            "content": self._response_text,
-            "model": "test-model",
-            "prompt_tokens": 100,
-            "completion_tokens": 50,
-            "cost_usd": 0.001,
-        }
+    def complete(self, task_type, messages, **kwargs):
+        self.calls.append({"task_type": task_type, "messages": messages, "kwargs": kwargs})
+        if self._from_fallback:
+            return None, 0.0, True
+        return self._response_text, 0.001, False
 
 
 @pytest.fixture
