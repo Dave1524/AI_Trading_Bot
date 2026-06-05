@@ -1,0 +1,164 @@
+"""Pure-logic tests for RegimeClassifier (Story 231).
+
+No Redis, no I/O — drives every branch with synthetic feature dicts. Covers the
+warmup guard, the three regime branches, the rolling ATR-percentile off-by-one,
+and the bounded-confidence invariant.
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+
+from strategy.regime_classifier import (
+    REGIME_RANGE,
+    REGIME_TRENDING,
+    REGIME_VOLATILE,
+    RegimeClassifier,
+    RegimeDecision,
+)
+
+_ORACLE_PX = 50_000.0
+
+
+def _config(**overrides) -> dict:
+    cfg = {
+        "adx_trend_min": 25.0,
+        "adx_range_max": 20.0,
+        "spread_bps_lockout": 20.0,
+        "vol_lockout_atr_bps": 100.0,
+        "vol_atr_percentile": 80.0,
+        "regime_atr_window": 100,
+        "regime_atr_min_samples": 20,
+    }
+    cfg.update(overrides)
+    return cfg
+
+
+def _features(*, adx: float, atr_bps: float, ema: float = 100.0, spread: float = 5.0) -> dict:
+    """Build a feature dict for a target ATR in bps: atr_1m = atr_bps * oracle_px / 1e4."""
+    return {
+        "adx_1m": adx,
+        "atr_1m": atr_bps * _ORACLE_PX / 10_000.0,
+        "oracle_px": _ORACLE_PX,
+        "ema20_15m": ema,
+        "spread_bps": spread,
+    }
+
+
+class TestWarmupGuard:
+    @pytest.mark.parametrize(
+        "features",
+        [
+            {"atr_1m": 10.0, "oracle_px": _ORACLE_PX},  # missing adx_1m
+            {"adx_1m": 30.0, "oracle_px": _ORACLE_PX},  # missing atr_1m
+            {"adx_1m": 30.0, "atr_1m": 10.0},  # missing oracle_px
+            {"adx_1m": 30.0, "atr_1m": 10.0, "oracle_px": 0.0},  # zero oracle_px
+        ],
+    )
+    def test_warmup_returns_none(self, features):
+        assert RegimeClassifier(_config()).classify(features) is None
+
+    def test_warmup_does_not_push_to_atr_window(self):
+        classifier = RegimeClassifier(_config())
+        classifier.classify({"atr_1m": 10.0, "oracle_px": _ORACLE_PX})
+        assert len(classifier._atr_window) == 0
+
+
+class TestTrending:
+    def test_rising_ema_high_adx_is_trending(self):
+        classifier = RegimeClassifier(_config())
+        # First call establishes the EMA slope baseline (prev is None -> not trend yet).
+        first = classifier.classify(_features(adx=35.0, atr_bps=2.0, ema=100.0))
+        assert first.regime in (REGIME_RANGE, REGIME_TRENDING)
+        # Second call with a rising EMA and high ADX confirms the trend.
+        second = classifier.classify(_features(adx=35.0, atr_bps=2.0, ema=101.0))
+        assert second.regime == REGIME_TRENDING
+        assert second.adx == pytest.approx(35.0)
+
+
+class TestRange:
+    def test_low_adx_flat_ema_is_range(self):
+        decision = RegimeClassifier(_config()).classify(
+            _features(adx=15.0, atr_bps=2.0, ema=100.0)
+        )
+        assert decision.regime == REGIME_RANGE
+
+    def test_in_between_adx_band_defaults_to_range(self):
+        # ADX between adx_range_max (20) and adx_trend_min (25): no confirmed trend,
+        # not ranging -> RANGE is the safe default label.
+        decision = RegimeClassifier(_config()).classify(
+            _features(adx=22.0, atr_bps=2.0, ema=100.0)
+        )
+        assert decision.regime == REGIME_RANGE
+
+
+class TestVolatile:
+    def test_absolute_atr_lockout_before_window_fills(self):
+        # atr 120 bps > vol_lockout_atr_bps (100), single sample -> VOLATILE via the
+        # absolute lockout (percentile is still -1.0 during warmup).
+        decision = RegimeClassifier(_config()).classify(
+            _features(adx=35.0, atr_bps=120.0, ema=100.0)
+        )
+        assert decision.regime == REGIME_VOLATILE
+        assert decision.atr_percentile == pytest.approx(-1.0)
+
+    def test_absolute_spread_lockout(self):
+        decision = RegimeClassifier(_config()).classify(
+            _features(adx=15.0, atr_bps=2.0, ema=100.0, spread=25.0)
+        )
+        assert decision.regime == REGIME_VOLATILE
+
+    def test_atr_percentile_spike_off_by_one(self):
+        classifier = RegimeClassifier(_config())
+        # Descending baseline so each new sample ranks LOW (never trips the percentile
+        # path); each below the absolute lockout, low ADX so the baseline is RANGE.
+        decisions = [
+            classifier.classify(_features(adx=15.0, atr_bps=float(b), ema=100.0))
+            for b in range(21, 1, -1)  # 21, 20, ..., 2 -> exactly 20 samples
+        ]
+        # Before min_samples (20) is reached, the percentile is the -1.0 sentinel.
+        assert decisions[9].atr_percentile == pytest.approx(-1.0)
+        # The 20th sample fills the window but still ranks low -> stays RANGE.
+        assert decisions[-1].regime == REGIME_RANGE
+        assert 0.0 <= decisions[-1].atr_percentile <= 100.0
+        # A spike that out-ranks the filled window (but stays UNDER the absolute
+        # lockout) trips VOLATILE purely via the percentile path.
+        spike = classifier.classify(_features(adx=15.0, atr_bps=50.0, ema=100.0))
+        assert spike.regime == REGIME_VOLATILE
+        assert 0.0 <= spike.atr_percentile <= 100.0
+
+
+class TestConfidenceBounded:
+    @pytest.mark.parametrize(
+        "features",
+        [
+            _features(adx=35.0, atr_bps=2.0, ema=100.0),  # trend-ish
+            _features(adx=15.0, atr_bps=2.0, ema=100.0),  # range
+            _features(adx=22.0, atr_bps=2.0, ema=100.0),  # in-between band
+            _features(adx=35.0, atr_bps=120.0, ema=100.0),  # volatile (lockout)
+            _features(adx=0.0, atr_bps=2.0, ema=100.0),  # dead-flat
+        ],
+    )
+    def test_confidence_within_unit_interval(self, features):
+        decision = RegimeClassifier(_config()).classify(features)
+        assert isinstance(decision, RegimeDecision)
+        assert 0.0 <= decision.confidence <= 1.0
+
+
+def test_track_boundary_no_contracts_import():
+    """HARD HL rule: the pure classifier must not import Polymarket `contracts`."""
+    path = Path(__file__).resolve().parents[2] / "src" / "strategy" / "regime_classifier.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert not (node.module or "").startswith("contracts")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name != "contracts"

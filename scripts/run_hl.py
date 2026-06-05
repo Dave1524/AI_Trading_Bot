@@ -58,6 +58,16 @@ _DEFAULT_STRATEGY_CONFIG = {
     "pre_trade_blocking": False,
 }
 
+_DEFAULT_REGIME_CONFIG = {
+    "adx_trend_min": 25.0,
+    "adx_range_max": 20.0,
+    "spread_bps_lockout": 20.0,
+    "vol_lockout_atr_bps": 100.0,
+    "vol_atr_percentile": 80.0,
+    "regime_atr_window": 100,
+    "regime_atr_min_samples": 20,
+}
+
 
 def _apply_cli_overrides(cfg, args):
     if not args.testnet and not args.symbols:
@@ -102,6 +112,7 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     from agents.hl_executor_agent import HLExecutorAgent
     from agents.hl_risk_agent import HLRiskAgent
     from agents.hl_ta_agent import HLTAAgent
+    from agents.regime_classifier_agent import RegimeClassifierAgent
     from config.loader import load_config
 
     global_cfg = load_config()
@@ -150,6 +161,17 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     )
     threading.Thread(
         target=executor_agent.start, daemon=True, name="hl-executor-agent"
+    ).start()
+    time.sleep(1)
+
+    regime_agent = RegimeClassifierAgent(
+        config=global_cfg,
+        hl_config=cfg,
+        redis_client=redis_client,
+        regime_config=_DEFAULT_REGIME_CONFIG,
+    )
+    threading.Thread(
+        target=regime_agent.start, daemon=True, name="hl-regime-agent"
     ).start()
 
     logger.info(

@@ -63,6 +63,7 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `hl:features:{symbol}:latest` — latest feature snapshot for a symbol (JSON)
 - `hl:bar_close:{symbol}` — pub/sub channel for M1 bar close notifications
 - `hl:signals:{symbol}` — Redis Stream of trading signals (strategy layer → risk)
+- `hl:regime:current:{symbol}` — current market regime per symbol (JSON: regime/adx/atr_pct/atr_percentile/confidence/symbol/ts_ms); written by RegimeClassifierAgent (publish-only, no readers on first ship)
 - `hl:risk_approved:{symbol}` — Redis Stream of risk-approved signals (HLRiskAgent → HLExecutorAgent)
 - `hl:risk:feedback:{symbol}` — one-way A2A feedback Risk → TA (hash `{reason, confidence, ts_ms}`, TTL 300s; HLRiskAgent writes on every reject, HLTAAgent reads at cycle start)
 - `hl:executor:positions` — JSON dict of open positions per symbol

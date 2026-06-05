@@ -212,6 +212,14 @@ def hl_signals(symbol: str) -> str:
     return f"hl:signals:{symbol}"
 
 
+def regime_current(symbol: str) -> str:
+    """JSON string: {regime, adx, atr_pct, atr_percentile, confidence, symbol, ts_ms}.
+
+    Writer: RegimeClassifierAgent (HL, publish-only). Readers: none on first ship.
+    """
+    return f"hl:regime:current:{symbol}"
+
+
 def hl_risk_approved(symbol: str) -> str:
     """Redis Stream: risk-approved signals (HLRiskAgent → HLExecutorAgent)."""
     return f"hl:risk_approved:{symbol}"
@@ -305,6 +313,7 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:kill_switch:reason": "string",
     "hl:circuit_breaker:state": "hash",
     "hl:signals:{symbol}": "stream",
+    "hl:regime:current:{symbol}": "string",
     "hl:risk_approved:{symbol}": "stream",
     "hl:risk:feedback:{symbol}": "hash",
     "hl:executor:realized_pnl": "string",

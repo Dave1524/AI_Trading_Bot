@@ -1660,3 +1660,19 @@ New module (HL track; imports `domain.events`, never `contracts`).
 
 ## src/agents/hl_data_pipeline.py — startup feature backfill  [2026-06-05 — HL startup backfill]
 - `_initialize` builds an `HLInfoClient` + `CandleBackfiller` and calls `_backfill_features()` BEFORE the WS thread starts, so 5m/15m StreamingATR/EMA are warm within seconds of a restart (not 105 min–5 h). Private `_backfill_features()` / `_backfill_symbol(symbol, now_ms)` replay history ONLY through `feature_engine.on_event` — never the stream writer, raw writer, clock-skew gate, or bar-close pub/sub. Best-effort: a fetch failure logs and degrades to cold warmup (no halt).
+
+## src/redis_layer/keys.py — HL regime key  [2026-06-05 — Sprint 3 / Story 231]
+- `regime_current(symbol: str) → str` → `"hl:regime:current:{symbol}"`. Type `string` (JSON: `{regime, adx, atr_pct, atr_percentile, confidence, symbol, ts_ms}`). WRITER `RegimeClassifierAgent` (HL, publish-only). READERS: none on first ship. Namespace locked to the HL `hl:` convention (NOT the gold-standard no-prefix default) — consistent with all other HL keys + the `hl_regime` heartbeat. KEY_REGISTRY count 49 → 50 (`test_redis_keys.py::test_registry_count` bumped to 50).
+
+## src/strategy/regime_classifier.py  [2026-06-05 — Sprint 3 / Story 231]
+New pure module (stdlib + `strategy.regimes.RegimeFilter` only; never `contracts`). Per-symbol stateful — ONE instance per symbol (`RegimeFilter` tracks the 15m-EMA slope; this also tracks the ATR window).
+- Constants `REGIME_TRENDING="TRENDING"`, `REGIME_RANGE="RANGE"`, `REGIME_VOLATILE="VOLATILE"`.
+- `RegimeDecision` dataclass: `regime: str`, `adx: float`, `atr_pct: float` (bps), `atr_percentile: float` (0..100; `-1.0` until `regime_atr_min_samples` accumulate), `confidence: float` (bounded [0,1]).
+- `RegimeClassifier(config: dict)` — wraps `RegimeFilter(config)` + `deque(maxlen=regime_atr_window)`. Config (all optional): `adx_trend_min=25`, `adx_range_max=20`, `spread_bps_lockout=20`, `vol_lockout_atr_bps=100`, `vol_atr_percentile=80`, `regime_atr_window=100`, `regime_atr_min_samples=20`.
+  - `classify(features: dict) → RegimeDecision | None` — `None` during warmup (missing `adx_1m`/`atr_1m`/`oracle_px`; NO window push on that path). Else VOLATILE if `RegimeFilter.volatility_lockout` OR `atr_pct` ranks ≥ `vol_atr_percentile` within the filled window; else TRENDING if `RegimeFilter.is_trend` (ADX>`adx_trend_min` AND rising 15m-EMA); else RANGE (safe default). Percentile computed on the post-append window INCLUDING the current sample, only once `len(window) ≥ min_samples` (else `-1.0`).
+
+## src/agents/regime_classifier_agent.py  [2026-06-05 — Sprint 3 / Story 231]
+New HL agent (mirrors `HLTAAgent` scaffolding exactly; never imports `contracts`).
+- `RegimeClassifierAgent(config: GlobalConfig, hl_config: HLConfig, redis_client: RedisClient, regime_config: dict)` — name `"hl_regime"`; builds `HeartbeatPublisher`/`SafeStateManager`/`RedisHealthGuard`/`SyncCycleLoop` from `config.system`. 60s cadence (`_get_cycle_interval_sec → 60.0`).
+  - `run_cycle()` — gates on `is_data_fresh` (stale → writes NOTHING); per symbol reads `hl_features(symbol)`, change-detects on `updated_ts_ms`, `classify()`, and on a non-`None` decision writes `regime_current(symbol)` JSON via `string_set`. Warmup decision (`None`) → no write. Private: `_classify_symbol`, `_publish`.
+  - Heartbeat `system:health:hl_regime` published on `_initialize` / stopped on `_cleanup`. Publish-only: zero coupling to TA/Risk/Executor.

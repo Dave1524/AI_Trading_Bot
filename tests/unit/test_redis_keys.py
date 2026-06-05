@@ -114,8 +114,11 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["system:metrics:llm_returns:{feature}"] == "sorted_set"
         assert KEY_REGISTRY["system:metrics:llm_value_per_dollar:{feature}"] == "sorted_set"
 
+    def test_hl_regime_key_in_registry(self):
+        assert KEY_REGISTRY["hl:regime:current:{symbol}"] == "string"
+
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 49
+        assert len(KEY_REGISTRY) == 50
 
     def test_system_data_stale_in_registry(self):
         assert KEY_REGISTRY["system:data_stale"] == "string"
