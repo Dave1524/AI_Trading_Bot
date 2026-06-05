@@ -12,6 +12,8 @@ Usage (from project root):
 
 import sys
 
+import redis
+
 sys.path.insert(0, "src")
 
 from config.loader import load_config
@@ -25,7 +27,11 @@ from risk.hl_kill_switch import HLKillSwitch
 def main() -> None:
     config = load_config()
     client = RedisClient(config.redis)
-    client.connect()
+    try:
+        client.connect()
+    except (redis.ConnectionError, redis.TimeoutError) as exc:
+        print(f"Redis unreachable ({exc}); nothing to reset.", file=sys.stderr)
+        sys.exit(1)
     ops = RedisOperations(client)
     try:
         HLKillSwitch(ops).deactivate()

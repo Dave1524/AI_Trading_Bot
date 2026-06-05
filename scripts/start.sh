@@ -89,20 +89,25 @@ if [[ "$DO_STOP" == "yes" ]]; then
     rm -f "$HL_PID_FILE"
   fi
 
-  # Redis is still up — clear HL kill switch + circuit breaker so the next Pstart
-  # does not show a latched circuit_breaker_tripped from the prior session.
-  info "Resetting HL kill switch and circuit breaker in Redis..."
-  set +e
-  env PYTHONPATH="src" "$PYTHON" "$SCRIPT_DIR/reset_hl_trading_halt.py"
-  _hl_halt_reset_st=$?
-  set -e
-  if [[ "$_hl_halt_reset_st" -eq 0 ]]; then
-    ok "HL trading halt state cleared"
+  # Clear HL kill switch + circuit breaker (so the next Pstart does not show a
+  # latched halt) and tear down containers — but only if Docker is up. When the
+  # daemon is already down, Redis and every container are stopped already, so
+  # both steps are no-ops and the reset would only dump a Connection refused.
+  if docker info &>/dev/null; then
+    info "Resetting HL kill switch and circuit breaker in Redis..."
+    set +e
+    env PYTHONPATH="src" "$PYTHON" "$SCRIPT_DIR/reset_hl_trading_halt.py"
+    _hl_halt_reset_st=$?
+    set -e
+    if [[ "$_hl_halt_reset_st" -eq 0 ]]; then
+      ok "HL trading halt state cleared"
+    else
+      warn "HL halt reset failed (exit ${_hl_halt_reset_st}). When Redis is up, run: $PYTHON scripts/reset_hl_trading_halt.py"
+    fi
+    docker compose down
   else
-    warn "HL halt reset failed (exit ${_hl_halt_reset_st}). When Redis is up, run: $PYTHON scripts/reset_hl_trading_halt.py"
+    info "Docker daemon not running — Redis and containers already stopped"
   fi
-
-  docker compose down
   echo -e "\n${GREEN}All services stopped.${RESET}\n"
   exit 0
 fi
