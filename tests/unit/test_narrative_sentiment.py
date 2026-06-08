@@ -196,6 +196,22 @@ class TestAnalyzeSentiment:
         sig = analyze_sentiment("m1", {}, wrapper, self._config())
         assert len(sig.summary) <= 200
 
+    def test_single_shot_path_with_rag_disabled(self):
+        """Story 233b: with rag_enabled=False the single-shot path is intact.
+
+        Guards the retained fallback path — merging 233b flips the live default to
+        the multi-turn RAG loop, so the single-shot construction must stay exercised.
+        analyze_sentiment is config-agnostic about rag_enabled, so the signal it
+        builds is identical whether or not the flag is set.
+        """
+        wrapper = self._mock_wrapper("BIAS:YES CONFIDENCE:0.72")
+        sig = analyze_sentiment("m1", {}, wrapper, self._config(rag_enabled=False))
+        assert sig.bias == BIAS_YES
+        assert sig.confidence == 0.72
+        assert sig.source == SOURCE_LLM
+        assert sig.from_fallback is False
+        wrapper.complete.assert_called_once()
+
 
 class TestDecisionIdCorrelation:
     """Story 227: analyze_sentiment mints a decision_id from a single `now` and
