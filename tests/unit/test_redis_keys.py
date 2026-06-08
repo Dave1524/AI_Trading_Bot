@@ -113,12 +113,14 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["system:metrics:llm_calls"] == "stream"
         assert KEY_REGISTRY["system:metrics:llm_returns:{feature}"] == "sorted_set"
         assert KEY_REGISTRY["system:metrics:llm_value_per_dollar:{feature}"] == "sorted_set"
+        # Story 233a: per-decision LLM cost snapshot (writer ships in 233b).
+        assert KEY_REGISTRY["system:metrics:llm_cost_per_decision"] == "hash"
 
     def test_hl_regime_key_in_registry(self):
         assert KEY_REGISTRY["hl:regime:current:{symbol}"] == "string"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 52
+        assert len(KEY_REGISTRY) == 53
 
     def test_per_regime_weight_keys_in_registry(self):
         # Story 232: per-regime active weights + cold-start default seed.

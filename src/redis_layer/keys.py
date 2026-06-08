@@ -162,6 +162,16 @@ def system_metrics_llm_value_per_dollar(feature: str) -> str:
     return f"system:metrics:llm_value_per_dollar:{feature}"
 
 
+def system_metrics_llm_cost_per_decision() -> str:
+    """Hash: rolling per-decision LLM cost snapshot for the dashboard.
+
+    Fields (written best-effort by the consumer): last_cost_usd, last_market_id,
+    last_turns, decisions, cumulative_usd, ts. New in Story 233a; no writer ships
+    in 233a (the NarrativeAgent RAG loop in 233b writes it).
+    """
+    return "system:metrics:llm_cost_per_decision"
+
+
 def executor_metrics() -> str:
     """Hash of executor fill/reject/slippage counters."""
     return "executor:metrics"
@@ -317,6 +327,7 @@ KEY_REGISTRY: dict[str, str] = {
     "system:metrics:llm_calls": "stream",
     "system:metrics:llm_returns:{feature}": "sorted_set",
     "system:metrics:llm_value_per_dollar:{feature}": "sorted_set",
+    "system:metrics:llm_cost_per_decision": "hash",
     "executor:metrics": "hash",
     "metrics:latency:cycle": "sorted_set",
     "metrics:latency:settlement": "sorted_set",

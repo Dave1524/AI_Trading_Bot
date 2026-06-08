@@ -56,6 +56,7 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `latency:events` — Redis Stream of agent latency events (rolling 1000-entry window)
 - `metrics:latency:cycle` — sorted set of cycle latency samples (cap 1000)
 - `metrics:latency:settlement` — sorted set of settlement latency samples (cap 1000)
+- `system:metrics:llm_cost_per_decision` — per-decision LLM cost snapshot for the dashboard (hash; writer arrives in Story 233b)
 
 **Hyperliquid:**
 - `hl:stream:{symbol}:{event_type}` — Redis Stream for HL domain events
