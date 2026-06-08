@@ -101,6 +101,19 @@ def _approved_payload(setup: str = "s1", ts: str = "1000", size: str = "0.01") -
     }
 
 
+def _approved_short(setup: str = "short1", ts: str = "1000", size: str = "0.01") -> dict[str, str]:
+    """Minimal SHORT approval (no pre-trade context — exercises the reversal path)."""
+    return {
+        "symbol": "BTC",
+        "side": "SHORT",
+        "size": size,
+        "confidence": "0.65",
+        "setup_id": setup,
+        "exchange_ts": ts,
+        "price": "50000",
+    }
+
+
 @pytest.fixture
 def global_config():
     return load_config()
@@ -477,6 +490,79 @@ class TestSessionDrawdownPause:
         time.sleep(0.25)
         hb = ops.string_get(system_health("hl_executor"))
         assert hb is not None
+
+
+class TestHLExecutorJournal:
+    """Story 01 — executor wires the in-process MAE/MFE trade journal."""
+
+    def _agent(self, client, **kwargs) -> HLExecutorAgent:
+        return HLExecutorAgent(
+            load_config(), _hl_config(), client, _risk_config(), capital_usd=10_000.0, **kwargs
+        )
+
+    def test_executor_opens_journal_on_fill(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="8001"), maxlen=1000)
+        agent.run_cycle()
+        tid = agent._open_trade_ids["BTC"]
+        assert agent._journal.is_open(tid)
+
+    def test_executor_samples_journal_each_cycle(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="8101"), maxlen=1000)
+        agent.run_cycle()  # opens one position
+        with patch.object(agent._journal, "sample", wraps=agent._journal.sample) as spy:
+            agent.run_cycle()
+            agent.run_cycle()
+            agent.run_cycle()
+        assert spy.call_count == 3  # one open position sampled once per cycle
+
+    def test_executor_closes_journal_on_reversal(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(
+            hl_risk_approved("BTC"), _approved_payload(setup="long1", ts="8201"), maxlen=1000
+        )
+        agent.run_cycle()
+        long_tid = agent._open_trade_ids["BTC"]
+        assert agent._journal.is_open(long_tid)
+
+        ops.stream_add(hl_risk_approved("BTC"), _approved_short(ts="8202"), maxlen=1000)
+        agent.run_cycle()  # reversal: SHORT closes the LONG journal entry
+        assert not agent._journal.is_open(long_tid)
+        short_tid = agent._open_trade_ids["BTC"]
+        assert short_tid != long_tid
+        assert agent._journal.is_open(short_tid)
+
+    def test_executor_persists_closed_trade_to_sqlite(self, global_config):
+        from storage import hl_fills_repo, journal_repo
+        from storage.database import DatabaseManager
+
+        client, ops = _redis()
+        db = DatabaseManager(":memory:")
+        hl_fills_repo.initialize(db)
+        agent = self._agent(client, db=db)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(
+            hl_risk_approved("BTC"), _approved_payload(setup="long1", ts="8301"), maxlen=1000
+        )
+        agent.run_cycle()
+        ops.stream_add(hl_risk_approved("BTC"), _approved_short(ts="8302"), maxlen=1000)
+        agent.run_cycle()  # reversal closes + persists the LONG
+
+        rows = journal_repo.get_journal_entries(db)
+        assert len(rows) == 1
+        assert rows[0]["side"] == "LONG"
+        assert rows[0]["exit_reason"] == "reversal_signal"
 
 
 def test_track_boundary_no_contracts_in_hl_executor_agent():

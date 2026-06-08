@@ -1,0 +1,175 @@
+"""Unit tests for the in-process MAE/MFE trade journal (hl-exit-01 brief)."""
+
+from __future__ import annotations
+
+import pytest
+
+from domain.types import Side
+from exits.trade_journal import ClosedTrade, JournalEntry, TradeJournal
+
+# risk_pct 0.01 at entry 50_000 → r_unit = 500 USD per unit of base.
+_ENTRY = 50_000.0
+_R_UNIT = 500.0
+
+
+def _journal() -> TradeJournal:
+    return TradeJournal(risk_pct=0.01)
+
+
+def test_open_creates_entry() -> None:
+    journal = _journal()
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, entry_px=_ENTRY, entry_ts_ms=0, capital_usd=10_000.0
+    )
+    assert isinstance(entry, JournalEntry)
+    assert entry.r_unit == pytest.approx(_R_UNIT)
+    assert journal.is_open("t1")
+    assert entry.mae_R == 0.0
+    assert entry.mfe_R == 0.0
+
+
+def test_open_carries_setup_id() -> None:
+    journal = _journal()
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, entry_px=_ENTRY, entry_ts_ms=0,
+        capital_usd=10_000.0, setup_id="trend_continuation",
+    )
+    assert entry.setup_id == "trend_continuation"
+
+
+def test_sample_updates_mae_long() -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    journal.sample("t1", 49_000.0)  # 1000 adverse = 2 r_units
+    assert entry.mae_R == pytest.approx(-2.0)
+    assert entry.mfe_R == 0.0
+
+
+def test_sample_updates_mfe_long() -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    journal.sample("t1", 51_000.0)  # 1000 favorable = 2 r_units
+    assert entry.mfe_R == pytest.approx(2.0)
+    assert entry.mfe_R > 0
+    assert entry.mae_R == 0.0
+
+
+def test_sample_updates_mae_short() -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.SHORT, _ENTRY, 0, 10_000.0)
+    journal.sample("t1", 51_000.0)  # price up is adverse for a short
+    assert entry.mae_R == pytest.approx(-2.0)
+    assert entry.mae_R <= 0
+
+
+def test_sample_tracks_running_extremes() -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    journal.sample("t1", 49_000.0)  # adverse
+    journal.sample("t1", 52_000.0)  # favorable
+    journal.sample("t1", 49_500.0)  # less adverse than the first low
+    assert entry.mae_R == pytest.approx(-2.0)   # worst adverse held
+    assert entry.mfe_R == pytest.approx(4.0)    # best favorable held
+    assert entry.sample_count == 3
+
+
+@pytest.mark.parametrize("bad_mark", [None, 0.0, -10.0])
+def test_sample_noop_on_invalid_mark(bad_mark: float | None) -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    journal.sample("t1", bad_mark)
+    assert entry.mae_px == 0.0
+    assert entry.mfe_px == 0.0
+    assert entry.sample_count == 0
+
+
+def test_sample_unknown_trade_id() -> None:
+    journal = _journal()
+    journal.sample("nonexistent", 49_000.0)  # must not raise
+
+
+def test_close_computes_realized_R_long() -> None:
+    journal = _journal()
+    journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    closed = journal.close("t1", exit_px=51_000.0, exit_ts_ms=1, exit_reason="reversal_signal")
+    assert closed.realized_R == pytest.approx(2.0)
+    assert "t1" not in journal.open_trade_ids()
+
+
+def test_close_computes_realized_R_short() -> None:
+    journal = _journal()
+    journal.open("t1", "BTC", Side.SHORT, _ENTRY, 0, 10_000.0)
+    closed = journal.close("t1", exit_px=49_000.0, exit_ts_ms=1, exit_reason="reversal_signal")
+    assert closed.realized_R == pytest.approx(2.0)
+
+
+def test_close_preserves_mae_mfe() -> None:
+    journal = _journal()
+    journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    journal.sample("t1", 49_000.0)  # adverse
+    journal.sample("t1", 51_500.0)  # favorable
+    closed = journal.close("t1", exit_px=50_500.0, exit_ts_ms=1, exit_reason="reversal_signal")
+    assert isinstance(closed, ClosedTrade)
+    assert closed.mae_R <= 0
+    assert closed.mfe_R >= 0
+    assert closed.mae_R == pytest.approx(-2.0)
+    assert closed.mfe_R == pytest.approx(3.0)
+
+
+def test_close_carries_metadata() -> None:
+    journal = _journal()
+    journal.open(
+        "t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0, setup_id="trend_continuation"
+    )
+    closed = journal.close(
+        "t1", exit_px=51_000.0, exit_ts_ms=1, exit_reason="reversal_signal", regime="TRENDING"
+    )
+    assert closed.setup_id == "trend_continuation"
+    assert closed.regime == "TRENDING"
+    assert closed.exit_reason == "reversal_signal"
+    assert closed.side == "LONG"
+
+
+def test_close_unknown_raises() -> None:
+    journal = _journal()
+    with pytest.raises(ValueError):
+        journal.close("nonexistent", exit_px=1.0, exit_ts_ms=1, exit_reason="x")
+
+
+def test_time_in_trade_sec() -> None:
+    journal = _journal()
+    journal.open("t1", "BTC", Side.LONG, _ENTRY, entry_ts_ms=1_000, capital_usd=10_000.0)
+    closed = journal.close("t1", exit_px=_ENTRY, exit_ts_ms=6_000, exit_reason="reversal_signal")
+    assert closed.time_in_trade_sec == pytest.approx(5.0)
+
+
+def test_r_unit_zero_guard() -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.LONG, entry_px=0.0, entry_ts_ms=0, capital_usd=10_000.0)
+    journal.sample("t1", 49_000.0)  # must not raise even with r_unit == 0
+    assert entry.mae_R == 0.0
+    assert entry.mfe_R == 0.0
+    closed = journal.close("t1", exit_px=51_000.0, exit_ts_ms=1, exit_reason="reversal_signal")
+    assert closed.realized_R == 0.0
+    assert closed.mae_R == 0.0
+    assert closed.mfe_R == 0.0
+
+
+def test_multiple_symbols_independent() -> None:
+    journal = _journal()
+    btc = journal.open("btc1", "BTC", Side.LONG, 50_000.0, 0, 10_000.0)
+    eth = journal.open("eth1", "ETH", Side.LONG, 2_500.0, 0, 10_000.0)
+    journal.sample("btc1", 49_000.0)  # only BTC moves
+    assert btc.mae_R == pytest.approx(-2.0)
+    assert eth.mae_R == 0.0
+    assert eth.mfe_R == 0.0
+    assert set(journal.open_trade_ids()) == {"btc1", "eth1"}
+
+
+def test_risk_pct_override_at_open() -> None:
+    journal = TradeJournal(risk_pct=0.01)
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0, risk_pct=0.02
+    )
+    assert entry.risk_pct == pytest.approx(0.02)
+    assert entry.r_unit == pytest.approx(1_000.0)  # 50_000 * 0.02

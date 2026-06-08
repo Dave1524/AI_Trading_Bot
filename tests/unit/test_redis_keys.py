@@ -119,8 +119,12 @@ class TestKeyRegistry:
     def test_hl_regime_key_in_registry(self):
         assert KEY_REGISTRY["hl:regime:current:{symbol}"] == "string"
 
+    def test_hl_journal_summary_key_in_registry(self):
+        # hl-exit-01: cached per-setup/per-regime R-expectancy summary.
+        assert KEY_REGISTRY["hl:journal:summary"] == "string"
+
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 53
+        assert len(KEY_REGISTRY) == 54
 
     def test_per_regime_weight_keys_in_registry(self):
         # Story 232: per-regime active weights + cold-start default seed.

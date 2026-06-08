@@ -1702,3 +1702,33 @@ Builds on the 233a primitives. `_analyze_market` branches on `narrative_agent.ra
 - `narrative.rag.analyze_with_tools(market_id, *, wrapper: OpenRouterWrapper, config: NarrativeAgentConfig, social_search: SocialSearchInterface, context_reader: Callable[[str], dict]) → tuple[NarrativeSignal, float]` — bounded (`≤ config.rag_max_turns`) tool-use loop over `wrapper.complete_with_tools("sentiment", ...)`; returns the SAME 7-field `NarrativeSignal` shape as `analyze_sentiment` plus summed per-turn cost. 4-branch neutral-fallback matrix (cap mid-loop, timeout via `max_analysis_latency_ms`, turn-limit exhausted, parse-failure) degrades to neutral and NEVER raises; parse-failure stays `source=llm`/`from_fallback=False` to match the frozen single-shot construction site. Captures one `now = now_timestamp()`, mints `decision_id = f"narrative:{market_id}:{int(now*1000)}"`, stamps that `now` on every returned signal. No `requests`; `tool_calls` JSON parsed only via a trivial local `_parse_arguments`.
 - `NarrativeAgentConfig.rag_enabled: bool = True` and `NarrativeAgentConfig.rag_max_turns: int = 3` (AGT-08) — added to `src/config/schema.py` + `config/defaults.yaml`. `rag_enabled` defaulting true flips live narrative to multi-turn; `rag_max_turns=3` is ≤3× one call against the narrative $1.00/day cap.
 - `NarrativeAgent._write_cost_per_decision(market_id, cost_usd, signal) → None` — best-effort, failure-isolated (Story 227) write to `system_metrics_llm_cost_per_decision()` after the RAG signal; swallows every exception, never changes control flow.
+
+## src/exits/trade_journal.py — MAE/MFE + R-multiple journal  [2026-06-08 — HL exit-engine Story 01]
+Pure in-process sampler (stdlib + `domain.types.Side` only; no Redis, no `contracts`). R-unit = `entry_px * risk_pct` until Story 03 supplies a true stop distance. MAE/MFE are stored as excursions-from-entry (sign-adjusted by side, init 0.0) — NOT absolute prices (the brief's `mae_R` property double-subtracted `entry_px`; implemented the self-consistent excursion form per the acceptance criteria + design-notes pseudocode).
+- `JournalEntry` dataclass: `trade_id, symbol, side: Side, entry_px, entry_ts_ms, capital_usd, risk_pct, r_unit, setup_id=None, mae_px=0.0, mfe_px=0.0, sample_count=0`; properties `mae_R → float` (≤0), `mfe_R → float` (≥0); both 0.0 when `r_unit == 0`.
+- `ClosedTrade` dataclass: immutable close record — adds `exit_px, exit_ts_ms, time_in_trade_sec, realized_R, exit_reason, regime`; `side` stored as a string.
+- `TradeJournal(risk_pct: float = 0.01)`:
+  - `open(trade_id, symbol, side: Side, entry_px, entry_ts_ms, capital_usd, risk_pct=None, setup_id=None) → JournalEntry`
+  - `sample(trade_id, mark_px: float | None) → None` — updates running MAE/MFE; no-op on unknown id or `mark_px` None/≤0.
+  - `close(trade_id, exit_px, exit_ts_ms, exit_reason, regime=None) → ClosedTrade` — pops from open set; raises `ValueError` if not open. `realized_R = (exit−entry)/r_unit` sign-adjusted (gross; costs land in 04/05).
+  - `open_trade_ids() → list[str]`, `is_open(trade_id) → bool`.
+
+## src/storage/journal_repo.py — hl_trade_journal CRUD  [2026-06-08 — HL exit-engine Story 01]
+- `insert_journal_entry(db, trade: ClosedTrade) → None` — INSERT OR IGNORE; does NOT commit.
+- `get_expectancy_by_setup(db, since_ts=None) → list[dict]` — per-setup `{setup_id, count, avg_realized_R, avg_mae_R, avg_mfe_R, win_rate}`; optional `WHERE exit_ts_ms >= since_ts`.
+- `get_expectancy_by_regime(db, since_ts=None) → list[dict]` — same minus `win_rate`, grouped by regime.
+- `get_journal_entries(db, since_ts=None, limit=200) → list[dict]` — most-recent-first by `exit_ts_ms`.
+
+## src/storage/hl_fills_repo.py — journal init  [2026-06-08 — HL exit-engine Story 01]
+- `initialize_journal(db) → None` — creates `hl_trade_journal` table + indexes, runs `HL_JOURNAL_MIGRATIONS` (empty today), commits. `initialize(db)` now calls it after the fills init, so one startup call provisions both. `schema.py` exports `HL_TRADE_JOURNAL_TABLE`/`HL_TRADE_JOURNAL_INDEXES`/`HL_JOURNAL_MIGRATIONS`; unlike `hl_fills`, the journal table IS in `ALL_TABLES`/`ALL_INDEXES` (defined above them to avoid a forward-reference).
+
+## src/redis_layer/keys.py — journal summary key  [2026-06-08 — HL exit-engine Story 01]
+- `hl_journal_summary() → str` → `"hl:journal:summary"` (type `string`). No writer ships in Story 01 (the route reads SQLite directly); reserved for a future Redis cache. KEY_REGISTRY 53 → 54 (`test_redis_keys.py::test_registry_count` bumped to 54; added `test_hl_journal_summary_key_in_registry`).
+
+## GET /hl/journal/summary — per-setup/per-regime R-expectancy  [2026-06-08 — HL exit-engine Story 01]
+- `GET /hl/journal/summary?since_ts=<int_ms> → JournalSummary` (`{by_setup: [SetupExpectancy], by_regime: [RegimeExpectancy], total_trades, since_ts}`). SQLite-only (no Redis dep); fail-safe → empty summary on missing DB / query error. None `setup_id`/`regime` coerced to `"unknown"`.
+- `dashboard_api.services.hl.journal_service.get_summary(db: DatabaseManager | None, since_ts=None) → JournalSummary`; the route obtains `db` via `fills.get_hl_db()` (the shared lazy singleton, now journal-table-aware through the extended `hl_fills_repo.initialize`). Models in `dashboard_api/models/hl_journal_models.py`.
+
+## src/agents/hl_executor_agent.py — journal wiring  [2026-06-08 — HL exit-engine Story 01]
+- `HLExecutorAgent.__init__` builds `self._journal = TradeJournal(risk_pct=float(risk_config.get("risk_pct", 0.01)))` and `self._open_trade_ids: dict[str, str]` (symbol → current trade_id). All journal calls are fail-safe (a journal error never crashes the cycle).
+- `_apply_fill` opens a journal entry after `_open_positions[sym]` is set (`_open_journal_entry`) and closes the prior one in the reversal branch before the PnL calc (`_close_journal_entry`, which persists via `journal_repo.insert_journal_entry` when `self._db` is set). `run_cycle` calls `_sample_open_trades()` after `_publish_state()` (one `journal.sample` per open trade per cycle). `_read_mark_px`/`_read_regime` are fail-safe reads of `hl:features:*` / `hl:regime:current:*`. `exit_reason="reversal_signal"` (only current close path). First consumer of `hl:regime:current:{symbol}`.

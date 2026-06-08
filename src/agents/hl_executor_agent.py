@@ -19,6 +19,7 @@ from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
 from execution.paper_sim import Order, PaperSim
+from exits.trade_journal import TradeJournal
 from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
 from redis_layer.client import RedisClient
@@ -30,11 +31,12 @@ from redis_layer.keys import (
     hl_features,
     hl_risk_approved,
     hl_trade_log,
+    regime_current,
 )
 from redis_layer.stream_utils import exclusive_stream_start
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_kill_switch import HLKillSwitch
-from storage import hl_fills_repo
+from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 from strategy.base import Signal
 from venues.hyperliquid.config import HLConfig
@@ -84,6 +86,8 @@ class HLExecutorAgent(BaseAgent):
         self._metrics: MetricsEmitter | None = None
         self._last_ids: dict[str, str] = {}
         self._open_positions: dict[str, _OpenPosition] = {}
+        self._open_trade_ids: dict[str, str] = {}
+        self._journal = TradeJournal(risk_pct=float(risk_config.get("risk_pct", 0.01)))
         self._realized_pnl_usd: float = 0.0
         # Story 221 — session-drawdown auto-pause state.
         self._session_drawdown_pause_pct = float(
@@ -176,6 +180,7 @@ class HLExecutorAgent(BaseAgent):
             self._consume_and_execute(symbol)
 
         self._publish_state()
+        self._sample_open_trades()
         self._session_drawdown_guard()
 
     def _consume_and_execute(self, symbol: str) -> None:
@@ -295,6 +300,7 @@ class HLExecutorAgent(BaseAgent):
         sym = signal.symbol
         old = self._open_positions.get(sym)
         if old:
+            self._close_journal_entry(sym, exit_px=fill_px)
             if old.side == Side.LONG:
                 self._realized_pnl_usd += (fill_px - old.entry_px) * old.size
             else:
@@ -314,6 +320,7 @@ class HLExecutorAgent(BaseAgent):
         self._record_session_baseline_if_first_fill()
 
         trade_id = f"hl_{sym}_{time.time_ns()}"
+        self._open_journal_entry(trade_id, signal, fill_px)
         slippage_bps = float(getattr(paper_result, "slippage_bps", 0.0) or 0.0)
         self._write_trade_log(
             trade_id,
@@ -364,6 +371,72 @@ class HLExecutorAgent(BaseAgent):
             logger.error(
                 "[hl_executor] Failed to write trade log %s", trade_id, exc_info=True
             )
+
+    # --- Story 01: MAE/MFE + R-multiple journal ---
+
+    def _open_journal_entry(self, trade_id: str, signal: Signal, fill_px: float) -> None:
+        """Start MAE/MFE tracking for a freshly opened position. Fail-safe."""
+        try:
+            self._journal.open(
+                trade_id,
+                signal.symbol,
+                signal.side,
+                entry_px=fill_px,
+                entry_ts_ms=int(time.time() * 1000),
+                capital_usd=self._capital_usd,
+                setup_id=signal.setup_id,
+            )
+            self._open_trade_ids[signal.symbol] = trade_id
+        except Exception:
+            logger.error(
+                "[hl_executor] Failed to open journal entry %s", trade_id, exc_info=True
+            )
+
+    def _close_journal_entry(self, symbol: str, exit_px: float) -> None:
+        """Finalize MAE/MFE for the reversed position and persist it. Fail-safe."""
+        trade_id = self._open_trade_ids.pop(symbol, None)
+        if trade_id is None:
+            return
+        try:
+            closed = self._journal.close(
+                trade_id,
+                exit_px=exit_px,
+                exit_ts_ms=int(time.time() * 1000),
+                exit_reason="reversal_signal",
+                regime=self._read_regime(symbol),
+            )
+            if self._db is not None:
+                journal_repo.insert_journal_entry(self._db, closed)
+                self._db.commit()
+        except Exception:
+            logger.error(
+                "[hl_executor] Failed to close journal entry for %s", symbol, exc_info=True
+            )
+
+    def _sample_open_trades(self) -> None:
+        """Update MAE/MFE for every open trade once per cycle using the latest mark."""
+        for symbol, trade_id in list(self._open_trade_ids.items()):
+            self._journal.sample(trade_id, self._read_mark_px(symbol))
+
+    def _read_mark_px(self, symbol: str) -> float | None:
+        """Latest mark for a symbol from hl:features; None when unavailable (fail-safe)."""
+        try:
+            raw = self.redis_ops.string_get(hl_features(symbol))
+            features = json.loads(raw) if raw else {}
+        except Exception:
+            return None
+        mark = features.get("mark_px") or features.get("oracle_px")
+        return float(mark) if mark else None
+
+    def _read_regime(self, symbol: str) -> str | None:
+        """Current regime label from hl:regime:current; None on miss/parse error (fail-safe)."""
+        try:
+            raw = self.redis_ops.string_get(regime_current(symbol))
+            if not raw:
+                return None
+            return json.loads(raw).get("regime")
+        except Exception:
+            return None
 
     def _publish_state(self) -> None:
         payload: dict[str, dict] = {}
