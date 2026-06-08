@@ -1,0 +1,244 @@
+"""Unit tests for the ATR + structure stop engine (SPEC-009 S3, S3.1).
+
+Pure synthetic dicts — no Redis, no I/O, no live clock.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from exits.stop_engine import StopPlan, compute_stop_plan
+from pre_trade.context import build_context_from_signal
+from pre_trade.framework_gate import completeness_count
+
+ENTRY = 100.0
+ATR = 2.0
+
+
+def _cfg(**overrides: Any) -> dict[str, Any]:
+    base = {
+        "k_atr_trend": 2.5,
+        "k_atr_range": 1.5,
+        "k_atr_volatile": 3.0,
+        "structure_buffer_pct": 0.001,
+        "atr_key": "atr_1m",
+    }
+    base.update(overrides)
+    return base
+
+
+def _regime(token: str) -> dict[str, Any]:
+    return {
+        "regime": token,
+        "adx": 25.0,
+        "atr_pct": 1.0,
+        "atr_percentile": 0.5,
+        "confidence": 0.8,
+        "symbol": "BTC",
+        "ts_ms": 1700000000000,
+    }
+
+
+class TestComputeStopPlan:
+    def test_long_atr_stop_basic(self):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.stop_px == pytest.approx(ENTRY - 2.5 * ATR)  # 95.0
+        assert plan.basis == "atr"
+        assert plan.k_used == 2.5
+
+    def test_short_atr_stop_basic(self):
+        plan = compute_stop_plan(ENTRY, "SHORT", {"atr_1m": ATR}, _regime("RANGE"), _cfg())
+        assert plan is not None
+        assert plan.stop_px == pytest.approx(ENTRY + 1.5 * ATR)  # 103.0
+        assert plan.basis == "atr"
+        assert plan.k_used == 1.5
+
+    def test_volatile_regime_widens_k(self):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("VOLATILE"), _cfg())
+        assert plan is not None
+        assert plan.k_used == 3.0
+        assert plan.reduce_size_signal is True
+
+    def test_trending_regime_widens_k(self):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.k_used == 2.5
+        assert plan.reduce_size_signal is False
+
+    def test_range_regime_tightens_k(self):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("RANGE"), _cfg())
+        assert plan is not None
+        assert plan.k_used == 1.5
+        assert plan.reduce_size_signal is False
+
+    def test_unknown_regime_fallback(self):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, None, _cfg())
+        assert plan is not None
+        assert plan.k_used == 1.5  # conservative range fallback
+        assert plan.regime == "unknown"
+        assert plan.reduce_size_signal is False
+
+    def test_atr_warmup_returns_none(self):
+        assert compute_stop_plan(ENTRY, "LONG", {"atr_1m": None}, _regime("TRENDING"), _cfg()) is None
+
+    def test_atr_zero_returns_none(self):
+        assert compute_stop_plan(ENTRY, "LONG", {"atr_1m": 0.0}, _regime("TRENDING"), _cfg()) is None
+
+    def test_atr_missing_key_returns_none(self):
+        assert compute_stop_plan(ENTRY, "LONG", {}, _regime("TRENDING"), _cfg()) is None
+
+    def test_entry_px_zero_returns_none(self):
+        assert compute_stop_plan(0.0, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg()) is None
+
+    def test_entry_px_negative_returns_none(self):
+        assert compute_stop_plan(-1.0, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg()) is None
+
+    def test_structure_override_tighter(self):
+        # LONG entry=100, atr=2, k=2.5 -> atr stop dist=5.0, atr stop=95.0
+        # key_level=98 (support 2 below entry, INSIDE the 5-wide band) -> structure tighter
+        feats = {"atr_1m": ATR, "key_level": 98.0}
+        plan = compute_stop_plan(ENTRY, "LONG", feats, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.basis == "structure"
+        assert plan.stop_px == pytest.approx(98.0 * (1 - 0.001))  # 97.902 — beyond key_level
+        assert plan.stop_px < 98.0
+        assert plan.stop_distance == pytest.approx(abs(ENTRY - 98.0 * (1 - 0.001)))
+
+    def test_structure_override_wider(self):
+        # key_level=90 (10 below entry, OUTSIDE the 5-wide band) -> atr tighter -> hybrid
+        feats = {"atr_1m": ATR, "key_level": 90.0}
+        plan = compute_stop_plan(ENTRY, "LONG", feats, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.basis == "hybrid"
+        assert plan.stop_px == pytest.approx(ENTRY - 2.5 * ATR)  # 95.0 atr stop retained
+
+    def test_no_key_level_is_atr_basis(self):
+        for token in ("TRENDING", "RANGE", "VOLATILE"):
+            plan = compute_stop_plan(
+                ENTRY, "LONG", {"atr_1m": ATR, "key_level": 0.0}, _regime(token), _cfg()
+            )
+            assert plan is not None
+            assert plan.basis == "atr"
+
+    @pytest.mark.parametrize(
+        "side,token,feats",
+        [
+            ("LONG", "TRENDING", {"atr_1m": ATR}),
+            ("SHORT", "RANGE", {"atr_1m": ATR}),
+            ("LONG", "VOLATILE", {"atr_1m": ATR, "key_level": 98.0}),
+            ("SHORT", "TRENDING", {"atr_1m": ATR, "key_level": 102.0}),
+        ],
+    )
+    def test_stop_distance_positive(self, side, token, feats):
+        plan = compute_stop_plan(ENTRY, side, feats, _regime(token), _cfg())
+        assert plan is not None
+        assert plan.stop_distance > 0
+
+    @pytest.mark.parametrize("token", ["TRENDING", "RANGE", "VOLATILE"])
+    def test_stop_px_below_entry_for_long(self, token):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime(token), _cfg())
+        assert plan is not None
+        assert plan.stop_px < ENTRY
+        # structure variant stays below entry too
+        struct = compute_stop_plan(
+            ENTRY, "LONG", {"atr_1m": ATR, "key_level": 98.0}, _regime(token), _cfg()
+        )
+        assert struct is not None
+        assert struct.stop_px < ENTRY
+
+    @pytest.mark.parametrize("token", ["TRENDING", "RANGE", "VOLATILE"])
+    def test_stop_px_above_entry_for_short(self, token):
+        plan = compute_stop_plan(ENTRY, "SHORT", {"atr_1m": ATR}, _regime(token), _cfg())
+        assert plan is not None
+        assert plan.stop_px > ENTRY
+        struct = compute_stop_plan(
+            ENTRY, "SHORT", {"atr_1m": ATR, "key_level": 102.0}, _regime(token), _cfg()
+        )
+        assert struct is not None
+        assert struct.stop_px > ENTRY
+
+    def test_custom_k_config_override(self):
+        plan = compute_stop_plan(
+            ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg(k_atr_trend=4.0)
+        )
+        assert plan is not None
+        assert plan.k_used == 4.0
+        assert plan.stop_px == pytest.approx(ENTRY - 4.0 * ATR)  # 92.0
+
+    def test_custom_atr_key_5m(self):
+        feats = {"atr_5m": 3.0}  # no atr_1m present
+        plan = compute_stop_plan(
+            ENTRY, "LONG", feats, _regime("TRENDING"), _cfg(atr_key="atr_5m")
+        )
+        assert plan is not None
+        assert plan.stop_px == pytest.approx(ENTRY - 2.5 * 3.0)  # 92.5
+
+    def test_returns_stopplan_type(self):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg())
+        assert isinstance(plan, StopPlan)
+
+
+class TestBuildContextWithStop:
+    def _plan(self) -> StopPlan:
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        return plan
+
+    def test_populates_stop_loss(self):
+        plan = self._plan()
+        ctx = build_context_from_signal(
+            "BTC", "setup_x", "LONG", 0.7, 1700000000000,
+            features={"oracle_px": ENTRY}, stop_plan=plan,
+        )
+        assert ctx.stop_loss == plan.stop_px
+        assert ctx.stop_loss > 0
+
+    def test_populates_invalidation_price(self):
+        plan = self._plan()
+        ctx = build_context_from_signal(
+            "BTC", "setup_x", "LONG", 0.7, 1700000000000,
+            features={"oracle_px": ENTRY}, stop_plan=plan,
+        )
+        assert ctx.exit_rules.invalidation_price == plan.stop_px
+
+    def test_returns_none_plan_on_warmup(self):
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": None}, _regime("TRENDING"), _cfg())
+        assert plan is None
+        ctx = build_context_from_signal(
+            "BTC", "setup_x", "LONG", 0.7, 1700000000000,
+            features={"oracle_px": ENTRY}, stop_plan=plan,
+        )
+        assert ctx.stop_loss == 0.0  # Phase-1 placeholder unchanged
+
+    def test_no_stop_plan_is_backward_compatible(self):
+        ctx = build_context_from_signal(
+            "BTC", "setup_x", "LONG", 0.7, 1700000000000, features={"oracle_px": ENTRY}
+        )
+        assert ctx.stop_loss == 0.0
+        assert ctx.exit_rules.invalidation_price == 0.0
+
+    def test_completeness_increases(self):
+        feats = {"oracle_px": ENTRY}
+        baseline = build_context_from_signal(
+            "BTC", "setup_x", "LONG", 0.7, 1700000000000, features=feats
+        )
+        with_stop = build_context_from_signal(
+            "BTC", "setup_x", "LONG", 0.7, 1700000000000, features=feats, stop_plan=self._plan()
+        )
+        assert completeness_count(with_stop) >= completeness_count(baseline) + 2
+
+    def test_no_contracts_import(self):
+        import exits.stop_engine as mod
+
+        tree = ast.parse(Path(mod.__file__).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert "contracts" not in alias.name
+            elif isinstance(node, ast.ImportFrom):
+                assert node.module is None or "contracts" not in node.module

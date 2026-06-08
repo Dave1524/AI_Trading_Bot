@@ -8,7 +8,11 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    # One-way dependency: stop_engine imports nothing from here at runtime.
+    from exits.stop_engine import StopPlan
 
 # Placeholder / default values for "missing" framework fields (Phase 1)
 DEFAULT_NARRATIVE = "unknown"
@@ -159,8 +163,15 @@ def build_context_from_signal(
     confidence: float,
     exchange_ts: int,
     features: dict[str, Any] | None = None,
+    stop_plan: "StopPlan | None" = None,
 ) -> PreTradeContext:
-    """Build a PreTradeContext from a Signal and optional features (Phase 1 defaults)."""
+    """Build a PreTradeContext from a Signal and optional features (Phase 1 defaults).
+
+    When ``stop_plan`` is provided (Story 02), populate the real protective stop:
+    ``stop_loss`` and ``exit_rules.invalidation_price`` are set to
+    ``stop_plan.stop_px``. When None, the Phase-1 placeholders are kept unchanged
+    (backward-compatible). Story 04 adds ``target_plan`` the same additive way.
+    """
     features = features or {}
     # Bias from side: LONG -> bullish, SHORT -> bearish
     bias: Literal["bullish", "bearish", "neutral"] = (
@@ -183,7 +194,7 @@ def build_context_from_signal(
     generated_at = datetime.now(timezone.utc).isoformat()
     agent_sources = {"setup": setup_id, "trigger": "strategy"}
 
-    return PreTradeContext(
+    ctx = PreTradeContext(
         narrative=DEFAULT_NARRATIVE,
         bias=bias,
         key_level=key_level,
@@ -199,3 +210,7 @@ def build_context_from_signal(
         generated_at=generated_at,
         agent_sources=agent_sources,
     )
+    if stop_plan is not None:
+        ctx.stop_loss = stop_plan.stop_px
+        ctx.exit_rules.invalidation_price = stop_plan.stop_px
+    return ctx
