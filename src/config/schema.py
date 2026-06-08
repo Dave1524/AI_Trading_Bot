@@ -252,6 +252,8 @@ class NarrativeAgentConfig:
     # AGT-01: cold-start activation floor — narrative may run after this many
     # cumulative resolved trades (default 5; was 10). Kept in sync with YAML.
     narrative_min_trades_for_activation: int = 5
+    rag_enabled: bool = True        # AGT-08: ≤ rag_max_turns tool-use loop; False = single-shot analyze_sentiment
+    rag_max_turns: int = 3          # AGT-08: bounded loop ceiling (≤3x one call vs narrative $1/day cap)
 
 
 @dataclass

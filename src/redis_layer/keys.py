@@ -46,6 +46,21 @@ def learner_weights_current() -> str:
     return "learner:weights:current"
 
 
+def learner_weights_current_regime(regime: str) -> str:
+    """Hash (LearnerWeights shape) for one regime's active weights.
+
+    regime in the 5 Polymarket labels emitted by system:regime:current.regime:
+    trending_up | trending_down | ranging | volatile | unknown.
+    NOT the HL 3-state set — this is Polymarket only (Story 232).
+    """
+    return f"learner:weights:current:{regime}"
+
+
+def learner_weights_default() -> str:
+    """Hash (LearnerWeights shape): cold-start seed copied into each regime key."""
+    return "learner:weights:default"
+
+
 def learner_weights_history() -> str:
     return "learner:weights:history"
 
@@ -145,6 +160,16 @@ def system_metrics_llm_value_per_dollar(feature: str) -> str:
     member='{decision_id}|{value_per_dollar:.6f}', score=timestamp. Capped at 1000.
     """
     return f"system:metrics:llm_value_per_dollar:{feature}"
+
+
+def system_metrics_llm_cost_per_decision() -> str:
+    """Hash: rolling per-decision LLM cost snapshot for the dashboard.
+
+    Fields (written best-effort by the consumer): last_cost_usd, last_market_id,
+    last_turns, decisions, cumulative_usd, ts. New in Story 233a; no writer ships
+    in 233a (the NarrativeAgent RAG loop in 233b writes it).
+    """
+    return "system:metrics:llm_cost_per_decision"
 
 
 def executor_metrics() -> str:
@@ -283,6 +308,8 @@ KEY_REGISTRY: dict[str, str] = {
     "trade:log:{trade_id}": "hash",
     "trade:pending:{market_id}": "hash",
     "learner:weights:current": "hash",
+    "learner:weights:current:{regime}": "hash",
+    "learner:weights:default": "hash",
     "learner:weights:history": "list",
     "learner:baseline": "hash",
     "learner:health": "hash",
@@ -300,6 +327,7 @@ KEY_REGISTRY: dict[str, str] = {
     "system:metrics:llm_calls": "stream",
     "system:metrics:llm_returns:{feature}": "sorted_set",
     "system:metrics:llm_value_per_dollar:{feature}": "sorted_set",
+    "system:metrics:llm_cost_per_decision": "hash",
     "executor:metrics": "hash",
     "metrics:latency:cycle": "sorted_set",
     "metrics:latency:settlement": "sorted_set",

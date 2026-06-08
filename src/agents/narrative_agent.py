@@ -19,6 +19,7 @@ from config.schema import GlobalConfig, NarrativeAgentConfig
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
 from contracts.narrative_signal import BIAS_NEUTRAL, SOURCE_FALLBACK, NarrativeSignal
+from narrative.rag import analyze_with_tools
 from narrative.sentiment import analyze_sentiment
 from narrative.social_search import StubSocialSearch, SocialSearchInterface
 from narrative.signal_writer import write_narrative_signal
@@ -30,6 +31,7 @@ from redis_layer.keys import (
     market_liquidity,
     market_odds,
     pipeline_active_market_ids,
+    system_metrics_llm_cost_per_decision,
 )
 from utils.time import now_timestamp
 
@@ -157,16 +159,33 @@ class NarrativeDetectionAgent(BaseAgent):
             return True
 
     def _analyze_market(self, cycle_id: str, market_id: str) -> None:
-        """Analyze a single market: build context, call LLM, write signal."""
-        context = self._build_market_context(market_id)
+        """Analyze a single market: build context, call LLM, write signal.
 
-        with self.latency_writer.track_stage(cycle_id, "narrative_agent", "sentiment_analysis"):
-            signal = analyze_sentiment(
-                market_id=market_id,
-                market_context=context,
-                wrapper=self._wrapper,
-                config=self._narrative_config,
-            )
+        Branches on ``rag_enabled`` (AGT-08): the bounded ``analyze_with_tools``
+        tool-use loop when set (default), else the single-shot ``analyze_sentiment``.
+        ``_build_market_context`` is the ONE shared context source — passed as
+        ``context_reader`` so the prompt and the ``get_market_context`` tool agree.
+        """
+        cost_usd = 0.0
+        if self._narrative_config.rag_enabled:
+            with self.latency_writer.track_stage(cycle_id, "narrative_agent", "sentiment_analysis"):
+                signal, cost_usd = analyze_with_tools(
+                    market_id,
+                    wrapper=self._wrapper,
+                    config=self._narrative_config,
+                    social_search=self._social_search,
+                    context_reader=self._build_market_context,
+                )
+            self._write_cost_per_decision(market_id, cost_usd, signal)
+        else:
+            context = self._build_market_context(market_id)
+            with self.latency_writer.track_stage(cycle_id, "narrative_agent", "sentiment_analysis"):
+                signal = analyze_sentiment(
+                    market_id=market_id,
+                    market_context=context,
+                    wrapper=self._wrapper,
+                    config=self._narrative_config,
+                )
 
         with self.latency_writer.track_stage(cycle_id, "narrative_agent", "weight_update"):
             write_narrative_signal(
@@ -174,6 +193,34 @@ class NarrativeDetectionAgent(BaseAgent):
                 signal=signal,
                 ttl_sec=self._narrative_config.signal_ttl_sec,
             )
+
+    def _write_cost_per_decision(
+        self, market_id: str, cost_usd: float, signal: NarrativeSignal
+    ) -> None:
+        """Best-effort write to ``system:metrics:llm_cost_per_decision`` (hash).
+
+        Failure-isolated (Story 227 pattern): swallow every exception so the
+        narrative path is NEVER broken by instrumentation. NEVER raises, NEVER
+        changes ``_analyze_market``'s control flow. ``cumulative_usd`` is a
+        read-modify-write (HINCRBY is integer-only); ``decisions`` increments via
+        ``hash_increment``.
+        """
+        try:
+            key = system_metrics_llm_cost_per_decision()
+            prior = 0.0
+            try:
+                prior = float(self.redis_ops.hash_get_field(key, "cumulative_usd") or 0.0)
+            except (TypeError, ValueError):
+                prior = 0.0
+            self.redis_ops.hash_set(key, {
+                "last_cost_usd": f"{cost_usd:.6f}",
+                "last_market_id": market_id,
+                "cumulative_usd": f"{prior + cost_usd:.6f}",
+                "ts": repr(now_timestamp()),
+            })
+            self.redis_ops.hash_increment(key, "decisions", 1)
+        except Exception as exc:  # noqa: BLE001 — instrumentation must not break narrative
+            logger.warning("cost_per_decision write failed (swallowed): %s", exc)
 
     def _build_market_context(self, market_id: str) -> dict:
         """Read minimal market context from Redis for LLM prompt."""

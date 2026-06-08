@@ -152,6 +152,8 @@ narrative_agent:
   signal_ttl_sec: 90                       # 3x loop interval; stale signals expire
   enabled: true                            # can disable entire agent
   narrative_min_trades_for_activation: 5   # AGT-01: cold-start activation floor (was 10)
+  rag_enabled: true                        # AGT-08: bounded tool-use loop (false = single-shot)
+  rag_max_turns: 3                         # AGT-08: max LLM turns per decision (≤3x cost vs $1/day cap)
 
 # SPEC-004: Trader/Executor
 executor:

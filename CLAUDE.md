@@ -45,7 +45,9 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `executor:decisions` — stream of executor trade decisions (taken/skipped + reasons)
 - `paper:position:{market_id}` — open paper trade pending settlement (hash, TTL = time_horizon_sec × 2)
 - `ta:calibration:{market_id}` — per-bucket wins/totals for probability calibration (hash)
-- `learner:weights:current` — current learner weights (hash)
+- `learner:weights:current` — current learner weights (hash; aggregate mirror of the active regime — all consumers read this)
+- `learner:weights:current:{regime}` — per-regime active learner weights (hash, `LearnerWeights` shape; regime ∈ trending_up/trending_down/ranging/volatile/unknown)
+- `learner:weights:default` — cold-start default learner weights, seeded into each regime key (hash)
 - `learner:weights:history` — historical learner weights (list)
 - `learner:weights:per_setup:{setup_id}` — per-setup learner weight vector (hash)
 - `learner:baseline` — learner baseline metrics (hash)
@@ -56,6 +58,7 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `latency:events` — Redis Stream of agent latency events (rolling 1000-entry window)
 - `metrics:latency:cycle` — sorted set of cycle latency samples (cap 1000)
 - `metrics:latency:settlement` — sorted set of settlement latency samples (cap 1000)
+- `system:metrics:llm_cost_per_decision` — per-decision LLM cost snapshot for the dashboard (hash; writer arrives in Story 233b)
 
 **Hyperliquid:**
 - `hl:stream:{symbol}:{event_type}` — Redis Stream for HL domain events

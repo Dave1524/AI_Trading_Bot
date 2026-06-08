@@ -28,11 +28,18 @@ from redis_layer.keys import signal_narrative, system_health, market_odds, marke
 
 @pytest.fixture
 def config_with_markets():
-    """Config with market_ids populated for narrative agent."""
+    """Config with market_ids populated for narrative agent.
+
+    Pins ``rag_enabled=False`` so the existing single-shot assertions (which
+    script ``wrapper.complete``) keep exercising the retained single-shot path
+    after Story 233b flips the live default to the multi-turn RAG loop. The RAG
+    path has its own dedicated tests (``TestNarrativeAgentRagWiring``).
+    """
     config = load_config()
     config.data_pipeline.market_ids = ["market_a", "market_b"]
     config.narrative_agent.loop_interval_sec = 1  # Fast loop for tests
     config.narrative_agent.signal_ttl_sec = 10
+    config.narrative_agent.rag_enabled = False
     return config
 
 
@@ -346,3 +353,102 @@ class TestNarrativeAgentTimerLoop:
         sig = read_narrative_signal(redis_ops, "market_a")
         assert sig is not None
         assert elapsed_ms < 5000, f"Cycle took {elapsed_ms:.0f}ms, budget is 5000ms"
+
+
+class TestNarrativeAgentRagWiring:
+    """Story 233b: _analyze_market branches on rag_enabled and writes the
+    cost-per-decision metric (best-effort, failure-isolated)."""
+
+    @pytest.fixture
+    def rag_config(self):
+        config = load_config()
+        config.data_pipeline.market_ids = ["market_a"]
+        config.narrative_agent.loop_interval_sec = 1
+        config.narrative_agent.signal_ttl_sec = 10
+        config.narrative_agent.rag_enabled = True
+        config.narrative_agent.rag_max_turns = 3
+        return config
+
+    def _rag_wrapper(self, content="BIAS:YES CONFIDENCE:0.72", cost=0.0007):
+        wrapper = MagicMock()
+        wrapper.complete_with_tools.return_value = (
+            {"role": "assistant", "content": content},
+            cost,
+            False,
+        )
+        return wrapper
+
+    def test_rag_enabled_true_uses_tool_loop(self, rag_config, redis_client, redis_ops):
+        wrapper = self._rag_wrapper()
+        agent = NarrativeDetectionAgent(
+            config=rag_config, redis_client=redis_client, openrouter_wrapper=wrapper
+        )
+        agent._initialize()
+        agent.run_cycle()
+
+        wrapper.complete_with_tools.assert_called_once()
+        wrapper.complete.assert_not_called()
+        sig = read_narrative_signal(redis_ops, "market_a")
+        assert sig is not None
+        assert sig.bias == BIAS_YES
+        assert sig.confidence == 0.72
+        assert sig.source == SOURCE_LLM
+
+    def test_rag_enabled_false_uses_single_shot(self, rag_config, redis_client, redis_ops):
+        rag_config.narrative_agent.rag_enabled = False
+        wrapper = MagicMock()
+        wrapper.complete.return_value = ("BIAS:NO CONFIDENCE:0.61", 0.0001, False)
+        agent = NarrativeDetectionAgent(
+            config=rag_config, redis_client=redis_client, openrouter_wrapper=wrapper
+        )
+        agent._initialize()
+        agent.run_cycle()
+
+        wrapper.complete.assert_called_once()
+        wrapper.complete_with_tools.assert_not_called()
+        sig = read_narrative_signal(redis_ops, "market_a")
+        assert sig is not None
+        assert sig.bias == BIAS_NEUTRAL or sig.bias == "NO"
+
+    def test_cost_metric_written_on_rag_path(self, rag_config, redis_client, redis_ops):
+        from redis_layer.keys import system_metrics_llm_cost_per_decision
+
+        wrapper = self._rag_wrapper(cost=0.0009)
+        agent = NarrativeDetectionAgent(
+            config=rag_config, redis_client=redis_client, openrouter_wrapper=wrapper
+        )
+        agent._initialize()
+        agent.run_cycle()
+
+        metric = redis_ops.hash_get(system_metrics_llm_cost_per_decision())
+        assert metric.get("last_market_id") == "market_a"
+        assert float(metric["last_cost_usd"]) == pytest.approx(0.0009)
+        assert int(metric["decisions"]) >= 1
+
+    def test_cost_metric_write_is_failure_isolated(
+        self, rag_config, redis_client, redis_ops
+    ):
+        """A failing cost-metric write must NOT break the narrative signal write."""
+        wrapper = self._rag_wrapper()
+        agent = NarrativeDetectionAgent(
+            config=rag_config, redis_client=redis_client, openrouter_wrapper=wrapper
+        )
+        agent._initialize()
+
+        # Make the cost-metric hash_set raise, but leave the signal write intact.
+        real_hash_set = agent.redis_ops.hash_set
+        from redis_layer.keys import system_metrics_llm_cost_per_decision
+
+        cost_key = system_metrics_llm_cost_per_decision()
+
+        def selective_hash_set(key, mapping):
+            if key == cost_key:
+                raise RuntimeError("redis down for cost metric")
+            return real_hash_set(key, mapping)
+
+        with patch.object(agent.redis_ops, "hash_set", side_effect=selective_hash_set):
+            agent.run_cycle()  # must not raise
+
+        sig = read_narrative_signal(redis_ops, "market_a")
+        assert sig is not None
+        assert sig.bias == BIAS_YES
