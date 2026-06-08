@@ -46,6 +46,21 @@ def learner_weights_current() -> str:
     return "learner:weights:current"
 
 
+def learner_weights_current_regime(regime: str) -> str:
+    """Hash (LearnerWeights shape) for one regime's active weights.
+
+    regime in the 5 Polymarket labels emitted by system:regime:current.regime:
+    trending_up | trending_down | ranging | volatile | unknown.
+    NOT the HL 3-state set — this is Polymarket only (Story 232).
+    """
+    return f"learner:weights:current:{regime}"
+
+
+def learner_weights_default() -> str:
+    """Hash (LearnerWeights shape): cold-start seed copied into each regime key."""
+    return "learner:weights:default"
+
+
 def learner_weights_history() -> str:
     return "learner:weights:history"
 
@@ -283,6 +298,8 @@ KEY_REGISTRY: dict[str, str] = {
     "trade:log:{trade_id}": "hash",
     "trade:pending:{market_id}": "hash",
     "learner:weights:current": "hash",
+    "learner:weights:current:{regime}": "hash",
+    "learner:weights:default": "hash",
     "learner:weights:history": "list",
     "learner:baseline": "hash",
     "learner:health": "hash",

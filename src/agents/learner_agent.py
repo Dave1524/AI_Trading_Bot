@@ -20,6 +20,8 @@ from contracts import LearnerWeights, TradeOutcome
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
     learner_weights_current,
+    learner_weights_current_regime,
+    learner_weights_default,
     learner_weights_history,
     learner_weights_per_setup,
     learner_baseline,
@@ -41,6 +43,11 @@ logger = logging.getLogger("polyscalper.agent.learner")
 
 LEARNER_LOOP_INTERVAL_SEC = 60
 LOOKBACK_SEC = 7 * 24 * 3600  # 7 days
+
+# Canonical Polymarket regime labels (Story 232). MUST match the keys of
+# weight_updater.REGIME_BASELINES and the values system:regime:current.regime
+# emits. NOT the HL 3-state set (Story 231 uses hl:regime:current:{symbol}).
+REGIME_LABELS = ("trending_up", "trending_down", "ranging", "volatile", "unknown")
 
 
 class MetaLearnerAgent(BaseAgent):
@@ -68,17 +75,31 @@ class MetaLearnerAgent(BaseAgent):
         )
 
     def _initialize(self) -> None:
-        """Ensure cold-start weights exist if key empty."""
+        """Ensure cold-start weights exist if key empty.
+
+        Story 232: seed the default profile into learner:weights:default and into
+        each per-regime key, while keeping the legacy aggregate seed (back-compat).
+        The whole block is guarded so a Redis hiccup never blocks heartbeat start.
+        """
         try:
+            cold = LearnerWeights(
+                ta=self._learning.ta_default,
+                narrative=self._learning.narrative_default,
+                learner=self._learning.learner_default,
+            )
             data = self.redis_ops.hash_get(learner_weights_current())
             if not data:
-                cold = LearnerWeights(
-                    ta=self._learning.ta_default,
-                    narrative=self._learning.narrative_default,
-                    learner=self._learning.learner_default,
-                )
                 self.redis_ops.hash_set(learner_weights_current(), cold.to_redis_hash())
                 self._write_health(baseline_win_rate=0.53, frozen=False, last_update_trade_count=0)
+            # Seed the cold-start default profile (idempotent — only when empty).
+            if not self.redis_ops.hash_get(learner_weights_default()):
+                self.redis_ops.hash_set(learner_weights_default(), cold.to_redis_hash())
+            # Seed each per-regime key from the default profile when empty.
+            for regime_label in REGIME_LABELS:
+                if not self.redis_ops.hash_get(learner_weights_current_regime(regime_label)):
+                    self.redis_ops.hash_set(
+                        learner_weights_current_regime(regime_label), cold.to_redis_hash()
+                    )
         except Exception as e:
             logger.warning("[learner] Init: %s", e)
         self._heartbeat.start()
@@ -144,9 +165,11 @@ class MetaLearnerAgent(BaseAgent):
             if not logs:
                 return
 
-            current = self._get_current_weights()
-            health = self._read_health()
+            # Story 232: read the active regime FIRST so the weight read/write is
+            # regime-scoped (was previously read after `current`).
             regime = self._get_current_regime()
+            current = self._get_weights_for_regime(regime)
+            health = self._read_health()
 
             if health.get("frozen", False):
                 if self._check_resume(logs, health):
@@ -163,7 +186,7 @@ class MetaLearnerAgent(BaseAgent):
             # Circuit breaker check (AC-06)
             baseline_wr = health.get("baseline_win_rate", 0.53)
             if should_revert(logs[-100:], baseline_wr, config):
-                self._revert_weights(current)
+                self._revert_weights(current, regime=regime)
                 self._write_health(
                     baseline_win_rate=baseline_wr,
                     frozen=True,
@@ -178,9 +201,19 @@ class MetaLearnerAgent(BaseAgent):
                 last_n = health.get("last_update_trade_count", 0)
                 result, new_last = compute_weight_update(current, logs, config, last_n, regime=regime)
             if result is not None:
+                # Story 232: write the per-regime key (or aggregate when regime is
+                # None/unknown), then UNCONDITIONALLY mirror to the aggregate
+                # learner:weights:current. The mirror is LOAD-BEARING — every
+                # consumer (Executor, strategist, dashboard) reads only the
+                # aggregate and knows nothing of per-regime keys. Never drop it.
+                self.redis_ops.hash_set(
+                    self._weights_key_for_regime(regime), result.to_redis_hash()
+                )
                 self.redis_ops.hash_set(learner_weights_current(), result.to_redis_hash())
+                # OUT OF SCOPE (Story 232): per-setup / history stay GLOBAL, not per-regime.
                 self._append_history(result, trigger="weight_update")
                 if getattr(config.learning, "per_setup_weights_enabled", True):
+                    # OUT OF SCOPE (Story 232): per-setup / history stay GLOBAL, not per-regime.
                     per_setup_updates = compute_per_setup_weight_updates(current, logs, config)
                     for setup_id, setup_weights in per_setup_updates.items():
                         try:
@@ -225,10 +258,23 @@ class MetaLearnerAgent(BaseAgent):
         except Exception as e:
             logger.error("[learner] Cycle error: %s", e)
 
-    def _get_current_weights(self) -> LearnerWeights:
-        data = self.redis_ops.hash_get(learner_weights_current())
+    def _weights_key_for_regime(self, regime: str | None) -> str:
+        """Per-regime weights key, or the legacy aggregate key when regime is
+        None or an unknown label (back-compat / failure-safe: a malformed
+        system:regime:current payload must never create a junk key)."""
+        if regime in REGIME_LABELS:
+            return learner_weights_current_regime(regime)
+        return learner_weights_current()
+
+    def _get_weights_for_regime(self, regime: str | None) -> LearnerWeights:
+        """Read the active regime's weights; fall back to the default seed, then
+        to cold start. Replaces _get_current_weights."""
+        data = self.redis_ops.hash_get(self._weights_key_for_regime(regime))
         if data:
             return LearnerWeights.from_redis_hash(data)
+        default_data = self.redis_ops.hash_get(learner_weights_default())
+        if default_data:
+            return LearnerWeights.from_redis_hash(default_data)
         return LearnerWeights(
             ta=self._learning.ta_default,
             narrative=self._learning.narrative_default,
@@ -286,25 +332,34 @@ class MetaLearnerAgent(BaseAgent):
             return current_count >= n_required
         return current_count - last_update >= n_required
 
-    def _revert_weights(self, current: LearnerWeights) -> None:
-        """Revert to previous history entry or cold start."""
+    def _revert_weights(self, current: LearnerWeights, regime: str | None = None) -> None:
+        """Revert to previous history entry or cold start.
+
+        Story 232: scope the write to the active regime key (or aggregate when
+        regime is None/unknown) AND mirror to the aggregate learner:weights:current
+        (load-bearing mirror — see run_cycle). History stays GLOBAL — it is the
+        only revert source available.
+        """
         try:
+            # OUT OF SCOPE (Story 232): per-setup / history stay GLOBAL, not per-regime.
             hist = self.redis_ops.list_range(learner_weights_history(), -2, -1)
             if hist:
                 prev = json.loads(hist[0])
-                reverted = LearnerWeights(
+                target = LearnerWeights(
                     ta=float(prev.get("ta", current.ta)),
                     narrative=float(prev.get("narrative", current.narrative)),
                     learner=float(prev.get("learner", current.learner)),
                 )
-                self.redis_ops.hash_set(learner_weights_current(), reverted.to_redis_hash())
             else:
-                cold = LearnerWeights(
+                target = LearnerWeights(
                     ta=self._learning.ta_default,
                     narrative=self._learning.narrative_default,
                     learner=self._learning.learner_default,
                 )
-                self.redis_ops.hash_set(learner_weights_current(), cold.to_redis_hash())
+            self.redis_ops.hash_set(
+                self._weights_key_for_regime(regime), target.to_redis_hash()
+            )
+            self.redis_ops.hash_set(learner_weights_current(), target.to_redis_hash())
         except Exception as e:
             logger.warning("[learner] Revert failed: %s", e)
 

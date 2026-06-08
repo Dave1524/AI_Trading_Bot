@@ -118,7 +118,12 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["hl:regime:current:{symbol}"] == "string"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 50
+        assert len(KEY_REGISTRY) == 52
+
+    def test_per_regime_weight_keys_in_registry(self):
+        # Story 232: per-regime active weights + cold-start default seed.
+        assert KEY_REGISTRY["learner:weights:current:{regime}"] == "hash"
+        assert KEY_REGISTRY["learner:weights:default"] == "hash"
 
     def test_system_data_stale_in_registry(self):
         assert KEY_REGISTRY["system:data_stale"] == "string"
