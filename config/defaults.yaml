@@ -265,3 +265,7 @@ hyperliquid:
       taker_fee_entry_bps: 2.5  # HL taker leg [VERIFY ~2.5-5 bps]
       taker_fee_exit_bps: 2.5
       expected_hold_hours: 4    # funding accrual horizon; funding_rate is 8h rate / 8 [VERIFY hourly]
+    perps_guards:               # SPEC-009 S6 — liquidation buffer + funding screen (HL risk config; Story 05)
+      liq_buffer_mult: 2.5      # BLOCKING: reject when liq_distance < 2.5 * stop_distance (stop must be <= 1/2.5 of liq distance)
+      funding_r_threshold: 0.20 # ADVISORY only: flag a funding headwind when funding cost > 20% of initial R
+      maintenance_margin_rate: 0.005  # [VERIFY] per-asset HL maintenance-margin tier (Tier-1 ~0.5%); liq computed off mark price

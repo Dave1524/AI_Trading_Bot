@@ -15,6 +15,17 @@ class RiskDecision:
     reason: str
 
 
+# Default hold horizon (hours) for the ADVISORY funding screen inside
+# check_perps_guards. Funding never blocks, so this default cannot flip the
+# approve/reject result; the real hold comes from the target layer in Story 04.
+_FUNDING_HOLD_HOURS_DEFAULT = 1.0
+
+
+def _all_finite(*values: float) -> bool:
+    """True only when every value is a finite number (rejects NaN / inf)."""
+    return all(math.isfinite(v) for v in values)
+
+
 class HLRiskLimits:
     """Hard gates for HL position sizing and loss limits.
 
@@ -25,6 +36,10 @@ class HLRiskLimits:
         self._daily_loss_cap_pct: float = config.get("daily_loss_cap_pct", 0.03)
         self._max_position_pct: float = config.get("max_position_pct", 0.05)
         self._max_total_exposure_pct: float = config.get("max_total_exposure_pct", 0.20)
+        # SPEC-009 S6 perps guards (Story 05)
+        self._liq_buffer_mult: float = config.get("liq_buffer_mult", 2.5)
+        self._funding_r_threshold: float = config.get("funding_r_threshold", 0.20)
+        self._maintenance_margin_rate: float = config.get("maintenance_margin_rate", 0.005)
 
     def check_daily_loss(self, realized_pnl_usd: float, capital_usd: float) -> RiskDecision:
         """Gate: daily realized loss must not exceed daily_loss_cap_pct of capital."""
@@ -68,3 +83,65 @@ class HLRiskLimits:
         except Exception:
             logger.warning("check_exposure: unexpected error; defaulting approved=True", exc_info=True)
             return RiskDecision(approved=True, reason="gate_error")
+
+    def check_perps_guards(
+        self,
+        entry_px: float,
+        stop_px: float,
+        size_usd: float,
+        capital_usd: float,
+        side,
+        features: dict,
+    ) -> RiskDecision:
+        """Bundle the BLOCKING liquidation-buffer gate and the ADVISORY funding screen (S6).
+
+        Returns the first failure; approved=True "ok" only if all gates pass.
+        features empty/None -> approved=False "features_unavailable".
+        FAIL-CLOSED: never raises; any error -> approved=False "gate_error"
+        (deliberately diverges from the fail-open default of the other gates —
+        a leveraged position whose liquidation buffer cannot be confirmed is
+        unacceptable).
+        """
+        if not features:
+            return RiskDecision(approved=False, reason="features_unavailable")
+        try:
+            if not _all_finite(entry_px, stop_px, size_usd, capital_usd):
+                return RiskDecision(approved=False, reason="gate_error")
+            return self._run_perps_gates(entry_px, stop_px, size_usd, capital_usd, side, features)
+        except Exception:
+            logger.warning("check_perps_guards: unexpected error; failing closed", exc_info=True)
+            return RiskDecision(approved=False, reason="gate_error")
+
+    def _run_perps_gates(
+        self,
+        entry_px: float,
+        stop_px: float,
+        size_usd: float,
+        capital_usd: float,
+        side,
+        features: dict,
+    ) -> RiskDecision:
+        """Compute liq price, run the blocking buffer gate, then the advisory funding screen."""
+        from risk.hl_perps_guard import (
+            check_funding_bias,
+            check_liquidation_buffer,
+            compute_liquidation_price,
+        )
+
+        # [VERIFY] cross-margin proxy; true isolated HL leverage arrives in Story 06.
+        leverage = size_usd / capital_usd
+        liq_px = compute_liquidation_price(entry_px, side, leverage, self._maintenance_margin_rate)
+        liq_decision = check_liquidation_buffer(entry_px, stop_px, liq_px, side, self._liq_buffer_mult)
+        if not liq_decision.approved:
+            return liq_decision
+        # Funding is advisory: compute it (so the path is exercised) but never block on it.
+        check_funding_bias(
+            funding_rate=float(features.get("funding_rate", 0.0)),
+            hold_hours=_FUNDING_HOLD_HOURS_DEFAULT,
+            entry_px=entry_px,
+            stop_px=stop_px,
+            size_units=size_usd / entry_px,
+            notional_usd=size_usd,
+            funding_r_threshold=self._funding_r_threshold,
+        )
+        return RiskDecision(approved=True, reason="ok")

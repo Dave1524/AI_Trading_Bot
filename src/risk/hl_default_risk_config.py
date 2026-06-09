@@ -24,4 +24,8 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "ws_disconnect_window_sec": 60,
     "risk_pct": 0.01,
     "k_atr": 2.0,
+    # SPEC-009 S6 perps guards (Story 05)
+    "liq_buffer_mult": 2.5,            # stop must be <= 1/2.5 of the liquidation distance
+    "funding_r_threshold": 0.20,       # ADVISORY: flag when funding > 20% of initial R
+    "maintenance_margin_rate": 0.005,  # [VERIFY] per-asset HL maintenance-margin tier (Tier-1 ~0.5%)
 }
