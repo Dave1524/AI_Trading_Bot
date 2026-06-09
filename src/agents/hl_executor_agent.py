@@ -131,6 +131,15 @@ class HLExecutorAgent(BaseAgent):
         self._time_stop_sec = float(
             config.hyperliquid.target_planner_config().get("time_stop_sec", 0) or 0
         )
+        # Anti-churn whipsaw guards (mean-reversion churn fix). A same-side re-fire on
+        # an open position is always suppressed (no new information). min_hold_sec
+        # blocks an OPPOSITE-side reversal while the position is younger than the
+        # window. entry_cooldown_sec (0 = disabled) blocks any re-entry for a symbol
+        # within the window after its last exit. None of these gate protective
+        # stop/target/flatten exits — those close via _close_position, not this path.
+        self._min_hold_sec = float(risk_config.get("min_hold_sec", 0.0) or 0.0)
+        self._entry_cooldown_sec = float(risk_config.get("entry_cooldown_sec", 0.0) or 0.0)
+        self._last_exit_ts: dict[str, float] = {}
         # Story 221 — session-drawdown auto-pause state.
         self._session_drawdown_pause_pct = float(
             risk_config.get("session_drawdown_pause_pct", 0.02)
@@ -280,6 +289,20 @@ class HLExecutorAgent(BaseAgent):
                 )
                 signal.price = ref_px
 
+                # Anti-churn guard: drop same-side re-fires and too-soon reversals
+                # BEFORE any fill. An intentional skip — never record_reject (that
+                # would trip the breaker); the cursor already advanced above.
+                churn_reason = self._churn_skip_reason(signal)
+                if churn_reason is not None:
+                    self._metrics.increment("churn_suppressed_total")
+                    logger.debug(
+                        "[hl_executor] Churn-suppressed %s %s (%s) — no fill, no reject",
+                        symbol,
+                        signal.side.value,
+                        churn_reason,
+                    )
+                    continue
+
                 pre_score_raw = f.get("pre_trade_score", "")
                 pre_trade_score = (
                     float(pre_score_raw) if pre_score_raw not in (None, "") else None
@@ -334,6 +357,30 @@ class HLExecutorAgent(BaseAgent):
                 if self._circuit_breaker.is_tripped():
                     self._kill_switch.activate("circuit_breaker_tripped")
 
+    def _churn_skip_reason(self, signal: Signal) -> str | None:
+        """Return why this approved signal should be skipped as churn, else None.
+
+        Anti-whipsaw guard keyed off state the executor already owns. It NEVER gates
+        protective exits — stop/target/flatten close via _close_position, not here.
+          - same_side: a re-fire matching the open position carries no new
+            information and a same-size add is a no-op — skip it.
+          - min_hold: an opposite-side reversal before the position has been held
+            min_hold_sec is whipsaw — keep the position, let stop/target exit it.
+          - entry_cooldown: re-entry within entry_cooldown_sec of this symbol's
+            last exit (only when the cooldown is enabled, i.e. > 0).
+        """
+        pos = self._open_positions.get(signal.symbol)
+        if pos is not None:
+            if pos.side == signal.side:
+                return "same_side"
+            if self._min_hold_sec > 0 and (time.time() - pos.filled_ts) < self._min_hold_sec:
+                return "min_hold"
+        if self._entry_cooldown_sec > 0:
+            last_exit = self._last_exit_ts.get(signal.symbol)
+            if last_exit is not None and (time.time() - last_exit) < self._entry_cooldown_sec:
+                return "entry_cooldown"
+        return None
+
     # --- Entry fill → protect-or-flatten (SPEC-009 S1, S8, S9) ---
 
     def _apply_fill(
@@ -387,6 +434,7 @@ class HLExecutorAgent(BaseAgent):
         self._close_journal_entry(sym, exit_px=fill_px, exit_reason="reversal_signal")
         self._update_trade_log_exit(pos.trade_id, "reversal_signal", "")
         del self._open_positions[sym]
+        self._last_exit_ts[sym] = time.time()
 
     def _build_open_position(
         self,
@@ -613,6 +661,7 @@ class HLExecutorAgent(BaseAgent):
         self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
         self._close_journal_entry(sym, exit_px=exit_px, exit_reason=exit_reason)
         del self._open_positions[sym]
+        self._last_exit_ts[sym] = time.time()
         if self._circuit_breaker is not None:
             self._circuit_breaker.record_flatten()
         self._update_trade_log_exit(trade_id, exit_reason, flatten_reason)

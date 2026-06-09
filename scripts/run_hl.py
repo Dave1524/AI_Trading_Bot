@@ -48,6 +48,11 @@ _DEFAULT_RISK_CONFIG = {
     "breakeven_at_r": 1.0,
     "max_consecutive_stop_hits": 5,
     "stop_hit_window_sec": 300,
+    # Anti-churn whipsaw guards (mean-reversion churn fix) — see hl_default_risk_config.
+    # Same-side re-fires are always suppressed; min_hold_sec blocks too-soon reversals;
+    # entry_cooldown_sec (0 = off) optionally rate-caps re-entry after an exit.
+    "min_hold_sec": 30,
+    "entry_cooldown_sec": 0,
 }
 
 _DEFAULT_STRATEGY_CONFIG = {

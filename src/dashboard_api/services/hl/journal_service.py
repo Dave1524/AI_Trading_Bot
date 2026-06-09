@@ -2,6 +2,8 @@
 
 Reads the hl_trade_journal SQLite table only (no Redis). Fail-safe: a missing DB
 handle or any query error yields an empty summary so the route never 500s.
+Sub-floor reversal_signal churn is excluded from attribution via
+DEFAULT_CHURN_MIN_HOLD_SEC (see journal_repo._attribution_where / DOC-010 #43).
 SPEC-009 S7.
 """
 
@@ -20,9 +22,10 @@ def get_summary(db: DatabaseManager | None, since_ts: int | None = None) -> Jour
     """Build the setup + regime expectancy summary from SQLite."""
     if db is None:
         return _empty(since_ts)
+    churn_floor = journal_repo.DEFAULT_CHURN_MIN_HOLD_SEC
     try:
-        setup_rows = journal_repo.get_expectancy_by_setup(db, since_ts)
-        regime_rows = journal_repo.get_expectancy_by_regime(db, since_ts)
+        setup_rows = journal_repo.get_expectancy_by_setup(db, since_ts, min_hold_sec=churn_floor)
+        regime_rows = journal_repo.get_expectancy_by_regime(db, since_ts, min_hold_sec=churn_floor)
     except Exception:
         return _empty(since_ts)
 

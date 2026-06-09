@@ -5,7 +5,9 @@ Clears:
   - Redis: every hl:trade_log:* hash
   - Redis: hl:executor:positions ({}), hl:executor:realized_pnl (0)
   - Redis: hl:monitoring:metrics, hl:circuit_breaker:state (fresh counters / CB)
-  - SQLite: all rows in hl_fills (default DB: data/hl_trading.db)
+  - SQLite: all rows in hl_fills AND hl_trade_journal (default DB: data/hl_trading.db)
+    — clearing both keeps attribution clean; the journal previously survived a
+    reset and could re-contaminate per-setup stats (DOC-010 #43).
 
 After running, restart the HL executor (or full stack) so in-memory open positions
 are not re-published from a still-running process.
@@ -33,7 +35,7 @@ from redis_layer.keys import (
     hl_monitoring_metrics,
 )
 from redis_layer.operations import RedisOperations
-from storage import hl_fills_repo
+from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 
 TRADE_LOG_PATTERN = "hl:trade_log:*"
@@ -66,14 +68,25 @@ def _clean_redis(ops: RedisOperations, r, dry_run: bool) -> dict[str, int]:
     return counts
 
 
-def _clean_sqlite(db_path: str, dry_run: bool) -> int:
+def _count_rows(db: DatabaseManager, table: str) -> int:
+    cur = db.execute(f"SELECT COUNT(*) AS c FROM {table}")
+    row = cur.fetchone()
+    return int(row["c"]) if row else 0
+
+
+def _clean_sqlite(db_path: str, dry_run: bool) -> dict[str, int]:
+    """Count (dry-run) or clear hl_fills + hl_trade_journal; per-table rowcounts."""
     db = DatabaseManager(db_path)
-    hl_fills_repo.initialize(db)
+    hl_fills_repo.initialize(db)  # provisions hl_fills AND hl_trade_journal
     if dry_run:
-        cur = db.execute("SELECT COUNT(*) AS c FROM hl_fills")
-        row = cur.fetchone()
-        return int(row["c"]) if row else 0
-    return hl_fills_repo.clear_all_hl_fills(db)
+        return {
+            "hl_fills": _count_rows(db, "hl_fills"),
+            "hl_trade_journal": _count_rows(db, "hl_trade_journal"),
+        }
+    return {
+        "hl_fills": hl_fills_repo.clear_all_hl_fills(db),
+        "hl_trade_journal": journal_repo.clear_all_hl_journal(db),
+    }
 
 
 def main() -> None:
@@ -132,12 +145,13 @@ def main() -> None:
             client.disconnect()
 
     if not args.redis_only:
-        if dry_run:
-            n = _clean_sqlite(args.db_path, dry_run=True)
-            print(f"[dry-run] Would DELETE {n} row(s) from hl_fills ({args.db_path}).")
-        else:
-            n = _clean_sqlite(args.db_path, dry_run=False)
-            print(f"Deleted {n} row(s) from hl_fills ({args.db_path}).")
+        counts = _clean_sqlite(args.db_path, dry_run=dry_run)
+        verb = "Would DELETE" if dry_run else "Deleted"
+        prefix = "[dry-run] " if dry_run else ""
+        print(
+            f"{prefix}{verb} {counts['hl_fills']} hl_fills + "
+            f"{counts['hl_trade_journal']} hl_trade_journal row(s) ({args.db_path})."
+        )
 
     if dry_run:
         print("Run with --yes to apply. Restart HL executor after clearing Redis.")

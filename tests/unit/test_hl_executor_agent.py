@@ -306,6 +306,10 @@ class TestHLExecutorAgent:
             assert ins.called
 
     def test_incremental_consumption(self, global_config):
+        """The cursor advances past every consumed entry — including same-side
+        re-fires collapsed by the anti-churn dedup — so a second cycle reprocesses
+        nothing. Three rapid same-side LONG approvals open one position; the 2nd/3rd
+        are churn-suppressed, not re-filled on the next cycle."""
         client, ops = _redis()
         agent = HLExecutorAgent(
             global_config,
@@ -324,10 +328,10 @@ class TestHLExecutorAgent:
             )
         agent.run_cycle()
         n1 = len(list(ops._r.keys("hl:trade_log:*")))
-        assert n1 == 3
+        assert n1 == 1  # same-side dedup: first opens, e1/e2 suppressed
         agent.run_cycle()
         n2 = len(list(ops._r.keys("hl:trade_log:*")))
-        assert n2 == 3
+        assert n2 == 1  # cursor already past all three → nothing reprocessed
 
     def test_no_features_rejects(self, global_config):
         client, ops = _redis()
@@ -563,6 +567,95 @@ class TestHLExecutorJournal:
         assert len(rows) == 1
         assert rows[0]["side"] == "LONG"
         assert rows[0]["exit_reason"] == "reversal_signal"
+
+
+class TestAntiChurnGuard:
+    """Mean-reversion whipsaw fix: the executor suppresses same-side re-fires and
+    too-soon reversals so the stateless strategy can't churn open->FULL_EXIT every
+    cycle. Protective stop/target/flatten exits are never gated by these guards.
+    """
+
+    def _agent(self, client, **risk_overrides) -> HLExecutorAgent:
+        cfg = {**_risk_config(), **risk_overrides}
+        return HLExecutorAgent(
+            load_config(), _hl_config(), client, cfg, capital_usd=10_000.0
+        )
+
+    def _open_long(self, agent, ops, ts: str = "1000") -> str:
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts=ts), maxlen=1000)
+        agent.run_cycle()
+        return agent._open_positions["BTC"].trade_id
+
+    def test_fix_same_side_signal_does_not_reopen(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)  # min_hold defaults to 0 — same-side dedup is always on
+        agent._initialize()
+        long_tid = self._open_long(agent, ops, ts="1000")
+        # A second same-side LONG approval must NOT close+reopen the position.
+        ops.stream_add(
+            hl_risk_approved("BTC"), _approved_payload(setup="dup", ts="1001"), maxlen=1000
+        )
+        agent.run_cycle()
+        assert agent._open_positions["BTC"].trade_id == long_tid  # same position, untouched
+        assert len(list(ops._r.keys("hl:trade_log:*"))) == 1      # no second fill
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("churn_suppressed_total", 0) or 0) == 1
+
+    def test_fix_suppressed_signal_is_not_a_reject(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._open_long(agent, ops, ts="1000")
+        ops.stream_add(
+            hl_risk_approved("BTC"), _approved_payload(setup="dup", ts="1001"), maxlen=1000
+        )
+        agent.run_cycle()
+        # A churn skip is intentional — it must never count as a reject or trip the kill switch.
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) == 0
+        assert HLKillSwitch(ops).is_active() is False
+
+    def test_fix_reversal_within_min_hold_is_suppressed(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, min_hold_sec=30)
+        agent._initialize()
+        long_tid = self._open_long(agent, ops, ts="1000")
+        agent._open_positions["BTC"].filled_ts = time.time()  # just opened
+        # An opposite-side SHORT before min_hold elapsed is whipsaw → reversal suppressed.
+        ops.stream_add(hl_risk_approved("BTC"), _approved_short(ts="1001"), maxlen=1000)
+        agent.run_cycle()
+        pos = agent._open_positions["BTC"]
+        assert pos.side == Side.LONG
+        assert pos.trade_id == long_tid
+
+    def test_fix_reversal_after_min_hold_proceeds(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, min_hold_sec=30)
+        agent._initialize()
+        long_tid = self._open_long(agent, ops, ts="1000")
+        agent._open_positions["BTC"].filled_ts = time.time() - 60  # held past min_hold
+        ops.stream_add(hl_risk_approved("BTC"), _approved_short(ts="1001"), maxlen=1000)
+        agent.run_cycle()
+        pos = agent._open_positions["BTC"]
+        assert pos.side == Side.SHORT        # genuine reversal honored
+        assert pos.trade_id != long_tid
+
+    def test_fix_stop_hit_fires_regardless_of_min_hold(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, min_hold_sec=30)
+        agent._initialize()
+        self._open_long(agent, ops, ts="1000")
+        pos = agent._open_positions["BTC"]
+        pos.filled_ts = time.time()  # fresh — min_hold would block a *reversal*, not a stop
+        below = pos.stop_loss_px - 10
+        ops.string_set(
+            hl_features("BTC"),
+            json.dumps({**_feat(), "mark_px": below, "oracle_px": below}),
+            ttl=None,
+        )
+        agent.run_cycle()
+        assert "BTC" not in agent._open_positions  # protective stop path is never gated
 
 
 def test_track_boundary_no_contracts_in_hl_executor_agent():

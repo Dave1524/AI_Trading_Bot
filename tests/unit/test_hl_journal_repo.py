@@ -31,6 +31,8 @@ def _closed(
     mae_R: float = -0.5,
     mfe_R: float = 1.5,
     exit_ts_ms: int = 1_000,
+    exit_reason: str = "reversal_signal",
+    time_in_trade_sec: float = 5.0,
 ) -> ClosedTrade:
     return ClosedTrade(
         trade_id=trade_id,
@@ -40,14 +42,14 @@ def _closed(
         exit_px=51_000.0,
         entry_ts_ms=0,
         exit_ts_ms=exit_ts_ms,
-        time_in_trade_sec=5.0,
+        time_in_trade_sec=time_in_trade_sec,
         capital_usd=10_000.0,
         risk_pct=0.01,
         r_unit=500.0,
         realized_R=realized_R,
         mae_R=mae_R,
         mfe_R=mfe_R,
-        exit_reason="reversal_signal",
+        exit_reason=exit_reason,
         regime=regime,
         setup_id=setup_id,
     )
@@ -168,3 +170,93 @@ def test_regime_none_stored_as_null(journal_db: DatabaseManager) -> None:
     journal_db.commit()
     rows = journal_repo.get_journal_entries(journal_db)
     assert rows[0]["regime"] is None
+
+
+# --- churn exclusion from attribution (min_hold_sec) --------------------------
+
+
+def test_expectancy_by_setup_excludes_short_reversal_churn(journal_db: DatabaseManager) -> None:
+    """Sub-floor reversal_signal closes are dropped; the one real reversal survives."""
+    for i in range(3):
+        journal_repo.insert_journal_entry(
+            journal_db, _closed(f"churn{i}", realized_R=0.0, time_in_trade_sec=2.0)
+        )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("real", realized_R=1.0, time_in_trade_sec=100.0)
+    )
+    journal_db.commit()
+
+    rows = journal_repo.get_expectancy_by_setup(journal_db, min_hold_sec=30.0)
+    row = next(r for r in rows if r["setup_id"] == "trend_continuation")
+    assert row["count"] == 1
+    assert row["avg_realized_R"] == pytest.approx(1.0)
+
+
+def test_expectancy_keeps_reversal_at_or_above_floor(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("long", time_in_trade_sec=931.0))
+    journal_db.commit()
+    rows = journal_repo.get_expectancy_by_setup(journal_db, min_hold_sec=30.0)
+    assert rows[0]["count"] == 1
+
+
+def test_expectancy_churn_filter_spares_nonreversal_exits(journal_db: DatabaseManager) -> None:
+    """Only reversal_signal is churn — a 2 s stop_hit is genuine and kept."""
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("stop", exit_reason="stop_hit", time_in_trade_sec=2.0)
+    )
+    journal_db.commit()
+    rows = journal_repo.get_expectancy_by_setup(journal_db, min_hold_sec=30.0)
+    assert rows[0]["count"] == 1
+
+
+def test_expectancy_default_counts_churn(journal_db: DatabaseManager) -> None:
+    """Backward compat: without min_hold_sec, sub-floor reversals are still counted."""
+    journal_repo.insert_journal_entry(journal_db, _closed("c", time_in_trade_sec=1.0))
+    journal_db.commit()
+    rows = journal_repo.get_expectancy_by_setup(journal_db)
+    assert rows[0]["count"] == 1
+
+
+def test_expectancy_by_regime_excludes_churn(journal_db: DatabaseManager) -> None:
+    for i in range(3):
+        journal_repo.insert_journal_entry(
+            journal_db, _closed(f"churn{i}", regime="RANGE", time_in_trade_sec=2.0)
+        )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("real", regime="RANGE", time_in_trade_sec=100.0)
+    )
+    journal_db.commit()
+    rows = journal_repo.get_expectancy_by_regime(journal_db, min_hold_sec=30.0)
+    range_row = next(r for r in rows if r["regime"] == "RANGE")
+    assert range_row["count"] == 1
+
+
+def test_churn_filter_composes_with_since_ts(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("old", exit_ts_ms=1_000, time_in_trade_sec=2.0)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("newchurn", exit_ts_ms=10_000, time_in_trade_sec=2.0)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("newreal", exit_ts_ms=10_000, time_in_trade_sec=100.0)
+    )
+    journal_db.commit()
+    rows = journal_repo.get_expectancy_by_setup(journal_db, since_ts=5_000, min_hold_sec=30.0)
+    assert rows[0]["count"] == 1  # only newreal: old excluded by since_ts, newchurn by min_hold
+
+
+# --- clear_all_hl_journal (paper-reset parity with hl_fills) -------------------
+
+
+def test_clear_all_hl_journal(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("a"))
+    journal_repo.insert_journal_entry(journal_db, _closed("b"))
+    journal_db.commit()
+    n = journal_repo.clear_all_hl_journal(journal_db)
+    assert n == 2
+    assert journal_repo.get_journal_entries(journal_db) == []
+
+
+def test_clear_all_hl_journal_empty(journal_db: DatabaseManager) -> None:
+    assert journal_repo.clear_all_hl_journal(journal_db) == 0

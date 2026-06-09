@@ -38,4 +38,11 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "breakeven_at_r": 1.0,            # move stop to breakeven when MFE reaches this R
     "max_consecutive_stop_hits": 5,   # anomalous stop-hit kill-switch threshold
     "stop_hit_window_sec": 300,       # sliding window for the stop-hit counter
+    # Anti-churn whipsaw guards (mean-reversion churn fix). Same-side re-fires are
+    # ALWAYS suppressed (no knob). min_hold_sec blocks an opposite-side reversal
+    # while a position is younger than the window. entry_cooldown_sec (0 = off)
+    # blocks any re-entry for a symbol after its last exit. Neither gates protective
+    # stop/target/flatten exits.
+    "min_hold_sec": 30,
+    "entry_cooldown_sec": 0,
 }

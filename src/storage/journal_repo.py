@@ -13,6 +13,33 @@ import time
 from exits.trade_journal import ClosedTrade
 from storage.database import DatabaseManager
 
+# A reversal_signal close held below the executor's min-hold floor is whipsaw
+# churn — the same position torn down and rebuilt each ~1 s cycle, banking ~0 R
+# while paying slippage. Post-fix the executor cannot emit one (same-side dedup +
+# min_hold gate, fix-hl-mean-reversion-churn.md), so any sub-floor reversal is
+# pre-fix noise that buries genuine edge. Attribution callers pass min_hold_sec
+# to exclude it; get_journal_entries stays unfiltered as the raw audit trail.
+# Mirrors the executor's min_hold_sec knob. See DOC-010 #43.
+_CHURN_EXIT_REASON = "reversal_signal"
+DEFAULT_CHURN_MIN_HOLD_SEC = 30.0
+
+
+def _attribution_where(
+    since_ts: int | None,
+    min_hold_sec: float | None,
+) -> tuple[str, tuple]:
+    """Compose the optional WHERE clause shared by the expectancy queries."""
+    clauses: list[str] = []
+    params: list[object] = []
+    if since_ts is not None:
+        clauses.append("exit_ts_ms >= ?")
+        params.append(since_ts)
+    if min_hold_sec is not None:
+        clauses.append("NOT (exit_reason = ? AND time_in_trade_sec < ?)")
+        params += [_CHURN_EXIT_REASON, min_hold_sec]
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, tuple(params)
+
 
 def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
     """INSERT OR IGNORE a closed trade into hl_trade_journal. Does NOT commit."""
@@ -50,10 +77,14 @@ def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
 def get_expectancy_by_setup(
     db: DatabaseManager,
     since_ts: int | None = None,
+    min_hold_sec: float | None = None,
 ) -> list[dict]:
-    """Per-setup expectancy: count, avg realized/MAE/MFE in R, and win rate."""
-    where = "WHERE exit_ts_ms >= ?" if since_ts is not None else ""
-    params: tuple = (since_ts,) if since_ts is not None else ()
+    """Per-setup expectancy: count, avg realized/MAE/MFE in R, and win rate.
+
+    min_hold_sec (e.g. DEFAULT_CHURN_MIN_HOLD_SEC) excludes sub-floor
+    reversal_signal churn — see _attribution_where.
+    """
+    where, params = _attribution_where(since_ts, min_hold_sec)
     cursor = db.execute(
         f"""
         SELECT setup_id,
@@ -74,10 +105,14 @@ def get_expectancy_by_setup(
 def get_expectancy_by_regime(
     db: DatabaseManager,
     since_ts: int | None = None,
+    min_hold_sec: float | None = None,
 ) -> list[dict]:
-    """Per-regime expectancy: count, avg realized/MAE/MFE in R."""
-    where = "WHERE exit_ts_ms >= ?" if since_ts is not None else ""
-    params: tuple = (since_ts,) if since_ts is not None else ()
+    """Per-regime expectancy: count, avg realized/MAE/MFE in R.
+
+    min_hold_sec excludes sub-floor reversal_signal churn — see
+    _attribution_where.
+    """
+    where, params = _attribution_where(since_ts, min_hold_sec)
     cursor = db.execute(
         f"""
         SELECT regime,
@@ -111,3 +146,14 @@ def get_journal_entries(
             (limit,),
         )
     return [dict(row) for row in cursor.fetchall()]
+
+
+def clear_all_hl_journal(db: DatabaseManager) -> int:
+    """DELETE all rows from hl_trade_journal. Safe if empty. Returns rowcount.
+
+    Commits (mirrors hl_fills_repo.clear_all_hl_fills) so a paper reset leaves a
+    clean attribution slate — fills and journal are cleared together.
+    """
+    cur = db.execute("DELETE FROM hl_trade_journal")
+    db.commit()
+    return int(cur.rowcount or 0)
