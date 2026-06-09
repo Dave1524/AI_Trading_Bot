@@ -28,6 +28,7 @@ from .schema import (
     StorageConfig,
     StrategistConfig,
     ExperimentsConfig,
+    HyperliquidConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -43,6 +44,7 @@ def _parse_trading_venues_env(raw: str) -> list[str]:
 _ENV_OVERRIDES: dict[str, tuple[str, str, type | Callable[[str], Any]]] = {
     "MAX_POSITION_PCT": ("risk", "max_position_pct", float),
     "MAX_POSITION_PCT_HARD_CAP": ("risk", "max_position_pct_hard_cap", float),
+    "RISK_PER_TRADE_PCT": ("risk", "risk_per_trade_pct", float),
     "DAILY_LOSS_CAP_PCT": ("risk", "daily_loss_cap_pct", float),
     "CONSECUTIVE_LOSS_COOLDOWN_COUNT": ("risk", "consecutive_loss_cooldown_count", int),
     "CONSECUTIVE_LOSS_COOLDOWN_MIN": ("risk", "consecutive_loss_cooldown_min", int),
@@ -96,6 +98,7 @@ _SECTION_CLASSES = {
     "storage": StorageConfig,
     "strategist": StrategistConfig,
     "experiments": ExperimentsConfig,
+    "hyperliquid": HyperliquidConfig,
 }
 
 
@@ -119,6 +122,10 @@ def _validate_config(config: GlobalConfig) -> None:
         raise ValueError(f"max_position_pct must be in (0, 1], got {config.risk.max_position_pct}")
     if config.risk.max_position_pct > config.risk.max_position_pct_hard_cap:
         raise ValueError("max_position_pct cannot exceed max_position_pct_hard_cap")
+    if not (0 < config.risk.risk_per_trade_pct <= 0.05):
+        raise ValueError(
+            f"risk_per_trade_pct must be in (0, 0.05], got {config.risk.risk_per_trade_pct}"
+        )
     if not (0 < config.risk.daily_loss_cap_pct <= 1):
         raise ValueError(f"daily_loss_cap_pct must be in (0, 1], got {config.risk.daily_loss_cap_pct}")
     if not (0 < config.risk.min_confidence_threshold <= 1):

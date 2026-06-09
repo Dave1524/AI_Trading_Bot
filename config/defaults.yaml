@@ -2,8 +2,9 @@
 # Source of truth: SPEC-000 Appendix
 
 risk:
-  max_position_pct: 0.003              # 0.3% of capital
+  max_position_pct: 0.003              # 0.3% of capital — NOTIONAL ceiling
   max_position_pct_hard_cap: 0.005     # 0.5% hard cap
+  risk_per_trade_pct: 0.005            # SPEC-009 S4: fraction risked if stopped out. ORTHOGONAL to max_position_pct (notional cap); both apply as min(). [VERIFY 0.5-1.0% for crypto perps]
   daily_loss_cap_pct: 0.03             # 3% daily loss before halt
   consecutive_loss_cooldown_count: 5   # losses before cooldown
   consecutive_loss_cooldown_min: 15    # cooldown duration in minutes
@@ -241,3 +242,7 @@ hyperliquid:
       k_atr_volatile: 3.0       # [VERIFY] wider to survive noise; signals size reduction (Story 03/05)
       structure_buffer_pct: 0.001  # place structure stop 0.1% beyond key_level
       atr_key: "atr_1m"         # feature-snapshot ATR key (atr_1m | atr_5m | atr_15m)
+    sizing:                     # SPEC-009 S4.3 — fractional-Kelly CAP infrastructure (disabled until data gate)
+      fractional_kelly_enabled: false  # cap is infinity (off) until kelly_min_trades of history exist
+      fractional_kelly_fraction: 0.25  # quarter-Kelly default (0.25-0.5); applied as a ceiling only
+      kelly_min_trades: 100            # min trades before the learner may enable Kelly [VERIFY]

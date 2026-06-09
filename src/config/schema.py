@@ -7,6 +7,10 @@ from dataclasses import dataclass, field
 class RiskConfig:
     max_position_pct: float = 0.003
     max_position_pct_hard_cap: float = 0.005
+    # SPEC-009 S4.2: fraction of equity LOST if a trade hits its stop. Drives
+    # fixed-fractional sizing (compute_size_from_stop). ORTHOGONAL to
+    # max_position_pct, which is a NOTIONAL ceiling — both apply as min().
+    risk_per_trade_pct: float = 0.005
     daily_loss_cap_pct: float = 0.03
     consecutive_loss_cooldown_count: int = 5
     consecutive_loss_cooldown_min: int = 15
@@ -308,6 +312,31 @@ class RedisConfig:
 
 
 @dataclass
+class HyperliquidConfig:
+    """HL-track config section (SPEC-009 S13).
+
+    Closes the config-accessor landmine: before this section existed in
+    ``_SECTION_CLASSES``, the whole ``hyperliquid:`` YAML block was dropped by
+    the loader, so stop-engine and sizing keys never reached code. ``exits``
+    holds the raw nested sub-dicts (``stop_engine``, ``sizing``); the accessor
+    helpers hand a calculator its sub-dict, defaulting to ``{}`` so a missing or
+    partial block yields the documented in-calculator defaults (no crash).
+    """
+
+    mode: str = "testnet"
+    symbols: list[str] = field(default_factory=list)
+    exits: dict = field(default_factory=dict)
+
+    def stop_engine_config(self) -> dict:
+        """Sub-dict for exits.stop_engine.compute_stop_plan (SPEC-009 S3)."""
+        return dict(self.exits.get("stop_engine") or {})
+
+    def sizing_config(self) -> dict:
+        """Sub-dict for risk.hl_sizing.compute_size_from_stop (SPEC-009 S4)."""
+        return dict(self.exits.get("sizing") or {})
+
+
+@dataclass
 class GlobalConfig:
     trading: TradingConfig = field(default_factory=TradingConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
@@ -327,3 +356,4 @@ class GlobalConfig:
     storage: StorageConfig = field(default_factory=StorageConfig)
     strategist: StrategistConfig = field(default_factory=StrategistConfig)
     experiments: ExperimentsConfig = field(default_factory=ExperimentsConfig)
+    hyperliquid: HyperliquidConfig = field(default_factory=HyperliquidConfig)
