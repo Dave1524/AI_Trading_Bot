@@ -25,6 +25,12 @@ class RiskConfig:
     drawdown_circuit_breaker: float = 0.05
     stale_data_threshold_sec: int = 30
     max_exposure_pct: float = 0.10  # max 10% capital at risk simultaneously
+    # SPEC-009 S10/S13 (Story 07): portfolio + sector heat caps in R-units. Heat
+    # = sum of open R across positions; sector groups correlated symbols. Gated
+    # by HLRiskLimits.check_portfolio_heat / check_sector_heat (COMPUTE+CARRY this
+    # wave; enforcement wiring is Story 06).
+    max_portfolio_heat_R: float = 4.0  # max simultaneous open R across all positions
+    max_sector_heat_R: float = 2.0     # max simultaneous open R within one sector
 
 
 @dataclass
@@ -326,6 +332,11 @@ class HyperliquidConfig:
     mode: str = "testnet"
     symbols: list[str] = field(default_factory=list)
     exits: dict = field(default_factory=dict)
+    # SPEC-009 S10/S13 (Story 07): symbol -> sector label for sector-heat grouping.
+    # Data-only surface so the loader accepts the YAML key; the heat engine reads
+    # sector assignments from the HL risk config dict (DEFAULT_HL_RISK_CONFIG),
+    # so no accessor helper is added here (RESOLVED FACTS).
+    sector_assignments: dict = field(default_factory=lambda: {"BTC": "large_cap", "ETH": "large_cap"})
 
     def stop_engine_config(self) -> dict:
         """Sub-dict for exits.stop_engine.compute_stop_plan (SPEC-009 S3)."""
