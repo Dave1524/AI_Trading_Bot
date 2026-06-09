@@ -124,7 +124,11 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["hl:journal:summary"] == "string"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 54
+        assert len(KEY_REGISTRY) == 55
+
+    def test_hl_active_trades_key_in_registry(self):
+        # hl-exit-06: per-symbol active-trade lifecycle state.
+        assert KEY_REGISTRY["hl:active_trades:{symbol}"] == "hash"
 
     def test_per_regime_weight_keys_in_registry(self):
         # Story 232: per-regime active weights + cold-start default seed.

@@ -61,6 +61,16 @@ def _run_hl_journal_migrations(db: DatabaseManager) -> None:
             logger.info("Migration: added column '%s' to hl_trade_journal table", col_name)
 
 
+def _opt_float(value: object) -> float | None:
+    """Parse an optional numeric trade-log field; None when absent/blank/invalid."""
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
     """INSERT OR IGNORE a fill into hl_fills.
 
@@ -80,13 +90,22 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
     pre_trade_blocked = 1 if fill_dict.get("pre_trade_blocked") in (True, "1", 1) else 0
     pre_trade_block_reason = fill_dict.get("pre_trade_block_reason") or None
 
+    # SPEC-009 Story 06 — protective stop/target + lifecycle columns (all optional;
+    # absent on a plain pre-Story-06 fill_dict, which inserts NULL).
+    stop_order_id = fill_dict.get("stop_order_id") or None
+    tp_order_id = fill_dict.get("tp_order_id") or None
+    lifecycle_state = fill_dict.get("lifecycle_state") or None
+    flatten_reason = fill_dict.get("flatten_reason") or None
+
     db.execute(
         """
         INSERT OR IGNORE INTO hl_fills
             (trade_id, ts, symbol, side, size, fill_px, slippage_bps,
              setup_id, confidence, exchange_ts, capital_usd, pnl_usd, created_at,
-             pre_trade_context, pre_trade_score, pre_trade_blocked, pre_trade_block_reason)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+             pre_trade_context, pre_trade_score, pre_trade_blocked, pre_trade_block_reason,
+             stop_loss_px, target_px, stop_order_id, tp_order_id, lifecycle_state,
+             stop_verified_ts, flatten_reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             fill_dict["trade_id"],
@@ -105,6 +124,13 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
             float(pre_trade_score) if pre_trade_score is not None else None,
             pre_trade_blocked,
             pre_trade_block_reason,
+            _opt_float(fill_dict.get("stop_loss_px")),
+            _opt_float(fill_dict.get("target_px")),
+            stop_order_id,
+            tp_order_id,
+            lifecycle_state,
+            _opt_float(fill_dict.get("stop_verified_ts")),
+            flatten_reason,
         ),
     )
 

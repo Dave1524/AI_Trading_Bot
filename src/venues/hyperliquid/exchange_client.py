@@ -12,7 +12,7 @@ import logging
 import os
 import time
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 import requests
 from eth_account import Account
@@ -81,8 +81,17 @@ class HLExchangeClient:
         order_type: str = "Limit",
         reduce_only: bool = False,
         cloid: str | None = None,
+        trigger_px: float | None = None,
+        tpsl: Literal["sl", "tp"] | None = None,
+        is_market: bool = False,
     ) -> OrderAck:
-        """Place an order. Returns OrderAck with status 'filled'/'open'/'rejected'."""
+        """Place an order. Returns OrderAck with status 'filled'/'open'/'rejected'.
+
+        A protective stop / take-profit is placed by passing ``tpsl`` ("sl"|"tp")
+        and ``trigger_px`` (SPEC-009 S8.1); ``is_market=True`` makes it a
+        stop-MARKET (reduce-only, get OUT). Existing call sites (no trigger args)
+        are unchanged.
+        """
         asset_cfg = self._meta.get(symbol)
         cloid = cloid or str(uuid.uuid4())
         nonce = self._nonce.next()
@@ -94,7 +103,7 @@ class HLExchangeClient:
             "p": str(price),
             "s": str(size),
             "r": reduce_only,
-            "t": self._encode_order_type(order_type),
+            "t": self._order_type_payload(order_type, trigger_px, tpsl, is_market),
             "cloid": cloid,
         }
 
@@ -223,6 +232,18 @@ class HLExchangeClient:
         return response.json()
 
     @staticmethod
+    def _order_type_payload(
+        order_type: str,
+        trigger_px: float | None,
+        tpsl: Literal["sl", "tp"] | None,
+        is_market: bool,
+    ) -> dict[str, Any]:
+        """Trigger encoding when ``tpsl`` is set, else the plain limit/IOC encoding."""
+        if tpsl is not None:
+            return HLExchangeClient._encode_trigger_order_type(trigger_px, tpsl, is_market)
+        return HLExchangeClient._encode_order_type(order_type)
+
+    @staticmethod
     def _encode_order_type(order_type: str) -> dict[str, Any]:
         """Encode order type into the HL API format."""
         if order_type == "Market":
@@ -230,6 +251,27 @@ class HLExchangeClient:
             return {"limit": {"tif": "Ioc"}}
         # Default: GTC limit
         return {"limit": {"tif": "Gtc"}}
+
+    @staticmethod
+    def _encode_trigger_order_type(
+        trigger_px: float | None,
+        tpsl: Literal["sl", "tp"],
+        is_market: bool,
+    ) -> dict[str, Any]:
+        """Encode an HL trigger (stop / take-profit) order type (SPEC-009 S8.1).
+
+        Wire format verified against hyperliquid-python-sdk (examples/basic_tpsl.py):
+            {"trigger": {"triggerPx": "<px>", "isMarket": <bool>, "tpsl": "sl"|"tp"}}
+        ``isMarket=True`` = stop-MARKET (get OUT, not a better price). For protective
+        exits the caller always sets ``reduce_only=True``.
+        """
+        return {
+            "trigger": {
+                "triggerPx": str(trigger_px),
+                "isMarket": is_market,
+                "tpsl": tpsl,
+            }
+        }
 
     @staticmethod
     def _parse_order_response(

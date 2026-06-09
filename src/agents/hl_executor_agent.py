@@ -1,4 +1,14 @@
-"""HLExecutorAgent — consumes risk-approved signals, paper execution, trade log, PnL/positions."""
+"""HLExecutorAgent — consumes risk-approved signals, paper execution, trade log, PnL/positions.
+
+SPEC-009 Story 06: after every entry fill the executor places a protective
+stop (and optional take-profit) trigger, verifies the stop is live within
+``stop_verify_timeout_sec``, and FLATTENS (reduce-only) if it cannot be
+confirmed — no stop, no naked position. A per-cycle stop watcher
+(``_manage_active_trades``) detects stop/target/time exits, moves the stop to
+breakeven at 1R, and escalates an anomalous burst of stop-hits to the kill
+switch. Protective flattens are recorded via ``circuit_breaker.record_flatten``
+(NOT ``record_reject``) so they never trip the breaker (SPEC-009 S9.3).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +17,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 from agents.base import BaseAgent
 from agents.concerns import (
@@ -18,6 +29,7 @@ from agents.concerns import (
 from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
+from execution.lifecycle import LifecycleManager, TradeLifecycle
 from execution.paper_sim import Order, PaperSim
 from exits.trade_journal import TradeJournal
 from monitoring.metrics import MetricsEmitter
@@ -36,10 +48,14 @@ from redis_layer.keys import (
 from redis_layer.stream_utils import exclusive_stream_start
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_kill_switch import HLKillSwitch
+from risk.hl_stop_hit_monitor import HLStopHitMonitor
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 from strategy.base import Signal
 from venues.hyperliquid.config import HLConfig
+
+if TYPE_CHECKING:
+    from venues.hyperliquid.exchange_client import HLExchangeClient
 
 logger = logging.getLogger("polyscalper.agents.hl_executor")
 
@@ -50,6 +66,18 @@ class _OpenPosition:
     side: Side
     size: float
     entry_px: float
+    # SPEC-009 Story 06 — protective stop/target + lifecycle (all defaulted so the
+    # legacy 4-arg construction used by other tests keeps working).
+    stop_loss_px: float = 0.0
+    target_px: float = 0.0
+    stop_order_id: str | None = None
+    tp_order_id: str | None = None
+    lifecycle: TradeLifecycle = TradeLifecycle.FILLED
+    filled_ts: float = 0.0
+    stop_verified_ts: float | None = None
+    atr_at_entry: float = 0.0
+    r_distance: float = 0.0
+    trade_id: str = ""
 
 
 def _synthetic_l2_from_features(features: dict) -> tuple[dict, float, float]:
@@ -64,7 +92,7 @@ def _synthetic_l2_from_features(features: dict) -> tuple[dict, float, float]:
 
 
 class HLExecutorAgent(BaseAgent):
-    """Executes risk-approved HL signals in paper mode."""
+    """Executes risk-approved HL signals in paper mode with protective exits."""
 
     def __init__(
         self,
@@ -74,6 +102,7 @@ class HLExecutorAgent(BaseAgent):
         risk_config: dict,
         capital_usd: float = 10_000.0,
         db: DatabaseManager | None = None,
+        exchange_client: "HLExchangeClient | None" = None,
     ) -> None:
         super().__init__("hl_executor", config, redis_client)
         self._hl_config = hl_config
@@ -81,14 +110,27 @@ class HLExecutorAgent(BaseAgent):
         self._capital_usd = capital_usd
         self._db = db
         self._paper_sim = PaperSim()
+        # None = pure-PaperSim paper path; a client (or mock) routes protective
+        # orders through place_order (SPEC-009 S8.1 [VERIFY] #5).
+        self._exchange_client = exchange_client
+        self._lifecycle = LifecycleManager()
         self._kill_switch: HLKillSwitch | None = None
         self._circuit_breaker: HLCircuitBreaker | None = None
+        self._stop_hit_monitor: HLStopHitMonitor | None = None
         self._metrics: MetricsEmitter | None = None
         self._last_ids: dict[str, str] = {}
         self._open_positions: dict[str, _OpenPosition] = {}
         self._open_trade_ids: dict[str, str] = {}
         self._journal = TradeJournal(risk_pct=float(risk_config.get("risk_pct", 0.01)))
         self._realized_pnl_usd: float = 0.0
+        # SPEC-009 S8/S9 protective-exit timings.
+        self._stop_verify_timeout_sec = float(
+            risk_config.get("stop_verify_timeout_sec", 5.0)
+        )
+        self._breakeven_at_r = float(risk_config.get("breakeven_at_r", 1.0))
+        self._time_stop_sec = float(
+            config.hyperliquid.target_planner_config().get("time_stop_sec", 0) or 0
+        )
         # Story 221 — session-drawdown auto-pause state.
         self._session_drawdown_pause_pct = float(
             risk_config.get("session_drawdown_pause_pct", 0.02)
@@ -136,6 +178,7 @@ class HLExecutorAgent(BaseAgent):
         try:
             self._kill_switch = HLKillSwitch(self.redis_ops)
             self._circuit_breaker = HLCircuitBreaker(self.redis_ops, self._risk_config)
+            self._stop_hit_monitor = HLStopHitMonitor(self.redis_ops, self._risk_config)
             self._metrics = MetricsEmitter(self.redis_ops)
             for symbol in self._hl_config.symbols:
                 self._last_ids[symbol] = "0-0"
@@ -170,15 +213,17 @@ class HLExecutorAgent(BaseAgent):
         assert self._circuit_breaker is not None
         assert self._metrics is not None
 
-        if self._kill_switch.is_active():
-            return
         if not is_data_fresh(self.redis_ops):
             logger.warning("[hl_executor] Data stale — skipping cycle")
             return
 
-        for symbol in self._hl_config.symbols:
-            self._consume_and_execute(symbol)
+        # Kill switch halts NEW entries, but the stop watcher MUST keep protecting
+        # already-open positions (SPEC-009 S8.3, S9) — never leave a stop unmanaged.
+        if not self._kill_switch.is_active():
+            for symbol in self._hl_config.symbols:
+                self._consume_and_execute(symbol)
 
+        self._manage_active_trades()
         self._publish_state()
         self._sample_open_trades()
         self._session_drawdown_guard()
@@ -262,7 +307,7 @@ class HLExecutorAgent(BaseAgent):
 
                 if paper_result.filled_size > 0.0 and paper_result.avg_px is not None:
                     fill_px = float(paper_result.avg_px)
-                    self._apply_fill(signal, fill_px, paper_result, pre_ctx, pre_trade_score)
+                    self._apply_fill(signal, fill_px, paper_result, pre_ctx, pre_trade_score, features)
                     slippage_bps = (
                         float(paper_result.slippage_bps)
                         if paper_result.slippage_bps is not None
@@ -289,6 +334,8 @@ class HLExecutorAgent(BaseAgent):
                 if self._circuit_breaker.is_tripped():
                     self._kill_switch.activate("circuit_breaker_tripped")
 
+    # --- Entry fill → protect-or-flatten (SPEC-009 S1, S8, S9) ---
+
     def _apply_fill(
         self,
         signal: Signal,
@@ -296,40 +343,301 @@ class HLExecutorAgent(BaseAgent):
         paper_result: object,
         pre_ctx: PreTradeContext | None,
         pre_trade_score: float | None,
+        features: dict,
     ) -> None:
         sym = signal.symbol
-        old = self._open_positions.get(sym)
-        if old:
-            self._close_journal_entry(sym, exit_px=fill_px)
-            if old.side == Side.LONG:
-                self._realized_pnl_usd += (fill_px - old.entry_px) * old.size
-            else:
-                self._realized_pnl_usd += (old.entry_px - fill_px) * old.size
+        self._close_existing_for_reversal(sym, fill_px)
 
         filled_sz = float(getattr(paper_result, "filled_size", signal.size))
-        self._open_positions[sym] = _OpenPosition(
+        pos = self._build_open_position(sym, signal, fill_px, filled_sz, pre_ctx, features)
+
+        # Story 221: capture the session-start equity baseline on the first fill of
+        # the UTC day (AFTER the position dict reflects this fill).
+        self._open_positions[sym] = pos
+        # Failure-safe (SPEC-009 S9): once the position is recorded, ANY error before
+        # the protective stop is confirmed MUST flatten it — never retain a naked
+        # position. _protect_position handles its own stop failures internally; this
+        # guard additionally covers an unexpected raise in baseline/journal/trade-log.
+        try:
+            self._record_session_baseline_if_first_fill()
+            trade_id = f"hl_{sym}_{time.time_ns()}"
+            pos.trade_id = trade_id
+            self._open_journal_entry(trade_id, signal, fill_px)
+            slippage_bps = float(getattr(paper_result, "slippage_bps", 0.0) or 0.0)
+            self._write_trade_log(
+                trade_id, signal, paper_result, slippage_bps, pos, pre_ctx, pre_trade_score
+            )
+            # Place + verify the protective stop; flatten (no naked position) on failure.
+            self._protect_position(sym)
+        except Exception:
+            logger.error(
+                "[hl_executor] post-fill error for %s — flattening (no naked position)",
+                sym,
+                exc_info=True,
+            )
+            self._flatten_position(sym, "apply_fill_error")
+
+    def _close_existing_for_reversal(self, sym: str, fill_px: float) -> None:
+        """A new entry for an open symbol reverses it: realize PnL + close the old trade."""
+        pos = self._open_positions.get(sym)
+        if pos is None:
+            return
+        self._realize_pnl(pos, fill_px)
+        self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
+        self._close_journal_entry(sym, exit_px=fill_px, exit_reason="reversal_signal")
+        self._update_trade_log_exit(pos.trade_id, "reversal_signal", "")
+        del self._open_positions[sym]
+
+    def _build_open_position(
+        self,
+        sym: str,
+        signal: Signal,
+        fill_px: float,
+        filled_sz: float,
+        pre_ctx: PreTradeContext | None,
+        features: dict,
+    ) -> _OpenPosition:
+        stop_px = self._resolve_stop_px(signal.side, fill_px, pre_ctx, features)
+        target_px = self._resolve_target_px(pre_ctx)
+        atr = self._safe_float(features.get("atr_1m")) or 0.0
+        r_distance = abs(fill_px - stop_px) if stop_px > 0 else 0.0
+        return _OpenPosition(
             symbol=sym,
             side=signal.side,
             size=filled_sz,
             entry_px=fill_px,
+            stop_loss_px=stop_px,
+            target_px=target_px,
+            lifecycle=TradeLifecycle.FILLED,
+            filled_ts=time.time(),
+            atr_at_entry=atr,
+            r_distance=r_distance,
         )
 
-        # Story 221: capture the session-start equity baseline on the first fill
-        # of the UTC day (AFTER the position dict reflects this fill so the
-        # baseline includes the just-applied fill).
-        self._record_session_baseline_if_first_fill()
+    def _resolve_stop_px(
+        self, side: Side, fill_px: float, pre_ctx: PreTradeContext | None, features: dict
+    ) -> float:
+        """Prefer the real stop carried in the context (Story 02/04); ATR proxy otherwise."""
+        if pre_ctx is not None and pre_ctx.stop_loss > 0:
+            return float(pre_ctx.stop_loss)
+        atr = self._safe_float(features.get("atr_1m"))
+        if not atr or atr <= 0:
+            return 0.0
+        dist = float(self._risk_config.get("k_atr", 2.0)) * atr
+        return fill_px - dist if side == Side.LONG else fill_px + dist
 
-        trade_id = f"hl_{sym}_{time.time_ns()}"
-        self._open_journal_entry(trade_id, signal, fill_px)
-        slippage_bps = float(getattr(paper_result, "slippage_bps", 0.0) or 0.0)
-        self._write_trade_log(
-            trade_id,
-            signal,
-            paper_result,
-            slippage_bps,
-            pre_trade_context=pre_ctx,
-            pre_trade_score=pre_trade_score,
+    def _resolve_target_px(self, pre_ctx: PreTradeContext | None) -> float:
+        if pre_ctx is None or not pre_ctx.exit_rules.targets:
+            return 0.0
+        target = float(pre_ctx.exit_rules.targets[0])
+        return target if target > 0 else 0.0
+
+    def _protect_position(self, sym: str) -> None:
+        """Place + verify the protective stop, then the TP; FLATTEN on any failure.
+
+        Failure-safe (SPEC-009 S9): no confirmed stop → no held position.
+        """
+        pos = self._open_positions.get(sym)
+        if pos is None:
+            return
+        if pos.stop_loss_px <= 0:
+            self._flatten_position(sym, "stop_unavailable")
+            return
+        stop_id = self._place_protective_stop(pos)
+        if not stop_id:
+            self._flatten_position(sym, "stop_place_error")
+            return
+        pos.stop_order_id = stop_id
+        if not self._verify_stop_placed(pos):
+            self._flatten_position(sym, "stop_verify_failed")
+            return
+        pos.stop_verified_ts = time.time()
+        self._lifecycle.transition(pos, TradeLifecycle.STOP_VERIFIED)
+        self._place_target(pos)
+        self._lifecycle.transition(pos, TradeLifecycle.ACTIVE)
+        self._update_trade_log_lifecycle(pos)
+
+    def _place_protective_stop(self, pos: _OpenPosition) -> str | None:
+        """Place a stop-market reduce-only trigger. Returns an order id, or None on failure."""
+        if pos.stop_loss_px <= 0:
+            return None
+        if self._exchange_client is None:
+            return f"paper_stop_{pos.symbol}_{pos.trade_id}"
+        return self._place_live_trigger(pos, pos.stop_loss_px, "sl")
+
+    def _place_target(self, pos: _OpenPosition) -> None:
+        """Place the first take-profit target (non-fatal; SPEC-009 S1.9)."""
+        if pos.target_px <= 0:
+            return
+        pos.tp_order_id = self._place_tp_order(pos)
+        if pos.tp_order_id:
+            self._lifecycle.transition(pos, TradeLifecycle.TARGET_VERIFIED)
+
+    def _place_tp_order(self, pos: _OpenPosition) -> str | None:
+        if pos.target_px <= 0:
+            return None
+        if self._exchange_client is None:
+            return f"paper_tp_{pos.symbol}_{pos.trade_id}"
+        return self._place_live_trigger(pos, pos.target_px, "tp")
+
+    def _place_live_trigger(self, pos: _OpenPosition, trigger_px: float, tpsl: str) -> str | None:
+        """Route a reduce-only trigger order through the live exchange client."""
+        close_side = Side.SHORT if pos.side == Side.LONG else Side.LONG
+        try:
+            ack = self._exchange_client.place_order(
+                symbol=pos.symbol,
+                side=close_side,
+                size=pos.size,
+                price=trigger_px,
+                order_type="Market",
+                reduce_only=True,
+                trigger_px=trigger_px,
+                tpsl=tpsl,
+                is_market=True,
+            )
+        except Exception:
+            logger.error(
+                "[hl_executor] %s order placement error for %s", tpsl, pos.symbol, exc_info=True
+            )
+            return None
+        if ack is None or getattr(ack, "status", None) == "rejected":
+            return None
+        return getattr(ack, "order_id", None) or f"{tpsl}_{pos.symbol}"
+
+    def _verify_stop_placed(self, pos: _OpenPosition) -> bool:
+        """Confirm the stop is live within stop_verify_timeout_sec of the fill (S1.8).
+
+        Paper mode: placement is synchronous, so this is a belt-and-suspenders check
+        that the stop order was acked within the window (the non-ack path already
+        flattens in _protect_position). [VERIFY] live mode should ALSO re-query open
+        orders to catch a silent post-ack cancel (SPEC-009 S9.1).
+        """
+        if not pos.stop_order_id:
+            return False
+        return (time.time() - pos.filled_ts) <= self._stop_verify_timeout_sec
+
+    # --- Stop watcher: per-cycle stop/target/time exits + breakeven (SPEC-009 S8.3) ---
+
+    def _manage_active_trades(self) -> None:
+        for sym in list(self._open_positions.keys()):
+            try:
+                self._manage_one(sym)
+            except Exception:
+                logger.error("[hl_executor] manage failed for %s", sym, exc_info=True)
+
+    def _manage_one(self, sym: str) -> None:
+        pos = self._open_positions.get(sym)
+        if pos is None or self._lifecycle.is_terminal(pos.lifecycle):
+            return
+        mark = self._read_mark_px(sym)
+        if mark is None:
+            return
+        if self._exit_on_stop_or_target(pos, mark):
+            return
+        if self._time_stop_elapsed(pos):
+            self._close_position(sym, mark, "time_stop", "time_stop")
+            return
+        self._maybe_move_breakeven(pos, mark)
+
+    def _exit_on_stop_or_target(self, pos: _OpenPosition, mark: float) -> bool:
+        if pos.stop_loss_px > 0 and self._trigger_crossed(pos, pos.stop_loss_px, "sl", mark):
+            self._on_stop_hit(pos, pos.stop_loss_px)
+            return True
+        if pos.target_px > 0 and self._trigger_crossed(pos, pos.target_px, "tp", mark):
+            self._close_position(pos.symbol, pos.target_px, "target_hit", "")
+            return True
+        return False
+
+    def _trigger_crossed(self, pos: _OpenPosition, trigger_px: float, tpsl: str, mark: float) -> bool:
+        """Reuse PaperSim's trigger logic to decide whether a stop/TP has crossed."""
+        close_side = Side.SHORT if pos.side == Side.LONG else Side.LONG
+        order = Order(
+            market=pos.symbol, side=close_side, size=pos.size,
+            trigger_px=trigger_px, tpsl=tpsl, is_market=True,
         )
+        res = self._paper_sim.fill(order, {}, oracle_px=mark, mid_px=mark, mark_px_for_trigger=mark)
+        return res.trigger_fired
+
+    def _on_stop_hit(self, pos: _OpenPosition, exit_px: float) -> None:
+        sym = pos.symbol
+        self._close_position(sym, exit_px, "stop_hit", "")
+        if self._stop_hit_monitor is not None and self._stop_hit_monitor.record_stop_hit(sym):
+            # Anomalous stop-hit burst (SPEC-009 S9.3) — halt all trading.
+            if self._kill_switch is not None:
+                self._kill_switch.activate("anomalous_stop_hits")
+
+    def _time_stop_elapsed(self, pos: _OpenPosition) -> bool:
+        if self._time_stop_sec <= 0 or pos.filled_ts <= 0:
+            return False
+        return (time.time() - pos.filled_ts) >= self._time_stop_sec
+
+    def _maybe_move_breakeven(self, pos: _OpenPosition, mark: float) -> None:
+        """Move the stop to breakeven once unrealized PnL reaches breakeven_at_r (S5.2)."""
+        if pos.r_distance <= 0 or pos.lifecycle == TradeLifecycle.TRAILING:
+            return
+        if self._unrealized_r(pos, mark) < self._breakeven_at_r:
+            return
+        pos.stop_loss_px = self._breakeven_stop_px(pos)
+        self._replace_stop(pos)
+        self._lifecycle.transition(pos, TradeLifecycle.TRAILING)
+        self._update_trade_log_lifecycle(pos)
+
+    def _unrealized_r(self, pos: _OpenPosition, mark: float) -> float:
+        if pos.side == Side.LONG:
+            return (mark - pos.entry_px) / pos.r_distance
+        return (pos.entry_px - mark) / pos.r_distance
+
+    def _breakeven_stop_px(self, pos: _OpenPosition) -> float:
+        """Entry plus a small buffer (0.1 ATR) so the BE stop never rounds to a loss."""
+        buffer = 0.1 * pos.atr_at_entry
+        return pos.entry_px + buffer if pos.side == Side.LONG else pos.entry_px - buffer
+
+    def _replace_stop(self, pos: _OpenPosition) -> None:
+        if self._exchange_client is not None and pos.stop_order_id:
+            try:
+                self._exchange_client.cancel_order(pos.symbol, pos.stop_order_id)
+            except Exception:
+                logger.warning("[hl_executor] cancel stop failed for %s", pos.symbol, exc_info=True)
+        pos.stop_order_id = self._place_protective_stop(pos)
+
+    # --- Position close / flatten (protective; never counted as a reject) ---
+
+    def _close_position(
+        self, sym: str, exit_px: float, exit_reason: str, flatten_reason: str
+    ) -> None:
+        pos = self._open_positions.get(sym)
+        if pos is None:
+            return
+        trade_id = pos.trade_id
+        self._realize_pnl(pos, exit_px)
+        self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
+        self._close_journal_entry(sym, exit_px=exit_px, exit_reason=exit_reason)
+        del self._open_positions[sym]
+        if self._circuit_breaker is not None:
+            self._circuit_breaker.record_flatten()
+        self._update_trade_log_exit(trade_id, exit_reason, flatten_reason)
+
+    def _flatten_position(self, sym: str, reason: str) -> None:
+        """Market reduce-only flatten at the current mark. Fail-safe — never raises."""
+        try:
+            pos = self._open_positions.get(sym)
+            mark = self._read_mark_px(sym) or (pos.entry_px if pos else 0.0)
+            self._close_position(sym, mark, "flatten", reason)
+        except Exception:
+            logger.error("[hl_executor] flatten failed for %s", sym, exc_info=True)
+
+    def _realize_pnl(self, pos: _OpenPosition, exit_px: float) -> None:
+        if pos.side == Side.LONG:
+            self._realized_pnl_usd += (exit_px - pos.entry_px) * pos.size
+        else:
+            self._realized_pnl_usd += (pos.entry_px - exit_px) * pos.size
+
+    @staticmethod
+    def _safe_float(value: object) -> float | None:
+        try:
+            return float(value) if value is not None else None  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
 
     def _write_trade_log(
         self,
@@ -337,6 +645,7 @@ class HLExecutorAgent(BaseAgent):
         signal: Signal,
         paper_result: object,
         slippage_bps: float,
+        pos: _OpenPosition,
         pre_trade_context: PreTradeContext | None = None,
         pre_trade_score: float | None = None,
     ) -> None:
@@ -355,6 +664,13 @@ class HLExecutorAgent(BaseAgent):
                 "exchange_ts": str(signal.exchange_ts),
                 "filled_ts": filled_ts,
                 "capital_usd": str(self._capital_usd),
+                "stop_loss_px": str(pos.stop_loss_px),
+                "target_px": str(pos.target_px),
+                "stop_order_id": pos.stop_order_id or "",
+                "tp_order_id": pos.tp_order_id or "",
+                "lifecycle_state": pos.lifecycle.value,
+                "stop_verified_ts": str(pos.stop_verified_ts) if pos.stop_verified_ts else "0",
+                "flatten_reason": "",
             }
             if pre_trade_context is not None:
                 fill_dict["pre_trade_context"] = pre_trade_context.to_json()
@@ -370,6 +686,43 @@ class HLExecutorAgent(BaseAgent):
         except Exception:
             logger.error(
                 "[hl_executor] Failed to write trade log %s", trade_id, exc_info=True
+            )
+
+    def _update_trade_log_lifecycle(self, pos: _OpenPosition) -> None:
+        """Merge the protective-order ids + lifecycle state onto the trade-log hash."""
+        if not pos.trade_id:
+            return
+        try:
+            self.redis_ops.hash_set(
+                hl_trade_log(pos.trade_id),
+                {
+                    "stop_order_id": pos.stop_order_id or "",
+                    "tp_order_id": pos.tp_order_id or "",
+                    "lifecycle_state": pos.lifecycle.value,
+                    "stop_verified_ts": str(pos.stop_verified_ts) if pos.stop_verified_ts else "0",
+                },
+            )
+        except Exception:
+            logger.warning(
+                "[hl_executor] trade-log lifecycle update failed for %s", pos.trade_id, exc_info=True
+            )
+
+    def _update_trade_log_exit(self, trade_id: str, exit_reason: str, flatten_reason: str) -> None:
+        """Merge the terminal lifecycle + exit/flatten reason onto the trade-log hash."""
+        if not trade_id:
+            return
+        try:
+            self.redis_ops.hash_set(
+                hl_trade_log(trade_id),
+                {
+                    "lifecycle_state": TradeLifecycle.FULL_EXIT.value,
+                    "exit_reason": exit_reason,
+                    "flatten_reason": flatten_reason or "",
+                },
+            )
+        except Exception:
+            logger.warning(
+                "[hl_executor] trade-log exit update failed for %s", trade_id, exc_info=True
             )
 
     # --- Story 01: MAE/MFE + R-multiple journal ---
@@ -392,8 +745,10 @@ class HLExecutorAgent(BaseAgent):
                 "[hl_executor] Failed to open journal entry %s", trade_id, exc_info=True
             )
 
-    def _close_journal_entry(self, symbol: str, exit_px: float) -> None:
-        """Finalize MAE/MFE for the reversed position and persist it. Fail-safe."""
+    def _close_journal_entry(
+        self, symbol: str, exit_px: float, exit_reason: str = "reversal_signal"
+    ) -> None:
+        """Finalize MAE/MFE for the closed position and persist it. Fail-safe."""
         trade_id = self._open_trade_ids.pop(symbol, None)
         if trade_id is None:
             return
@@ -402,7 +757,7 @@ class HLExecutorAgent(BaseAgent):
                 trade_id,
                 exit_px=exit_px,
                 exit_ts_ms=int(time.time() * 1000),
-                exit_reason="reversal_signal",
+                exit_reason=exit_reason,
                 regime=self._read_regime(symbol),
             )
             if self._db is not None:
@@ -445,6 +800,8 @@ class HLExecutorAgent(BaseAgent):
                 "side": pos.side.value,
                 "size": pos.size,
                 "entry_px": pos.entry_px,
+                # stop_px lets the risk agent's heat engine compute real open-R (S10).
+                "stop_px": pos.stop_loss_px,
             }
         try:
             self.redis_ops.string_set(

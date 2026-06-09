@@ -179,3 +179,21 @@ class HLRiskLimits:
         reason: "ok" | "sector_heat_exceeded" | "gate_error".
         """
         return self._heat_engine.check_sector_heat(sector_positions_r, new_trade_r)
+
+    def compute_heat(
+        self,
+        positions: dict,
+        risk_per_trade_pct: float,
+        capital_usd: float,
+        sector_assignments: dict,
+    ):
+        """Aggregate the open book into R-heat (S10.1/S10.2) — delegate to the engine.
+
+        Returns a HeatSnapshot (per_position_R + sector_heat). Fail-open zeros on a
+        corrupt positions dict. Story 06 wires this into HLRiskAgent's live heat gate;
+        ``positions`` is the parsed ``hl:executor:positions`` dict (each value may carry
+        a ``stop_px`` — a position without one counts as 1R, the conservative default).
+        """
+        return self._heat_engine.compute_heat(
+            positions, risk_per_trade_pct, capital_usd, sector_assignments
+        )

@@ -37,6 +37,17 @@ _DEFAULT_RISK_CONFIG = {
     "ws_disconnect_window_sec": 60,
     "risk_pct": 0.01,
     "k_atr": 2.0,
+    # SPEC-009 S6 perps guards (Story 05) — wired as live HLRiskAgent vetoes in Story 06.
+    "liq_buffer_mult": 2.5,
+    "funding_r_threshold": 0.20,
+    "maintenance_margin_rate": 0.005,
+    # SPEC-009 S10 portfolio/sector heat (Story 07) — sector map for the live agent gate.
+    "sector_assignments": {"BTC": "large_cap", "ETH": "large_cap"},
+    # SPEC-009 S8/S9 executor lifecycle + failure-safe (Story 06).
+    "stop_verify_timeout_sec": 5.0,
+    "breakeven_at_r": 1.0,
+    "max_consecutive_stop_hits": 5,
+    "stop_hit_window_sec": 300,
 }
 
 _DEFAULT_STRATEGY_CONFIG = {
@@ -53,9 +64,14 @@ _DEFAULT_STRATEGY_CONFIG = {
     "spread_cap_bps": 15.0,
     "imbalance_threshold": 0.05,
     "adx_range_max": 20.0,
-    # Pre-trade framework (Phase 2): min filled fields 1-9, blocking=False = LOG-ONLY
+    # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
+    # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
+    # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
+    # framework fields for a complete signal (bias, key_level, setup, stop_loss,
+    # exit_rules), so SPEC S13's nominal "7" would block every real signal — see
+    # DOC-004 / SPEC-009 S9.2 note. 5 discriminates complete (5) from incomplete (<=3).
     "pre_trade_min_fields": 5,
-    "pre_trade_blocking": False,
+    "pre_trade_blocking": True,
 }
 
 _DEFAULT_REGIME_CONFIG = {

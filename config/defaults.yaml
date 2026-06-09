@@ -277,6 +277,14 @@ hyperliquid:
       liq_buffer_mult: 2.5      # BLOCKING: reject when liq_distance < 2.5 * stop_distance (stop must be <= 1/2.5 of liq distance)
       funding_r_threshold: 0.20 # ADVISORY only: flag a funding headwind when funding cost > 20% of initial R
       maintenance_margin_rate: 0.005  # [VERIFY] per-asset HL maintenance-margin tier (Tier-1 ~0.5%); liq computed off mark price
+      # SPEC-009 S8/S9 (Story 06) — executor lifecycle + failure-safe. Consumed via the HL
+      # risk config DICT (DEFAULT_HL_RISK_CONFIG / run_hl _DEFAULT_RISK_CONFIG), not an exits.*
+      # accessor; listed here for the SPEC S13 config surface. breakeven_at_r lives under
+      # target_planner above; pre_trade_blocking lives in the HL strategy config (Story 06
+      # sets it True with min_fields=5 → Snag #36 closed).
+      stop_verify_timeout_sec: 5.0  # seconds after fill to confirm the protective stop is live
+      max_consecutive_stop_hits: 5  # anomalous stop-hit count that activates the kill switch
+      stop_hit_window_sec: 300      # sliding window (s) for the stop-hit counter
 
 validation:                     # SPEC-009 S11 — OFFLINE pre-live validation gate (Story 08); no live path
   # Monte-Carlo risk-of-ruin (S11.2). Thresholds are SPEC acceptance criteria and

@@ -820,6 +820,98 @@ class TestStopPlanSizing:
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 
 
+class TestStory06GuardWiring:
+    """SPEC-009 Story 06 — blocking pre-trade validator (Snag #36) + live perps/heat vetoes."""
+
+    def _blocking_agent(self, client) -> HLRiskAgent:
+        # min_fields default 5 (the value that discriminates a complete signal from
+        # an incomplete one; the HL context builder fills at most 5 of 9 fields).
+        return HLRiskAgent(
+            load_config(), _hl_config(), client, _risk_config(),
+            _strategy_config(pre_trade_blocking=True),
+        )
+
+    def _open_agent(self, client) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(), _hl_config(), client, _risk_config(), _strategy_config(),
+        )
+
+    def _publish(self, ops, setup: str = "s1", ts: int = 9100, atr: float | None = 100.0) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features(atr=atr)), ttl=None)
+        publish_signal(
+            ops,
+            Signal(symbol="BTC", side=Side.LONG, size=1.0, confidence=0.65,
+                   setup_id=setup, exchange_ts=ts),
+        )
+
+    def test_blocking_rejects_stop_loss_zero_signal(self, global_config):
+        # Snag #36 closure: blocking=True + min_fields=5 → a signal whose context has
+        # stop_loss=0 (ATR warmup → no StopPlan) is REJECTED at the risk layer.
+        client, ops = _redis()
+        agent = self._blocking_agent(client)
+        agent._initialize()
+        self._publish(ops, setup="s1", ts=9100, atr=None)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_blocking_passes_complete_signal(self, global_config):
+        # The discriminating guard: a COMPLETE signal (real StopPlan → stop_loss>0,
+        # 5/9 fields) PASSES under blocking=True / min_fields=5. Would FAIL at 7.
+        client, ops = _redis()
+        agent = self._blocking_agent(client)
+        agent._initialize()
+        self._publish(ops, setup="hl_trend_continuation", ts=9101, atr=100.0)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_perps_guard_vetoes_when_liquidation_too_close(self, global_config):
+        from risk.hl_limits import RiskDecision
+
+        client, ops = _redis()
+        agent = self._open_agent(client)
+        agent._initialize()
+        self._publish(ops, ts=9102)
+        with patch.object(
+            agent._risk_limits, "check_perps_guards",
+            return_value=RiskDecision(approved=False, reason="liquidation_too_close"),
+        ):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        assert ops.hash_get(hl_risk_feedback("BTC")).get("reason") == "liquidation_too_close"
+
+    def test_portfolio_heat_vetoes_new_entry(self, global_config):
+        from risk.hl_limits import RiskDecision
+
+        client, ops = _redis()
+        agent = self._open_agent(client)
+        agent._initialize()
+        self._publish(ops, ts=9103)
+        with patch.object(
+            agent._risk_limits, "check_portfolio_heat",
+            return_value=RiskDecision(approved=False, reason="portfolio_heat_exceeded"),
+        ):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        assert ops.hash_get(hl_risk_feedback("BTC")).get("reason") == "portfolio_heat_exceeded"
+
+    def test_sector_heat_vetoes_new_entry(self, global_config):
+        from risk.hl_limits import RiskDecision
+
+        client, ops = _redis()
+        agent = self._open_agent(client)
+        agent._initialize()
+        self._publish(ops, ts=9104)
+        with patch.object(
+            agent._risk_limits, "check_sector_heat",
+            return_value=RiskDecision(approved=False, reason="sector_heat_exceeded"),
+        ):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        assert ops.hash_get(hl_risk_feedback("BTC")).get("reason") == "sector_heat_exceeded"
+
+
 def test_track_boundary_no_contracts_in_hl_risk_agent():
     root = Path(__file__).resolve().parents[2] / "src" / "agents" / "hl_risk_agent.py"
     tree = ast.parse(root.read_text(encoding="utf-8"))

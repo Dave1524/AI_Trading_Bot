@@ -209,6 +209,22 @@ class TestHLCircuitBreaker:
         cb.record_reject()  # 5th
         assert cb.is_tripped() is True
 
+    def test_record_flatten_does_not_trip_breaker(self, redis_ops):
+        # SPEC-009 S9.3: a protective flatten is NOT a reject — many flattens never trip.
+        cb = self._make_cb(redis_ops)
+        for _ in range(10):
+            cb.record_flatten()
+        assert cb.is_tripped() is False
+
+    def test_record_flatten_does_not_reset_consecutive_rejects(self, redis_ops):
+        # A flatten must not mask an in-progress reject streak (no counter interference).
+        cb = self._make_cb(redis_ops)
+        for _ in range(4):
+            cb.record_reject()
+        cb.record_flatten()
+        cb.record_reject()  # 5th reject still trips
+        assert cb.is_tripped() is True
+
     def test_trips_on_3_slippage_in_10(self, redis_ops):
         cb = self._make_cb(redis_ops)
         cb.record_slippage_breach(True)

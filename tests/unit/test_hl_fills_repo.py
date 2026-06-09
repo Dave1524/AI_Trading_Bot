@@ -306,6 +306,54 @@ def test_oms_writes_to_sqlite(mem_db: DatabaseManager, redis_ops) -> None:
     assert rows[0]["side"] == "LONG"
 
 
+def test_oms_gate0_blocks_incomplete_context(redis_ops) -> None:
+    """SPEC-009 S8.2 Gate 0: an injected blocking validator rejects a stop_loss=0 context."""
+    from domain.types import Side
+    from execution.oms import OrderManagementSystem
+    from execution.paper_sim import PaperSim
+    from pre_trade import PreTradeContextValidator, build_context_from_signal
+    from risk.hl_circuit_breakers import HLCircuitBreaker
+    from risk.hl_kill_switch import HLKillSwitch
+    from risk.hl_limits import HLRiskLimits
+    from strategy.base import Signal
+
+    oms = OrderManagementSystem(
+        paper_sim=PaperSim(),
+        risk_limits=HLRiskLimits(_DEFAULT_RISK_CONFIG),
+        kill_switch=HLKillSwitch(redis_ops),
+        circuit_breaker=HLCircuitBreaker(redis_ops, _DEFAULT_RISK_CONFIG),
+        redis_ops=redis_ops,
+        capital_usd=10_000.0,
+        pre_trade_validator=PreTradeContextValidator(min_completeness_fields=5, blocking=True),
+    )
+    signal = Signal(symbol="BTC", side=Side.LONG, size=0.001, confidence=0.7,
+                    setup_id="s1", exchange_ts=1)
+    # No StopPlan → stop_loss=0 → 3/9 fields → Gate 0 rejects before any fill.
+    ctx = build_context_from_signal("BTC", "s1", "LONG", 0.7, 1, {"mark_px": 50_000.0})
+    l2 = {"bids": [[50000.0, 1.0]], "asks": [[50010.0, 1.0]]}
+    result = oms.submit(signal, l2_snapshot=l2, oracle_px=50005.0, pre_trade_context=ctx)
+    assert result.filled is False
+    assert result.reject_reason and result.reject_reason.startswith("pre_trade_incomplete")
+
+
+def test_insert_persists_stop_columns(mem_db: DatabaseManager) -> None:
+    """SPEC-009 Story 06 — stop/target/lifecycle columns round-trip through hl_fills."""
+    fill = {
+        "trade_id": "t-stop", "symbol": "BTC", "side": "LONG", "size": "0.01",
+        "fill_px": "50000", "slippage_bps": "1.0", "setup_id": "s1",
+        "confidence": "0.7", "exchange_ts": "1", "filled_ts": str(time.time()),
+        "capital_usd": "10000",
+        "stop_loss_px": "49850", "target_px": "50300", "stop_order_id": "paper_stop_x",
+        "lifecycle_state": "ACTIVE", "stop_verified_ts": "123.0", "flatten_reason": "",
+    }
+    hl_fills_repo.insert_hl_fill(mem_db, fill)
+    mem_db.commit()
+    rows = hl_fills_repo.get_hl_fills(mem_db)
+    assert rows[0]["stop_loss_px"] == 49850.0
+    assert rows[0]["stop_order_id"] == "paper_stop_x"
+    assert rows[0]["lifecycle_state"] == "ACTIVE"
+
+
 # ---------------------------------------------------------------------------
 # OMS integration: SQLite error must not crash submit()
 # ---------------------------------------------------------------------------

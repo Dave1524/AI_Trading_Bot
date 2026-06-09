@@ -1,8 +1,13 @@
-"""Realistic paper execution simulator for Hyperliquid IOC orders.
+"""Realistic paper execution simulator for Hyperliquid IOC and trigger orders.
 
-Fills IOC orders against a live L2 snapshot in price-priority order.
-Supports partial fills, min-notional and oracle-distance rejection,
-configurable artificial latency, and per-fill slippage in basis points.
+Fills IOC orders against a live L2 snapshot in price-priority order. Supports
+partial fills, min-notional and oracle-distance rejection, configurable
+artificial latency, and per-fill slippage in basis points.
+
+SPEC-009 S8.1 (Story 06): also simulates protective stop / take-profit TRIGGER
+orders. A trigger order (``order.tpsl`` set) does not sweep the book; it fires a
+reduce-only fill at the trigger price (worst-case assumption) once the current
+mark crosses the trigger in the closing direction.
 """
 from __future__ import annotations
 
@@ -14,10 +19,18 @@ from domain import Side
 
 @dataclass
 class Order:
-    """An IOC order to simulate against an L2 snapshot."""
+    """An order to simulate against an L2 snapshot.
+
+    A plain IOC order leaves the trigger fields unset. A protective stop /
+    take-profit order sets ``tpsl`` ("sl" | "tp") and ``trigger_px``; ``side`` is
+    then the CLOSING side (a stop on a LONG position is a SHORT/sell order).
+    """
     market: str    # Symbol, e.g. "BTC"
-    side: Side     # Side.LONG or Side.SHORT
+    side: Side     # Side.LONG or Side.SHORT (closing side for a trigger order)
     size: float    # Base currency quantity (e.g. BTC)
+    trigger_px: float | None = None  # trigger price for a stop/TP order
+    tpsl: str | None = None          # "sl" | "tp"; None = plain IOC order
+    is_market: bool = False          # True = stop-MARKET (get out, not a better price)
 
 
 @dataclass
@@ -30,12 +43,13 @@ class PaperSimConfig:
 
 @dataclass
 class PaperFillResult:
-    """Result of a simulated IOC fill attempt."""
+    """Result of a simulated fill attempt (IOC or trigger)."""
     filled: bool
     filled_size: float
     avg_px: float | None
     slippage_bps: float | None
     reject_reason: str | None  # "min_notional" | "oracle_distance" | None
+    trigger_fired: bool = False  # True when a stop/TP trigger condition was met
 
 
 _UNFILLED = PaperFillResult(
@@ -47,8 +61,22 @@ _UNFILLED = PaperFillResult(
 )
 
 
+def _trigger_fired(side: Side, tpsl: str, trigger_px: float, mark_px: float) -> bool:
+    """Has a reduce-only stop/TP trigger crossed (SPEC-009 S8.1)?
+
+    The order ``side`` is the CLOSING side, so the fire direction is:
+      - sl + SHORT (closing a LONG): mark fell to/through the stop -> mark <= trigger
+      - sl + LONG  (closing a SHORT): mark rose to/through the stop -> mark >= trigger
+      - tp + SHORT (closing a LONG): mark rose to the target        -> mark >= trigger
+      - tp + LONG  (closing a SHORT): mark fell to the target        -> mark <= trigger
+    """
+    if tpsl == "sl":
+        return mark_px <= trigger_px if side == Side.SHORT else mark_px >= trigger_px
+    return mark_px >= trigger_px if side == Side.SHORT else mark_px <= trigger_px
+
+
 class PaperSim:
-    """Simulate IOC order execution against an L2 snapshot.
+    """Simulate IOC and trigger order execution against an L2 snapshot.
 
     Parameters
     ----------
@@ -65,8 +93,14 @@ class PaperSim:
         l2_snapshot: dict,
         oracle_px: float,
         mid_px: float,
+        mark_px_for_trigger: float | None = None,
     ) -> PaperFillResult:
-        """Simulate an IOC fill.
+        """Simulate a fill.
+
+        For a trigger order (``order.tpsl`` set) the book is irrelevant: the order
+        fires a reduce-only fill at ``order.trigger_px`` once ``mark_px_for_trigger``
+        crosses it in the closing direction, else returns an unfilled result. A
+        plain IOC order (``tpsl`` unset) runs the existing book-sweep path.
 
         Parameters
         ----------
@@ -80,11 +114,16 @@ class PaperSim:
             Current oracle / index price used for distance check.
         mid_px:
             Mid-market price used for slippage calculation.
+        mark_px_for_trigger:
+            Current mark used to evaluate a stop/TP trigger; ignored for IOC orders.
 
         Returns
         -------
         PaperFillResult
         """
+        if order.tpsl is not None:
+            return self._evaluate_trigger(order, mark_px_for_trigger)
+
         cfg = self._config
 
         # 1. Min-notional check
@@ -166,4 +205,32 @@ class PaperSim:
             avg_px=avg_fill_px,
             slippage_bps=slippage_bps,
             reject_reason=None,
+        )
+
+    def _evaluate_trigger(
+        self, order: Order, mark_px_for_trigger: float | None
+    ) -> PaperFillResult:
+        """Fire a reduce-only stop/TP fill at the trigger price when crossed (S8.1)."""
+        if (
+            mark_px_for_trigger is None
+            or order.trigger_px is None
+            or not _trigger_fired(
+                order.side, order.tpsl or "", order.trigger_px, mark_px_for_trigger
+            )
+        ):
+            return PaperFillResult(
+                filled=False,
+                filled_size=0.0,
+                avg_px=None,
+                slippage_bps=None,
+                reject_reason=None,
+                trigger_fired=False,
+            )
+        return PaperFillResult(
+            filled=True,
+            filled_size=order.size,
+            avg_px=order.trigger_px,
+            slippage_bps=0.0,
+            reject_reason=None,
+            trigger_fired=True,
         )

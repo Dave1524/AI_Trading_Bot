@@ -304,6 +304,17 @@ def hl_journal_summary() -> str:
     return "hl:journal:summary"
 
 
+def hl_active_trades(symbol: str) -> str:
+    """Hash: active-trade lifecycle state keyed by trade_id (SPEC-009 S1; Story 06).
+
+    RESERVED. No writer ships in Story 06 — the executor tracks active trades
+    in-process. Persisting in-flight ActiveTrade state (stop/target order ids,
+    lifecycle) here for cross-restart recovery (SPEC-009 S9.1 "position exists
+    without stop on restart") is a documented follow-up.
+    """
+    return f"hl:active_trades:{symbol}"
+
+
 # Registry: pattern -> Redis type (for documentation and validation)
 KEY_REGISTRY: dict[str, str] = {
     "pipeline:active_market_ids": "string",
@@ -360,4 +371,5 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:executor:paused": "string",
     "hl:executor:session_baseline": "string",
     "hl:journal:summary": "string",
+    "hl:active_trades:{symbol}": "hash",
 }
