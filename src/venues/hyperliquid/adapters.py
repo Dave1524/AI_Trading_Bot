@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 from adapters.interfaces import ExecutionAdapter, MarketListSource, RiskSource, SignalSource
@@ -22,6 +23,8 @@ from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
 from venues.hyperliquid.config import HLConfig
 
+logger = logging.getLogger("polyscalper.venues.hyperliquid.adapters")
+
 
 class HLMarketListSource:
     """Returns configured HL symbols as unified market ids."""
@@ -40,10 +43,47 @@ class HLSignalSource:
     Each call to get_signals() returns only signals not yet consumed.
     """
 
-    def __init__(self, redis_ops: RedisOperations, symbols: list[str]) -> None:
+    def __init__(
+        self,
+        redis_ops: RedisOperations,
+        symbols: list[str],
+        *,
+        skip_existing: bool = False,
+    ) -> None:
         self._ops = redis_ops
         self._symbols = symbols
         self._last_ids: dict[str, str] = {s: "0-0" for s in symbols}
+        if skip_existing:
+            self._seed_to_latest()
+
+    def _seed_to_latest(self) -> None:
+        """Skip retained Redis Stream backlog on cold start.
+
+        Live HL streams are capped but persistent. Starting at "0-0" after a restart
+        replays old signals as new risk inputs, so production consumers seed to the
+        latest retained ID and only process entries appended after initialization.
+        """
+        for symbol in self._symbols:
+            try:
+                newest = self._ops.stream_rev_range(hl_signals(symbol), count=1)
+            except Exception as exc:
+                logger.warning(
+                    "[hl_signal_source] Could not seed signal cursor for %s: %s",
+                    symbol,
+                    exc,
+                )
+                continue
+            if not newest:
+                continue
+            entry_id = newest[0][0]
+            if isinstance(entry_id, bytes):
+                entry_id = entry_id.decode()
+            self._last_ids[symbol] = entry_id
+            logger.info(
+                "[hl_signal_source] Seeded signal cursor %s -> %s (skip backlog)",
+                symbol,
+                entry_id,
+            )
 
     def get_signals(self) -> list[UnifiedSignal]:
         """Read new signal entries from all symbol streams since last call."""

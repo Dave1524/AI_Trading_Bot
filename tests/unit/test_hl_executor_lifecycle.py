@@ -280,6 +280,57 @@ class TestStopHitExit:
         assert "BTC" not in agent._open_positions
 
 
+class TestTakeProfit:
+    """Follow-up: with targets populated (risk agent wires compute_target_plan), the
+    executor places a TP trigger and exits on a target hit."""
+
+    def _approved_with_target(self, ts: str = "9000") -> dict[str, str]:
+        from exits.stop_engine import compute_stop_plan
+        from exits.target_planner import compute_target_plan
+
+        feat = _feat()
+        plan = compute_stop_plan(
+            entry_px=50_000.0, side="LONG", features=feat, regime_json=None,
+            config={"k_atr_range": 1.5, "atr_key": "atr_1m"},
+        )
+        tplan = compute_target_plan(
+            stop_plan=plan, entry_px=50_000.0, side="LONG", features=feat,
+            config={"min_r_range": 2.0, "min_net_r": 0.5},
+        )
+        ctx = build_context_from_signal(
+            "BTC", "s1", "LONG", 0.65, int(ts), feat, stop_plan=plan, target_plan=tplan,
+        )
+        return {
+            "symbol": "BTC", "side": "LONG", "size": "0.01", "confidence": "0.65",
+            "setup_id": "s1", "exchange_ts": ts, "price": "50000",
+            "pre_trade_score": "0.6", "pre_trade_context": ctx.to_json(),
+        }
+
+    def test_tp_order_placed_when_target_present(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), self._approved_with_target("9000"), maxlen=1000)
+        agent.run_cycle()
+        pos = agent._open_positions["BTC"]
+        assert pos.target_px > 50_000.0
+        assert pos.tp_order_id is not None
+
+    def test_target_hit_closes_position(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), self._approved_with_target("9100"), maxlen=1000)
+        agent.run_cycle()
+        target = agent._open_positions["BTC"].target_px
+        # Mark rises through the take-profit -> TP exit closes the position.
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=target + 10)), ttl=None)
+        agent.run_cycle()
+        assert "BTC" not in agent._open_positions
+
+
 def test_track_boundary_no_contracts_in_lifecycle():
     root = Path(__file__).resolve().parents[2] / "src" / "execution" / "lifecycle.py"
     tree = ast.parse(root.read_text(encoding="utf-8"))

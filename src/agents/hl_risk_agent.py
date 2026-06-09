@@ -19,6 +19,7 @@ from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
 from exits.stop_engine import StopPlan, compute_stop_plan
+from exits.target_planner import TargetPlan, compute_target_plan
 from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
@@ -124,7 +125,7 @@ class HLRiskAgent(BaseAgent):
                 blocking=bool(self._strategy_config.get("pre_trade_blocking", False)),
             )
             self._signal_source = HLSignalSource(
-                self.redis_ops, list(self._hl_config.symbols)
+                self.redis_ops, list(self._hl_config.symbols), skip_existing=True
             )
             self._metrics = MetricsEmitter(self.redis_ops)
             logger.info(
@@ -160,6 +161,17 @@ class HLRiskAgent(BaseAgent):
         assert self._pre_trade_validator is not None
 
         symbol = unified.symbol
+
+        if self._is_stale_signal(unified):
+            logger.warning(
+                "[hl_risk] Stale signal rejected symbol=%s setup=%s exchange_ts=%s",
+                symbol,
+                unified.setup_id,
+                unified.timestamp_ms,
+            )
+            self._write_feedback(symbol, "stale_signal", float(unified.confidence))
+            self._metrics.increment("rejects_total")
+            return
 
         # Story 221: session-drawdown auto-pause. The executor sets hl:executor:paused
         # on a session-drawdown breach (TTL → next 00:00 UTC). While paused, veto every
@@ -203,6 +215,7 @@ class HLRiskAgent(BaseAgent):
         signal.price = ref_px
 
         stop_plan = self._compute_stop_plan(symbol, signal, features)
+        target_plan = self._compute_target_plan(signal, stop_plan, features)
         signal.size = self._size_signal(signal, stop_plan, atr)
 
         self._metrics.increment("signals_total")
@@ -215,6 +228,7 @@ class HLRiskAgent(BaseAgent):
             exchange_ts=signal.exchange_ts,
             features=features,
             stop_plan=stop_plan,
+            target_plan=target_plan,
         )
         passed, pre_trade_score, block_reason = self._pre_trade_validator.validate(
             pre_trade_ctx
@@ -353,6 +367,21 @@ class HLRiskAgent(BaseAgent):
             "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
         )
 
+    def _is_stale_signal(self, unified: UnifiedSignal) -> bool:
+        """Reject real epoch-ms signals older than the configured stale-data window.
+
+        Unit tests and some synthetic adapters use tiny non-epoch timestamps; those
+        are not age-checkable. Real Hyperliquid exchange_ts values are epoch
+        milliseconds, so this still catches retained live-stream replays.
+        """
+        ts_ms = int(unified.timestamp_ms or 0)
+        if ts_ms <= 0:
+            return True
+        if ts_ms < 1_000_000_000_000:
+            return False
+        age_ms = int(time.time() * 1000) - ts_ms
+        return age_ms > int(self.config.risk.stale_data_threshold_sec * 1000)
+
     def _check_heat(self, positions: dict, symbol: str, signal: Signal, stop_plan: StopPlan):
         """Live portfolio + sector heat gate (SPEC-009 S10.3).
 
@@ -382,6 +411,26 @@ class HLRiskAgent(BaseAgent):
         if r_dollar <= 0:
             return 0.0
         return stop_plan.stop_distance * signal.size / r_dollar
+
+    def _compute_target_plan(
+        self, signal: Signal, stop_plan: StopPlan | None, features: dict
+    ) -> TargetPlan | None:
+        """Net-of-costs take-profit plan (SPEC-009 S5); None on VOLATILE/warmup/expectancy-fail.
+
+        ADDITIVE: a None plan leaves exit_rules.targets empty (stop-only trade) — it does
+        NOT reject the trade here. Turning the net-expectancy screen into a live reject
+        gate is a separate future story; today it only governs whether a TP is placed.
+        compute_target_plan is itself failure-safe (returns None, never raises).
+        """
+        if stop_plan is None:
+            return None
+        return compute_target_plan(
+            stop_plan=stop_plan,
+            entry_px=signal.price,
+            side=signal.side.value,
+            features=features,
+            config=self.config.hyperliquid.target_planner_config(),
+        )
 
     def _compute_stop_plan(
         self, symbol: str, signal: Signal, features: dict

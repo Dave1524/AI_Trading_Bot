@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 import fakeredis
 import pytest
@@ -121,18 +122,6 @@ def test_hl_signal_risk_executor_paper_fill_chain():
     )
     executor._initialize()
 
-    publish_signal(
-        ops,
-        Signal(
-            symbol="BTC",
-            side=Side.LONG,
-            size=1.0,
-            confidence=0.9,
-            setup_id="hl_e2e_unified",
-            exchange_ts=1_700_000_000_000,
-        ),
-    )
-
     risk = HLRiskAgent(
         config=gcfg,
         hl_config=hl_cfg,
@@ -142,6 +131,19 @@ def test_hl_signal_risk_executor_paper_fill_chain():
         capital_usd=10_000.0,
     )
     risk._initialize()
+
+    publish_signal(
+        ops,
+        Signal(
+            symbol="BTC",
+            side=Side.LONG,
+            size=1.0,
+            confidence=0.9,
+            setup_id="hl_e2e_unified",
+            exchange_ts=int(time.time() * 1000),
+        ),
+    )
+
     risk.run_cycle()
 
     assert ops.stream_len(hl_risk_approved("BTC")) >= 1

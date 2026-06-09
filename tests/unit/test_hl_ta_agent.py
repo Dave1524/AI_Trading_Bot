@@ -783,6 +783,38 @@ class TestHLSignalSource:
         assert len(second) == 1
         assert second[0].setup_id == "c"
 
+    def test_signal_source_can_skip_existing_backlog_on_cold_start(self):
+        _, ops = _redis_client_and_ops()
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.5,
+                setup_id="old",
+                exchange_ts=1,
+            ),
+        )
+
+        src = HLSignalSource(ops, ["BTC"], skip_existing=True)
+        assert src.get_signals() == []
+
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.SHORT,
+                size=1.0,
+                confidence=0.7,
+                setup_id="new",
+                exchange_ts=2,
+            ),
+        )
+        out = src.get_signals()
+        assert len(out) == 1
+        assert out[0].setup_id == "new"
+
     def test_signal_source_maps_fields(self):
         _, ops = _redis_client_and_ops()
         s = Signal(

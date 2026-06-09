@@ -356,6 +356,36 @@ class TestHLRiskAgent:
         # Fail-safe HALT: the gate short-circuits before consuming the signal.
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
 
+    def test_stale_signal_timestamp_is_rejected(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=int(time.time() * 1000)
+                - ((global_config.risk.stale_data_threshold_sec + 1) * 1000),
+            ),
+        )
+
+        agent.run_cycle()
+
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
     def test_multiple_symbols(self, global_config):
         client, ops = _redis()
         agent = HLRiskAgent(
@@ -808,6 +838,21 @@ class TestStopPlanSizing:
         ctx = json.loads(entries[-1][1]["pre_trade_context"])
         assert ctx["stop_loss"] == pytest.approx(49_850.0)
         assert ctx["exit_rules"]["invalidation_price"] == pytest.approx(49_850.0)
+
+    def test_pre_trade_context_carries_target(self, global_config):
+        # Follow-up: HLRiskAgent now wires compute_target_plan -> exit_rules.targets, so
+        # the executor's TP path actually fires. LONG atr=100 unknown->RANGE planner;
+        # costs are small so the net target clears min_net_r and lands above entry.
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish_btc(ops)
+        agent.run_cycle()
+        entries = ops._r.xrange(hl_risk_approved("BTC"))
+        assert entries
+        ctx = json.loads(entries[-1][1]["pre_trade_context"])
+        assert ctx["exit_rules"]["targets"], "expected a populated take-profit target"
+        assert ctx["exit_rules"]["targets"][0] > 50_000.0  # LONG target above entry
 
     def test_malformed_regime_key_does_not_crash(self, global_config):
         client, ops = _redis()

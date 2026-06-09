@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -129,13 +130,13 @@ def _crashed_btc_features() -> dict:
     }
 
 
-def _seed_open_losing_position_and_signal(ops: RedisOperations) -> None:
+def _seed_open_losing_position(ops: RedisOperations) -> None:
     """Reproduce the trigger: realized_pnl flat at 0.0, a deeply-underwater open LONG, a
-    crashed feature snapshot, and a fresh BTC signal queued on hl:signals.
+    crashed feature snapshot.
 
     Mirrors the seed-then-drive pattern of tests/integration/test_hl_unified_pipeline_e2e
-    (_btc_features + publish_signal) but with the position whose floating loss exceeds the
-    daily cap while realized PnL has not moved.
+    but with the position whose floating loss exceeds the daily cap while realized PnL
+    has not moved.
     """
     # Position has NOT been closed/flipped, so realized PnL is still flat.
     ops.string_set(hl_executor_realized_pnl(), "0.0", ttl=None)
@@ -150,6 +151,8 @@ def _seed_open_losing_position_and_signal(ops: RedisOperations) -> None:
 
     ops.string_set(hl_features("BTC"), json.dumps(_crashed_btc_features()), ttl=None)
 
+
+def _publish_fresh_signal(ops: RedisOperations) -> None:
     publish_signal(
         ops,
         Signal(
@@ -158,7 +161,7 @@ def _seed_open_losing_position_and_signal(ops: RedisOperations) -> None:
             size=1.0,
             confidence=0.9,
             setup_id="hl_mtm_blind_scenario",
-            exchange_ts=1_700_000_000_000,
+            exchange_ts=int(time.time() * 1000),
         ),
     )
 
@@ -192,7 +195,8 @@ class TestHLDailyCapBlindToOpenMtmLoss:
     ):
         """The trigger itself: realized=0.0 but the open LONG floats -$600 (2x the cap)."""
         ops = RedisOperations(redis_client)
-        _seed_open_losing_position_and_signal(ops)
+        _seed_open_losing_position(ops)
+        _publish_fresh_signal(ops)
 
         realized = float(ops.string_get(hl_executor_realized_pnl()))
         cap_usd = DAILY_LOSS_CAP_PCT * CAPITAL_USD
@@ -208,9 +212,10 @@ class TestHLDailyCapBlindToOpenMtmLoss:
     def test_SHOULD_block_new_entry_when_open_mtm_loss_exceeds_cap(self, redis_client):
         """Intended fail-safe: no new hl:risk_approved entry, rejects_total increments."""
         ops = RedisOperations(redis_client)
-        _seed_open_losing_position_and_signal(ops)
+        _seed_open_losing_position(ops)
 
         agent = _build_risk_agent(redis_client)
+        _publish_fresh_signal(ops)
         agent.run_cycle()
         agent._heartbeat.stop()
 
