@@ -167,7 +167,7 @@ class TestRiskFeedbackWrite:
         agent._initialize()
         ops.string_set(hl_features("BTC"), json.dumps(_features(atr=1.0)), ttl=None)
         _publish_btc(ops)
-        with patch("agents.hl_risk_agent.compute_size", return_value=10.0):
+        with patch("agents.hl_risk_agent.compute_size_from_stop", return_value=10.0):
             agent.run_cycle()
 
         fb = ops.hash_get(hl_risk_feedback("BTC"))

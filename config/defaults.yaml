@@ -2,8 +2,9 @@
 # Source of truth: SPEC-000 Appendix
 
 risk:
-  max_position_pct: 0.003              # 0.3% of capital
+  max_position_pct: 0.003              # 0.3% of capital — NOTIONAL ceiling
   max_position_pct_hard_cap: 0.005     # 0.5% hard cap
+  risk_per_trade_pct: 0.005            # SPEC-009 S4: fraction risked if stopped out. ORTHOGONAL to max_position_pct (notional cap); both apply as min(). [VERIFY 0.5-1.0% for crypto perps]
   daily_loss_cap_pct: 0.03             # 3% daily loss before halt
   consecutive_loss_cooldown_count: 5   # losses before cooldown
   consecutive_loss_cooldown_min: 15    # cooldown duration in minutes
@@ -241,3 +242,26 @@ hyperliquid:
       k_atr_volatile: 3.0       # [VERIFY] wider to survive noise; signals size reduction (Story 03/05)
       structure_buffer_pct: 0.001  # place structure stop 0.1% beyond key_level
       atr_key: "atr_1m"         # feature-snapshot ATR key (atr_1m | atr_5m | atr_15m)
+    sizing:                     # SPEC-009 S4.3 — fractional-Kelly CAP infrastructure (disabled until data gate)
+      fractional_kelly_enabled: false  # cap is infinity (off) until kelly_min_trades of history exist
+      fractional_kelly_fraction: 0.25  # quarter-Kelly default (0.25-0.5); applied as a ceiling only
+      kelly_min_trades: 100            # min trades before the learner may enable Kelly [VERIFY]
+    target_planner:             # SPEC-009 S5/S5.1/S5.2/S5.3/S7 — net-of-costs take-profit targets
+      min_r: 1.5                # minimum-R target FLOOR (not a goal); also TRENDING floor
+      min_r_range: 2.0          # wider fixed-R floor for RANGE setups
+      min_net_r: 0.5            # net-of-costs gate (REPLACES the 2:1 reward:risk rule)
+      k_trail: 3.0              # Chandelier ATR multiplier for TRENDING trail [VERIFY 3.0]
+      n_trail: 22               # Chandelier lookback (bars); active mgmt is Story 06 [VERIFY 22]
+      partial_size_pct_trending: 0.0   # let trend winners run (no partial)
+      partial_size_pct_range: 0.5      # 50% partial at T1 in range
+      breakeven_at_r: 1.0       # move stop to breakeven when MFE reaches this R (Story 06)
+      breakeven_enabled: true   # tunable (SPEC-009 S5.2); CONTESTED in trends
+      time_stop_sec: 3600       # max hold before forced exit (0 = disabled)
+      time_stop_sec_range: 1800 # tighter time stop for RANGE (decaying edge)
+      # Cost model for the net-expectancy screen (SPEC-009 S5.1, S6) — bps fallbacks
+      # when spread_bps is unavailable; live spread_bps drives slippage when present.
+      entry_slippage_bps: 5.0
+      exit_slippage_bps: 5.0
+      taker_fee_entry_bps: 2.5  # HL taker leg [VERIFY ~2.5-5 bps]
+      taker_fee_exit_bps: 2.5
+      expected_hold_hours: 4    # funding accrual horizon; funding_rate is 8h rate / 8 [VERIFY hourly]

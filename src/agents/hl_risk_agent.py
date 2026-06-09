@@ -18,6 +18,7 @@ from agents.concerns import (
 from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
+from exits.stop_engine import StopPlan, compute_stop_plan
 from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
@@ -28,11 +29,12 @@ from redis_layer.keys import (
     hl_features,
     hl_risk_approved,
     hl_risk_feedback,
+    regime_current,
 )
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
 from risk.hl_position_anomaly import is_size_anomalous
-from risk.hl_sizing import compute_size
+from risk.hl_sizing import compute_size, compute_size_from_stop
 from strategy.base import Signal
 from strategy.feedback import FEEDBACK_TTL_SEC
 from venues.hyperliquid.adapters import HLSignalSource
@@ -199,7 +201,9 @@ class HLRiskAgent(BaseAgent):
             exchange_ts=int(unified.timestamp_ms),
         )
         signal.price = ref_px
-        signal.size = compute_size(signal, self._capital_usd, atr, self._risk_config)
+
+        stop_plan = self._compute_stop_plan(symbol, signal, features)
+        signal.size = self._size_signal(signal, stop_plan, atr)
 
         self._metrics.increment("signals_total")
 
@@ -210,6 +214,7 @@ class HLRiskAgent(BaseAgent):
             confidence=signal.confidence,
             exchange_ts=signal.exchange_ts,
             features=features,
+            stop_plan=stop_plan,
         )
         passed, pre_trade_score, block_reason = self._pre_trade_validator.validate(
             pre_trade_ctx
@@ -318,6 +323,71 @@ class HLRiskAgent(BaseAgent):
         logger.debug(
             "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
         )
+
+    def _compute_stop_plan(
+        self, symbol: str, signal: Signal, features: dict
+    ) -> StopPlan | None:
+        """Protective StopPlan before sizing (SPEC-009 S3); None on warmup/error.
+
+        Reads hl:regime:current:{symbol} for the regime-adaptive multiplier.
+        compute_stop_plan is itself failure-safe (returns None, never raises), so a
+        missing/stale regime key or warmup ATR yields None and the caller falls back
+        to the legacy ATR-proxy sizer.
+        """
+        return compute_stop_plan(
+            entry_px=signal.price,
+            side=signal.side.value,
+            features=features,
+            regime_json=self._read_regime(symbol),
+            config=self.config.hyperliquid.stop_engine_config(),
+        )
+
+    def _read_regime(self, symbol: str) -> dict | None:
+        """Parse hl:regime:current:{symbol}; None when absent or unparseable."""
+        raw = self.redis_ops.string_get(regime_current(symbol))
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    def _size_signal(
+        self, signal: Signal, stop_plan: StopPlan | None, atr: float | None
+    ) -> float:
+        """Size from the real stop distance; legacy ATR proxy only as fallback.
+
+        Primary (SPEC-009 S4): compute_size_from_stop on StopPlan.stop_distance.
+        Fallback (brief AC #7): legacy compute_size when the StopPlan is absent or
+        its stop_distance is non-positive (warmup), logged at WARNING.
+        """
+        if stop_plan is not None and stop_plan.stop_distance > 0:
+            return compute_size_from_stop(
+                signal,
+                self._capital_usd,
+                stop_plan.stop_distance,
+                self._sizing_config(stop_plan),
+            )
+        logger.warning(
+            "[hl_risk] No StopPlan for symbol=%s (warmup/regime missing) — "
+            "falling back to legacy ATR-proxy sizing",
+            signal.symbol,
+        )
+        return compute_size(signal, self._capital_usd, atr, self._risk_config)
+
+    def _sizing_config(self, stop_plan: StopPlan) -> dict:
+        """HL sizing sub-dict + RiskConfig risk%/notional cap + VOLATILE reduce flag.
+
+        risk_per_trade_pct and max_position_pct come from the tracked RiskConfig
+        schema (authoritative), not the HLRiskLimits gate dict. reduce_size carries
+        StopPlan.reduce_size_signal so compute_size_from_stop halves risk in the
+        VOLATILE regime (SPEC-009 S4.2).
+        """
+        cfg = self.config.hyperliquid.sizing_config()
+        cfg["risk_per_trade_pct"] = self.config.risk.risk_per_trade_pct
+        cfg["max_position_pct"] = self.config.risk.max_position_pct
+        cfg["reduce_size"] = stop_plan.reduce_size_signal
+        return cfg
 
     def _write_feedback(self, symbol: str, reason: str, confidence: float) -> None:
         """Write one-way Risk → TA rejection feedback (Story 213 / AGT-03).

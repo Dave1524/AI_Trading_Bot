@@ -32,6 +32,7 @@ from redis_layer.keys import (
     hl_risk_approved,
     hl_risk_feedback,
     hl_signals,
+    regime_current,
     system_data_stale,
     system_health,
 )
@@ -268,7 +269,7 @@ class TestHLRiskAgent:
                 exchange_ts=555,
             ),
         )
-        with patch("agents.hl_risk_agent.compute_size", return_value=10.0):
+        with patch("agents.hl_risk_agent.compute_size_from_stop", return_value=10.0):
             agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
 
@@ -539,7 +540,7 @@ class TestPositionSizeAnomaly:
         )
         self._publish_btc(ops)
         # size_usd = 0.008 * 50_000 = 400 → > 300 (anomalous), < 500 (under cap).
-        with patch("agents.hl_risk_agent.compute_size", return_value=0.008):
+        with patch("agents.hl_risk_agent.compute_size_from_stop", return_value=0.008):
             agent.run_cycle()
         # Vetoed: nothing approved.
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
@@ -562,7 +563,7 @@ class TestPositionSizeAnomaly:
         self._publish_btc(ops)
         # Same $400 size_usd that WOULD be anomalous if the window were full;
         # still under the $500 absolute cap, so it reaches approval.
-        with patch("agents.hl_risk_agent.compute_size", return_value=0.008):
+        with patch("agents.hl_risk_agent.compute_size_from_stop", return_value=0.008):
             agent.run_cycle()
         # Approved — the anomaly rule did not reject.
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
@@ -585,7 +586,7 @@ class TestPositionSizeAnomaly:
         agent._initialize()
         self._publish_btc(ops)
         # Deterministic size: 0.002 * 50_000 = $100 recorded on approval.
-        with patch("agents.hl_risk_agent.compute_size", return_value=0.002):
+        with patch("agents.hl_risk_agent.compute_size_from_stop", return_value=0.002):
             agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
         # The approved USD size landed in the per-symbol rolling window.
@@ -696,6 +697,127 @@ class TestComputeOpenMtm:
         positions = {"BTC": "corrupted"}
         result = agent._compute_open_mtm(positions, 20_000.0)
         assert result == pytest.approx(0.0)
+
+
+class TestStopPlanSizing:
+    """SPEC-009 Story 03 wiring — size from the real StopPlan stop_distance.
+
+    The live path computes a StopPlan (ATR + regime-adaptive k) before sizing and
+    feeds StopPlan.stop_distance to compute_size_from_stop. The legacy ATR-proxy
+    compute_size is reached ONLY when no StopPlan is available (warmup), with a
+    WARNING. The PreTradeContext carries the real stop_loss (= StopPlan.stop_px).
+
+    Sizing arithmetic shared below: mark_px/oracle_px=50_000, atr_1m=100. With no
+    regime key the engine falls back to k_atr_range=1.5 -> stop_distance=150; a
+    VOLATILE regime uses k_atr_volatile=3.0 -> stop_distance=300.
+    """
+
+    def _agent(self, client) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+
+    def _publish_btc(self, ops, atr: float | None = 100.0, exchange_ts: int = 7000) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features(atr=atr)), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def test_primary_path_sizes_from_real_stop_distance(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish_btc(ops)  # atr=100, no regime -> unknown k=1.5 -> stop_distance=150
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.001
+        ) as primary, patch("agents.hl_risk_agent.compute_size") as legacy:
+            agent.run_cycle()
+        assert primary.called
+        _sig, capital, stop_distance, cfg = primary.call_args.args
+        assert capital == agent._capital_usd
+        assert stop_distance == pytest.approx(150.0)
+        # sizing_cfg merges RiskConfig risk%/notional cap + VOLATILE reduce flag.
+        assert cfg["risk_per_trade_pct"] == global_config.risk.risk_per_trade_pct
+        assert cfg["max_position_pct"] == global_config.risk.max_position_pct
+        assert cfg["reduce_size"] is False
+        # Legacy ATR proxy is NOT consulted when a StopPlan is present.
+        legacy.assert_not_called()
+
+    def test_volatile_regime_widens_k_and_sets_reduce_size(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features(atr=100.0)), ttl=None)
+        ops.string_set(regime_current("BTC"), json.dumps({"regime": "VOLATILE"}), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="s1",
+                exchange_ts=7001,
+            ),
+        )
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.001
+        ) as primary:
+            agent.run_cycle()
+        _sig, _capital, stop_distance, cfg = primary.call_args.args
+        assert stop_distance == pytest.approx(300.0)  # k_atr_volatile(3.0) * atr(100)
+        assert cfg["reduce_size"] is True
+
+    def test_fallback_to_legacy_when_stop_plan_absent(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # ATR missing -> compute_stop_plan returns None -> legacy fallback + WARNING.
+        self._publish_btc(ops, atr=None, exchange_ts=7002)
+        with patch("agents.hl_risk_agent.compute_size_from_stop") as primary, patch(
+            "agents.hl_risk_agent.compute_size", return_value=0.0
+        ) as legacy, patch("agents.hl_risk_agent.logger") as mock_logger:
+            agent.run_cycle()
+        legacy.assert_called_once()
+        primary.assert_not_called()
+        assert any(
+            "legacy" in str(call.args[0]).lower()
+            for call in mock_logger.warning.call_args_list
+        )
+
+    def test_pre_trade_context_carries_real_stop_loss(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish_btc(ops)  # LONG atr=100 unknown k=1.5 -> stop_px = 50_000-150 = 49_850
+        agent.run_cycle()
+        entries = ops._r.xrange(hl_risk_approved("BTC"))
+        assert entries
+        ctx = json.loads(entries[-1][1]["pre_trade_context"])
+        assert ctx["stop_loss"] == pytest.approx(49_850.0)
+        assert ctx["exit_rules"]["invalidation_price"] == pytest.approx(49_850.0)
+
+    def test_malformed_regime_key_does_not_crash(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Unparseable regime payload -> regime treated as unknown; still sizes/approves.
+        ops.string_set(regime_current("BTC"), "not-json{", ttl=None)
+        self._publish_btc(ops)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 
 
 def test_track_boundary_no_contracts_in_hl_risk_agent():
