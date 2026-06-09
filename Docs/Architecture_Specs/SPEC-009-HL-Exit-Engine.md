@@ -706,6 +706,8 @@ The epic is implemented as 8 stories (briefs in `.claude/briefs/Hyperliquid/exit
 
 No story may merge until its dependencies are merged and `make test-hl` is green.
 
+**Implementation status (2026-06-09):** Stories **01–04 merged to master**. Wave 1 (01 trade journal, 02 stop engine) and Wave 2 (03 `risk_per_trade_pct` + size-from-stop, 04 targets/Chandelier/net-of-costs) are landed, and `compute_size_from_stop` + `StopPlan` are wired live into `HLRiskAgent` — size now flows from the real stop distance and the pre-trade context carries the real `stop_loss`/targets. `PreTradeContextValidator` stays `blocking=False` and no protective stop/target **orders** are placed yet — both remain Story 06, so **Snag #36 is still open**. Next: Wave 3 (05 perps guard, 07 portfolio heat).
+
 **Snag #36 closure condition:** Story 06 merged + `PreTradeContextValidator(blocking=True)` active for HL + at least one rejected-at-gate test in `tests/unit/test_hl_risk_agent.py` confirming a `stop_loss=0` signal is blocked.
 
 > **Note (orchestrator reconciliation, 2026-06-08):** Earlier drafts of this map listed a separate "Trailing Stop & Breakeven" story and `src/risk/hl_stop_calculator.py` / `hl_target_calculator.py` modules. The canonical decomposition above matches the 8 implementation briefs: trailing/breakeven *computation* lives in Story 04 (Chandelier) and *active management* in Story 06; pure exit calculators live under `src/exits/`, risk gates under `src/risk/`. See `.claude/briefs/Hyperliquid/exit-engine/README.md` for the locked conventions.
