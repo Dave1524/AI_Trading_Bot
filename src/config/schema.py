@@ -335,6 +335,10 @@ class HyperliquidConfig:
         """Sub-dict for risk.hl_sizing.compute_size_from_stop (SPEC-009 S4)."""
         return dict(self.exits.get("sizing") or {})
 
+    def target_planner_config(self) -> dict:
+        """Sub-dict for exits.target_planner.compute_target_plan (SPEC-009 S5)."""
+        return dict(self.exits.get("target_planner") or {})
+
 
 @dataclass
 class GlobalConfig:

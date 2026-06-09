@@ -11,8 +11,10 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    # One-way dependency: stop_engine imports nothing from here at runtime.
+    # One-way dependency: stop_engine / target_planner import nothing from here
+    # at runtime (they import these dataclasses under their own TYPE_CHECKING).
     from exits.stop_engine import StopPlan
+    from exits.target_planner import TargetPlan
 
 # Placeholder / default values for "missing" framework fields (Phase 1)
 DEFAULT_NARRATIVE = "unknown"
@@ -164,13 +166,16 @@ def build_context_from_signal(
     exchange_ts: int,
     features: dict[str, Any] | None = None,
     stop_plan: "StopPlan | None" = None,
+    target_plan: "TargetPlan | None" = None,
 ) -> PreTradeContext:
     """Build a PreTradeContext from a Signal and optional features (Phase 1 defaults).
 
     When ``stop_plan`` is provided (Story 02), populate the real protective stop:
     ``stop_loss`` and ``exit_rules.invalidation_price`` are set to
-    ``stop_plan.stop_px``. When None, the Phase-1 placeholders are kept unchanged
-    (backward-compatible). Story 04 adds ``target_plan`` the same additive way.
+    ``stop_plan.stop_px``. When ``target_plan`` is provided (Story 04), populate
+    ``exit_rules.targets`` (net target price) and ``exit_rules.partials`` (the
+    partial scale-out fraction as a single-element list). Each arg is additive:
+    when None, the existing behaviour is unchanged (backward-compatible).
     """
     features = features or {}
     # Bias from side: LONG -> bullish, SHORT -> bearish
@@ -213,4 +218,13 @@ def build_context_from_signal(
     if stop_plan is not None:
         ctx.stop_loss = stop_plan.stop_px
         ctx.exit_rules.invalidation_price = stop_plan.stop_px
+    if target_plan is not None:
+        _apply_target_plan(ctx.exit_rules, target_plan)
     return ctx
+
+
+def _apply_target_plan(exit_rules: ExitPlaybook, target_plan: "TargetPlan") -> None:
+    """Populate exit targets/partials from a TargetPlan (Story 04, additive)."""
+    exit_rules.targets = [target_plan.net_target_1_px]
+    if target_plan.partial_size_pct > 0:
+        exit_rules.partials = [target_plan.partial_size_pct]
