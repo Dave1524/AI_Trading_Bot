@@ -29,6 +29,7 @@ from .schema import (
     StrategistConfig,
     ExperimentsConfig,
     HyperliquidConfig,
+    ValidationConfig,
 )
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "defaults.yaml"
@@ -99,6 +100,7 @@ _SECTION_CLASSES = {
     "strategist": StrategistConfig,
     "experiments": ExperimentsConfig,
     "hyperliquid": HyperliquidConfig,
+    "validation": ValidationConfig,
 }
 
 

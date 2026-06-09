@@ -352,6 +352,44 @@ class HyperliquidConfig:
 
 
 @dataclass
+class ValidationConfig:
+    """SPEC-009 S11 offline pre-live validation gate (Story 08).
+
+    Thresholds follow SPEC-009 S11.1 (walk-forward) and S11.2 (Monte-Carlo ruin)
+    acceptance criteria, which OVERRIDE the looser values in the Story-08 brief
+    body. The brief proposed ``max_ruin_20pct=0.05`` and a 60%-of-windows pass
+    rule; SPEC mandates the stricter set below: P(dd>10%)<0.05 AND P(dd>20%)<0.01
+    AND P(ruin@50%)<0.001, with positive net expectancy in ALL out-of-sample
+    folds (>=3). Pure config — read by the CLI/report only; the pure simulation
+    modules take explicit float params (no config coupling).
+    """
+
+    # Monte-Carlo ruin (SPEC-009 S11.2)
+    n_sims: int = 10_000
+    n_trades_mc: int = 1000          # S11.2 pseudocode: simulate_N_trades(1000)
+    mc_seed: int = 42
+    ruin_threshold: float = 0.50     # S11.2: ruin = 50% equity loss
+    max_ruin_10pct: float = 0.05     # S11.2: P(drawdown > 10%) < 0.05
+    max_ruin_20pct: float = 0.01     # S11.2: P(drawdown > 20%) < 0.01
+    max_ruin_50pct: float = 0.001    # S11.2: P(ruin at 50% loss) < 0.001
+    # Walk-forward (SPEC-009 S11.1)
+    window_days: int = 30
+    step_days: int = 7
+    in_sample_frac: float = 0.70     # S11.1: 70% in-sample / 30% out-of-sample
+    min_trades_for_gate: int = 30
+    min_windows: int = 3             # S11.1: minimum 3 folds
+    min_passing_windows_frac: float = 1.0  # S11.1: positive net E in ALL OOS folds
+    # Costs (SPEC-009 S11.1: 0.035% maker / 0.1% taker [VERIFY HL fee schedule])
+    fee_bps_taker: float = 10.0
+    fee_bps_maker: float = 3.5
+    funding_interval_hours: float = 1.0  # V3 resolved: hourly accrual = 8h rate / 8
+    entry_slip_bps: float = 1.0
+    stop_slip_bps: float = 2.0
+    target_slip_bps: float = 1.0
+    report_dir: str = "reports/validation"
+
+
+@dataclass
 class GlobalConfig:
     trading: TradingConfig = field(default_factory=TradingConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
@@ -372,3 +410,4 @@ class GlobalConfig:
     strategist: StrategistConfig = field(default_factory=StrategistConfig)
     experiments: ExperimentsConfig = field(default_factory=ExperimentsConfig)
     hyperliquid: HyperliquidConfig = field(default_factory=HyperliquidConfig)
+    validation: ValidationConfig = field(default_factory=ValidationConfig)

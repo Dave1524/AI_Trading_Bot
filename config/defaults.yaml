@@ -277,3 +277,29 @@ hyperliquid:
       liq_buffer_mult: 2.5      # BLOCKING: reject when liq_distance < 2.5 * stop_distance (stop must be <= 1/2.5 of liq distance)
       funding_r_threshold: 0.20 # ADVISORY only: flag a funding headwind when funding cost > 20% of initial R
       maintenance_margin_rate: 0.005  # [VERIFY] per-asset HL maintenance-margin tier (Tier-1 ~0.5%); liq computed off mark price
+
+validation:                     # SPEC-009 S11 — OFFLINE pre-live validation gate (Story 08); no live path
+  # Monte-Carlo risk-of-ruin (S11.2). Thresholds are SPEC acceptance criteria and
+  # OVERRIDE the looser Story-08 brief body (which said max_ruin_20pct=0.05).
+  n_sims: 10000
+  n_trades_mc: 1000             # S11.2 pseudocode: simulate_N_trades(1000)
+  mc_seed: 42
+  ruin_threshold: 0.50          # ruin = 50% equity loss
+  max_ruin_10pct: 0.05          # GATE: P(drawdown > 10%) < 0.05
+  max_ruin_20pct: 0.01          # GATE: P(drawdown > 20%) < 0.01
+  max_ruin_50pct: 0.001         # GATE: P(ruin at 50% loss) < 0.001
+  # Walk-forward (S11.1): 70/30 split, >= 3 folds, positive net E in ALL OOS folds.
+  window_days: 30
+  step_days: 7
+  in_sample_frac: 0.70
+  min_trades_for_gate: 30
+  min_windows: 3
+  min_passing_windows_frac: 1.0 # S11.1: ALL OOS folds must be net-positive (NOT 0.60)
+  # Costs (S11.1): 0.035% maker / 0.1% taker. [VERIFY HL fee schedule]
+  fee_bps_taker: 10.0
+  fee_bps_maker: 3.5
+  funding_interval_hours: 1.0   # V3 resolved: hourly accrual = 8h rate / 8
+  entry_slip_bps: 1.0
+  stop_slip_bps: 2.0
+  target_slip_bps: 1.0
+  report_dir: "reports/validation"
