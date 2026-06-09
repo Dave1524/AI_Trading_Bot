@@ -40,6 +40,16 @@ class HLRiskLimits:
         self._liq_buffer_mult: float = config.get("liq_buffer_mult", 2.5)
         self._funding_r_threshold: float = config.get("funding_r_threshold", 0.20)
         self._maintenance_margin_rate: float = config.get("maintenance_margin_rate", 0.005)
+        # SPEC-009 S10 portfolio + sector heat (Story 07). Mirror the limits on
+        # self so unit tests can assert HLRiskLimits({}) carries the S13 defaults,
+        # and hand the same config to the engine that owns the gate logic.
+        # Lazy import avoids a circular dependency: portfolio_heat imports
+        # RiskDecision from this module.
+        from risk.portfolio_heat import PortfolioHeatEngine
+
+        self._max_portfolio_heat_R: float = config.get("max_portfolio_heat_R", 4.0)
+        self._max_sector_heat_R: float = config.get("max_sector_heat_R", 2.0)
+        self._heat_engine = PortfolioHeatEngine(config)
 
     def check_daily_loss(self, realized_pnl_usd: float, capital_usd: float) -> RiskDecision:
         """Gate: daily realized loss must not exceed daily_loss_cap_pct of capital."""
@@ -145,3 +155,27 @@ class HLRiskLimits:
             funding_r_threshold=self._funding_r_threshold,
         )
         return RiskDecision(approved=True, reason="ok")
+
+    def check_portfolio_heat(
+        self,
+        open_positions_r: list,
+        new_trade_r: float,
+    ) -> RiskDecision:
+        """Gate (S10.3): sum(open R) + new trade R must not exceed max_portfolio_heat_R.
+
+        Thin delegate to PortfolioHeatEngine (which owns the fail-open logic).
+        reason: "ok" | "portfolio_heat_exceeded" | "gate_error".
+        """
+        return self._heat_engine.check_portfolio_heat(open_positions_r, new_trade_r)
+
+    def check_sector_heat(
+        self,
+        sector_positions_r: list,
+        new_trade_r: float,
+    ) -> RiskDecision:
+        """Gate (S10.3): sum(sector R) + new trade R must not exceed max_sector_heat_R.
+
+        Thin delegate to PortfolioHeatEngine (which owns the fail-open logic).
+        reason: "ok" | "sector_heat_exceeded" | "gate_error".
+        """
+        return self._heat_engine.check_sector_heat(sector_positions_r, new_trade_r)
