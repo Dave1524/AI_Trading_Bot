@@ -295,6 +295,15 @@ def hl_executor_session_baseline() -> str:
     return "hl:executor:session_baseline"
 
 
+def hl_journal_summary() -> str:
+    """String: cached per-setup/per-regime R-expectancy summary (SPEC-009 S7).
+
+    No writer ships in Story 01 — the /hl/journal/summary route reads SQLite directly.
+    Reserved for an optional Redis cache in a later story.
+    """
+    return "hl:journal:summary"
+
+
 # Registry: pattern -> Redis type (for documentation and validation)
 KEY_REGISTRY: dict[str, str] = {
     "pipeline:active_market_ids": "string",
@@ -350,4 +359,5 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:monitoring:metrics": "hash",
     "hl:executor:paused": "string",
     "hl:executor:session_baseline": "string",
+    "hl:journal:summary": "string",
 }

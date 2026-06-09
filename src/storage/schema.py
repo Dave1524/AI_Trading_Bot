@@ -163,6 +163,45 @@ HYPOTHESIS_OUTCOMES_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_hyp_outcomes_market ON hypothesis_outcomes(market_id);",
 ]
 
+# Post-trade MAE/MFE + R-multiple journal (SPEC-009 S2, S7 — Story 01). Unlike
+# hl_fills (initialized separately), this table is included in ALL_TABLES below.
+# realized_R / mae_R / mfe_R are gross; net-of-cost columns arrive in Stories 04/05
+# via HL_JOURNAL_MIGRATIONS (same (col_name, ALTER TABLE) tuple pattern as fills).
+HL_TRADE_JOURNAL_TABLE = """
+CREATE TABLE IF NOT EXISTS hl_trade_journal (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id          TEXT UNIQUE NOT NULL,
+    symbol            TEXT NOT NULL,
+    side              TEXT NOT NULL,
+    entry_px          REAL NOT NULL,
+    exit_px           REAL NOT NULL,
+    entry_ts_ms       INTEGER NOT NULL,
+    exit_ts_ms        INTEGER NOT NULL,
+    time_in_trade_sec REAL NOT NULL,
+    capital_usd       REAL NOT NULL,
+    risk_pct          REAL NOT NULL,
+    r_unit            REAL NOT NULL,
+    realized_R        REAL NOT NULL,
+    mae_R             REAL NOT NULL,
+    mfe_R             REAL NOT NULL,
+    exit_reason       TEXT NOT NULL,
+    regime            TEXT,
+    setup_id          TEXT,
+    created_at        REAL NOT NULL
+);
+"""
+
+HL_TRADE_JOURNAL_INDEXES: list[str] = [
+    "CREATE INDEX IF NOT EXISTS idx_hl_journal_exit_ts ON hl_trade_journal(exit_ts_ms);",
+    "CREATE INDEX IF NOT EXISTS idx_hl_journal_symbol ON hl_trade_journal(symbol);",
+    "CREATE INDEX IF NOT EXISTS idx_hl_journal_setup ON hl_trade_journal(setup_id);",
+    "CREATE INDEX IF NOT EXISTS idx_hl_journal_regime ON hl_trade_journal(regime);",
+]
+
+# Empty today — the DDL above is complete. Later stories append net-of-cost
+# columns here so existing journals migrate idempotently.
+HL_JOURNAL_MIGRATIONS: list[tuple[str, str]] = []
+
 ALL_TABLES = [
     TRADES_TABLE,
     PATTERN_MEMORY_TABLE,
@@ -172,6 +211,7 @@ ALL_TABLES = [
     LATENCY_EVENTS_TABLE,
     LEARNER_WEIGHT_HISTORY_TABLE,
     HYPOTHESIS_OUTCOMES_TABLE,
+    HL_TRADE_JOURNAL_TABLE,
 ]
 
 ALL_INDEXES = (
@@ -181,6 +221,7 @@ ALL_INDEXES = (
     + LATENCY_EVENTS_INDEXES
     + LEARNER_WEIGHT_HISTORY_INDEXES
     + HYPOTHESIS_OUTCOMES_INDEXES
+    + HL_TRADE_JOURNAL_INDEXES
 )
 
 HL_FILLS_TABLE = """

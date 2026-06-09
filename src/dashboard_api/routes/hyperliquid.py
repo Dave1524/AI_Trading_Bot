@@ -38,6 +38,7 @@ from dashboard_api.models.hl_account_models import (
     HLOpenOrder,
     HLOpenOrdersResponse,
 )
+from dashboard_api.models.hl_journal_models import JournalSummary
 from dashboard_api.models.hl_market_models import HLCandleResponse
 from dashboard_api.models.hl_request_models import HLOrderRequest
 from dashboard_api.models.hl_terminal_models import (
@@ -46,7 +47,14 @@ from dashboard_api.models.hl_terminal_models import (
     HLSnapshotResponse,
     HLStatusResponse,
 )
-from dashboard_api.services.hl import fills, manual_orders, order_book, status, terminal
+from dashboard_api.services.hl import (
+    fills,
+    journal_service,
+    manual_orders,
+    order_book,
+    status,
+    terminal,
+)
 from dashboard_api.services.hl.terminal import DEFAULT_TIMEFRAMES, ensure_symbol
 from redis_layer.operations import RedisOperations
 from risk.hl_circuit_breakers import HLCircuitBreaker
@@ -205,6 +213,14 @@ def get_hl_fills_summary(
 ) -> HLFillsSummary:
     """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
     return fills.get_fills_summary(ops, since_ts)
+
+
+@router.get("/hl/journal/summary", response_model=JournalSummary)
+def get_hl_journal_summary(
+    since_ts: int | None = Query(default=None),
+) -> JournalSummary:
+    """Per-setup and per-regime R-expectancy (MAE/MFE) from the SQLite trade journal."""
+    return journal_service.get_summary(fills.get_hl_db(), since_ts)
 
 
 class HLResetHaltResponse(BaseModel):

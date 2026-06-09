@@ -14,17 +14,30 @@ from storage.schema import (
     HL_FILLS_INDEXES,
     HL_FILLS_MIGRATIONS,
     HL_FILLS_TABLE,
+    HL_JOURNAL_MIGRATIONS,
+    HL_TRADE_JOURNAL_INDEXES,
+    HL_TRADE_JOURNAL_TABLE,
 )
 
 logger = logging.getLogger(__name__)
 
 
 def initialize(db: DatabaseManager) -> None:
-    """Create hl_fills table + indexes idempotently; safe to call on every startup."""
+    """Create the HL persistence tables idempotently; safe to call on every startup."""
     db.execute(HL_FILLS_TABLE)
     for idx in HL_FILLS_INDEXES:
         db.execute(idx)
     _run_hl_fills_migrations(db)
+    db.commit()
+    initialize_journal(db)
+
+
+def initialize_journal(db: DatabaseManager) -> None:
+    """Create hl_trade_journal table + indexes idempotently; runs migrations; commits."""
+    db.execute(HL_TRADE_JOURNAL_TABLE)
+    for idx in HL_TRADE_JOURNAL_INDEXES:
+        db.execute(idx)
+    _run_hl_journal_migrations(db)
     db.commit()
 
 
@@ -36,6 +49,16 @@ def _run_hl_fills_migrations(db: DatabaseManager) -> None:
         if col_name not in existing:
             db.execute(alter_sql)
             logger.info("Migration: added column '%s' to hl_fills table", col_name)
+
+
+def _run_hl_journal_migrations(db: DatabaseManager) -> None:
+    """Add newly-introduced journal columns to existing hl_trade_journal tables if missing."""
+    cursor = db.execute("PRAGMA table_info(hl_trade_journal)")
+    existing = {row[1] for row in cursor.fetchall()}
+    for col_name, alter_sql in HL_JOURNAL_MIGRATIONS:
+        if col_name not in existing:
+            db.execute(alter_sql)
+            logger.info("Migration: added column '%s' to hl_trade_journal table", col_name)
 
 
 def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:

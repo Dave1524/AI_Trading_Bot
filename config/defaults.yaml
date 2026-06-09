@@ -234,3 +234,10 @@ hyperliquid:
   symbols:
     - BTC
     - ETH
+  exits:
+    stop_engine:                # SPEC-009 S3/S3.1 — regime-adaptive ATR + structure stop
+      k_atr_trend: 2.5          # [VERIFY] wider stop lets trend winners run (Chandelier spirit)
+      k_atr_range: 1.5          # [VERIFY] tighter mean-reversion stop; also unknown-regime fallback
+      k_atr_volatile: 3.0       # [VERIFY] wider to survive noise; signals size reduction (Story 03/05)
+      structure_buffer_pct: 0.001  # place structure stop 0.1% beyond key_level
+      atr_key: "atr_1m"         # feature-snapshot ATR key (atr_1m | atr_5m | atr_15m)
