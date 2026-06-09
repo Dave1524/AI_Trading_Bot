@@ -1,0 +1,289 @@
+"""Unit tests for the HL trade lifecycle state machine + executor enforcement.
+
+SPEC-009 S1 (lifecycle), S8 (protective orders), S9 (failure-safe). The pure
+``LifecycleManager`` / ``ActiveTrade`` tests live here alongside the executor
+integration tests that drive stop placement, the failure-safe flatten, the
+breakeven trail, and the stop-hit circuit breaker.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+
+from agents.hl_executor_agent import HLExecutorAgent, _OpenPosition
+from config.loader import load_config
+from config.schema import RedisConfig
+from domain.types import Side
+from execution.lifecycle import ActiveTrade, LifecycleManager, TradeLifecycle
+from pre_trade import build_context_from_signal
+from redis_layer.client import RedisClient
+from redis_layer.keys import (
+    hl_features,
+    hl_kill_switch,
+    hl_risk_approved,
+    hl_trade_log,
+    regime_current,
+)
+from redis_layer.operations import RedisOperations
+from risk.hl_kill_switch import HLKillSwitch
+from venues.hyperliquid.config import HLConfig
+
+
+def _redis() -> tuple[RedisClient, RedisOperations]:
+    import fakeredis
+
+    server = fakeredis.FakeServer()
+    client = RedisClient(RedisConfig())
+    client._client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    client._connected = True
+    return client, RedisOperations(client)
+
+
+def _hl_config(symbols: list[str] | None = None) -> HLConfig:
+    return HLConfig(
+        mainnet_api="http://mainnet",
+        testnet_api="http://testnet",
+        mainnet_ws="ws://mainnet",
+        testnet_ws="ws://testnet",
+        testnet=True,
+        symbols=symbols or ["BTC"],
+    )
+
+
+def _risk_config(**overrides: object) -> dict:
+    base = {
+        "daily_loss_cap_pct": 0.03,
+        "session_drawdown_pause_pct": 0.02,
+        "max_position_pct": 0.05,
+        "max_total_exposure_pct": 0.20,
+        "cooldown_sec": 300,
+        "max_consecutive_rejects": 5,
+        "max_slippage_breaches_in_window": 3,
+        "slippage_window": 10,
+        "max_ws_disconnects_in_window": 3,
+        "ws_disconnect_window_sec": 60,
+        "risk_pct": 0.01,
+        "k_atr": 2.0,
+        "stop_verify_timeout_sec": 5.0,
+        "breakeven_at_r": 1.0,
+        "max_consecutive_stop_hits": 5,
+        "stop_hit_window_sec": 300,
+    }
+    base.update(overrides)
+    return base
+
+
+def _feat(mark: float = 50_000.0, atr: float = 100.0) -> dict:
+    return {
+        "updated_ts_ms": 1_000_000,
+        "mark_px": mark,
+        "oracle_px": mark,
+        "atr_1m": atr,
+    }
+
+
+def _approved_payload(setup: str = "s1", ts: str = "1000", size: str = "0.01") -> dict[str, str]:
+    """Approval with a REAL stop in the pre-trade context (stop_loss = 49_850)."""
+    from exits.stop_engine import compute_stop_plan
+
+    feat = _feat()
+    plan = compute_stop_plan(
+        entry_px=50_000.0, side="LONG", features=feat, regime_json=None,
+        config={"k_atr_range": 1.5, "atr_key": "atr_1m"},
+    )
+    ctx = build_context_from_signal("BTC", setup, "LONG", 0.65, int(ts), feat, stop_plan=plan)
+    return {
+        "symbol": "BTC",
+        "side": "LONG",
+        "size": size,
+        "confidence": "0.65",
+        "setup_id": setup,
+        "exchange_ts": ts,
+        "price": "50000",
+        "pre_trade_score": "0.55",
+        "pre_trade_context": ctx.to_json(),
+    }
+
+
+@pytest.fixture
+def global_config():
+    return load_config()
+
+
+def _agent(client, **kwargs) -> HLExecutorAgent:
+    return HLExecutorAgent(
+        load_config(), _hl_config(), client, _risk_config(), capital_usd=10_000.0, **kwargs
+    )
+
+
+# --------------------------------------------------------------------------
+# Pure state machine
+# --------------------------------------------------------------------------
+
+
+class TestLifecycleManager:
+    def _trade(self, state: TradeLifecycle = TradeLifecycle.FILLED) -> ActiveTrade:
+        return ActiveTrade(
+            trade_id="t1", symbol="BTC", side=Side.LONG, size=0.01,
+            entry_px=50_000.0, stop_loss_px=49_850.0, lifecycle=state,
+        )
+
+    def test_transition_advances_state(self):
+        mgr = LifecycleManager()
+        t = self._trade(TradeLifecycle.FILLED)
+        mgr.transition(t, TradeLifecycle.STOP_VERIFIED)
+        assert t.lifecycle == TradeLifecycle.STOP_VERIFIED
+
+    def test_is_terminal_true_for_full_exit_and_post_trade(self):
+        mgr = LifecycleManager()
+        assert mgr.is_terminal(TradeLifecycle.FULL_EXIT) is True
+        assert mgr.is_terminal(TradeLifecycle.POST_TRADE) is True
+
+    def test_is_terminal_false_for_active(self):
+        assert LifecycleManager().is_terminal(TradeLifecycle.ACTIVE) is False
+
+    def test_terminal_state_is_sticky(self):
+        mgr = LifecycleManager()
+        t = self._trade(TradeLifecycle.FULL_EXIT)
+        mgr.transition(t, TradeLifecycle.ACTIVE)
+        assert t.lifecycle == TradeLifecycle.FULL_EXIT
+
+    def test_terminal_can_advance_to_post_trade(self):
+        mgr = LifecycleManager()
+        t = self._trade(TradeLifecycle.FULL_EXIT)
+        mgr.transition(t, TradeLifecycle.POST_TRADE)
+        assert t.lifecycle == TradeLifecycle.POST_TRADE
+
+    def test_active_trade_defaults(self):
+        t = ActiveTrade(
+            trade_id="t", symbol="BTC", side=Side.LONG, size=1.0,
+            entry_px=100.0, stop_loss_px=95.0,
+        )
+        assert t.target_px == 0.0
+        assert t.stop_order_id is None
+        assert t.lifecycle == TradeLifecycle.FILLED
+        assert t.r_distance == 0.0
+
+
+# --------------------------------------------------------------------------
+# Executor enforcement (stop placement, failure-safe flatten, breakeven, stop-hit)
+# --------------------------------------------------------------------------
+
+
+class TestExecutorStopPlacement:
+    def test_happy_path_places_stop_and_reaches_active(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        pos = agent._open_positions["BTC"]
+        assert pos.stop_loss_px > 0
+        assert pos.stop_order_id is not None
+        assert pos.lifecycle in (TradeLifecycle.ACTIVE, TradeLifecycle.STOP_VERIFIED)
+
+    def test_trade_log_carries_stop_fields(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="4000"), maxlen=1000)
+        agent.run_cycle()
+        tid = list(ops._r.keys("hl:trade_log:*"))[0].split(":")[-1]
+        h = ops.hash_get(hl_trade_log(tid))
+        for field in ("stop_loss_px", "stop_order_id", "lifecycle_state", "stop_verified_ts"):
+            assert field in h, f"missing {field}"
+        assert float(h["stop_loss_px"]) > 0
+
+
+class TestFailureSafeFlatten:
+    def test_stop_placement_failure_flattens_no_position_retained(self, global_config):
+        client, ops = _redis()
+        # Inject an exchange client whose protective-stop order is rejected.
+        xclient = MagicMock()
+        xclient.place_order.return_value = MagicMock(status="rejected", order_id="")
+        agent = _agent(client, exchange_client=xclient)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="5000"), maxlen=1000)
+        agent.run_cycle()
+        # Failure-safe: the position was flattened, not retained naked.
+        assert "BTC" not in agent._open_positions
+        tid = list(ops._r.keys("hl:trade_log:*"))[0].split(":")[-1]
+        h = ops.hash_get(hl_trade_log(tid))
+        assert h.get("flatten_reason")
+
+    def test_flatten_does_not_trip_circuit_breaker(self, global_config):
+        client, ops = _redis()
+        xclient = MagicMock()
+        xclient.place_order.return_value = MagicMock(status="rejected", order_id="")
+        agent = _agent(client, exchange_client=xclient)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="5500"), maxlen=1000)
+        agent.run_cycle()
+        # A protective flatten is not a reject — the kill switch must stay inactive.
+        assert HLKillSwitch(ops).is_active() is False
+
+    def test_post_fill_exception_flattens_no_naked_position(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="8000"), maxlen=1000)
+        # An unexpected raise AFTER the position is recorded must flatten it (SPEC-009 S9).
+        with patch.object(agent, "_protect_position", side_effect=RuntimeError("boom")):
+            agent.run_cycle()
+        assert "BTC" not in agent._open_positions
+
+
+class TestBreakevenTrail:
+    def test_breakeven_moves_stop_to_entry_at_1r(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="6000"), maxlen=1000)
+        agent.run_cycle()  # opens LONG with stop at 49_850 (r_distance 150)
+        pos = agent._open_positions["BTC"]
+        entry = pos.entry_px
+        # Mark advances +1R (150) -> breakeven should move the stop up to entry.
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=entry + pos.r_distance)), ttl=None)
+        agent.run_cycle()
+        moved = agent._open_positions["BTC"]
+        assert moved.stop_loss_px >= entry
+        assert moved.lifecycle == TradeLifecycle.TRAILING
+
+
+class TestStopHitExit:
+    def test_stop_hit_closes_position_and_records(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="7000"), maxlen=1000)
+        agent.run_cycle()
+        pos = agent._open_positions["BTC"]
+        # Mark drops below the stop -> stop-hit exit closes the position.
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=pos.stop_loss_px - 10)), ttl=None)
+        agent.run_cycle()
+        assert "BTC" not in agent._open_positions
+
+
+def test_track_boundary_no_contracts_in_lifecycle():
+    root = Path(__file__).resolve().parents[2] / "src" / "execution" / "lifecycle.py"
+    tree = ast.parse(root.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module and node.module.split(".")[0] == "contracts":
+                pytest.fail("lifecycle imports contracts")

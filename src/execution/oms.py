@@ -28,6 +28,7 @@ from storage.database import DatabaseManager
 from strategy.base import Signal
 
 from pre_trade.context import PreTradeContext
+from pre_trade.framework_gate import PreTradeContextValidator
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ class OrderManagementSystem:
         capital_usd: float = 10_000.0,
         alert_manager: AlertManager | None = None,
         db: DatabaseManager | None = None,
+        pre_trade_validator: PreTradeContextValidator | None = None,
     ) -> None:
         self._paper_sim = paper_sim
         self._risk = risk_limits
@@ -71,6 +73,9 @@ class OrderManagementSystem:
         self._capital_usd = capital_usd
         self._alert_manager = alert_manager
         self._db = db
+        # SPEC-009 S8.2 Gate 0 (Snag #36): blocking pre-trade validator. Optional;
+        # default None = no Gate 0 (preserves the existing gate chain).
+        self._pre_trade_validator = pre_trade_validator
         self.open_positions: dict[str, Position] = {}
         self.realized_pnl_usd: float = 0.0
 
@@ -85,6 +90,17 @@ class OrderManagementSystem:
     ) -> FillResult:
         """Submit a signal through the gate chain and attempt a paper fill."""
         try:
+            # Gate 0: blocking pre-trade validation (SPEC-009 S8.2, Snag #36). Active
+            # only when a validator is injected AND a context is provided; default off.
+            if self._pre_trade_validator is not None and pre_trade_context is not None:
+                passed, _score, reason = self._pre_trade_validator.validate(pre_trade_context)
+                if not passed:
+                    self._cb.record_reject()
+                    return FillResult(
+                        filled=False, fill_px=None, size=0.0,
+                        reject_reason=reason or "pre_trade_incomplete",
+                    )
+
             # Gate 1: kill switch
             if self._ks.is_active():
                 if self._alert_manager is not None:

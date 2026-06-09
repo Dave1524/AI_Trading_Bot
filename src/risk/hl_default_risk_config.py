@@ -33,4 +33,9 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # Portfolio/sector R caps (max_portfolio_heat_R / max_sector_heat_R) live in
     # GlobalConfig.risk; the heat gates COMPUTE+CARRY this wave (enforcement is Story 06).
     "sector_assignments": {"BTC": "large_cap", "ETH": "large_cap"},
+    # SPEC-009 S8/S9 executor lifecycle + failure-safe (Story 06).
+    "stop_verify_timeout_sec": 5.0,   # seconds after fill to confirm the stop is live
+    "breakeven_at_r": 1.0,            # move stop to breakeven when MFE reaches this R
+    "max_consecutive_stop_hits": 5,   # anomalous stop-hit kill-switch threshold
+    "stop_hit_window_sec": 300,       # sliding window for the stop-hit counter
 }

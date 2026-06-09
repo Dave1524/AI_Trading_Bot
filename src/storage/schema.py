@@ -243,7 +243,14 @@ CREATE TABLE IF NOT EXISTS hl_fills (
     pre_trade_context     TEXT,
     pre_trade_score       REAL,
     pre_trade_blocked     INTEGER DEFAULT 0,
-    pre_trade_block_reason TEXT
+    pre_trade_block_reason TEXT,
+    stop_loss_px          REAL,
+    target_px             REAL,
+    stop_order_id         TEXT,
+    tp_order_id           TEXT,
+    lifecycle_state       TEXT,
+    stop_verified_ts      REAL,
+    flatten_reason        TEXT
 );
 """
 
@@ -259,6 +266,14 @@ HL_FILLS_MIGRATIONS: list[tuple[str, str]] = [
     ("pre_trade_score", "ALTER TABLE hl_fills ADD COLUMN pre_trade_score REAL"),
     ("pre_trade_blocked", "ALTER TABLE hl_fills ADD COLUMN pre_trade_blocked INTEGER DEFAULT 0"),
     ("pre_trade_block_reason", "ALTER TABLE hl_fills ADD COLUMN pre_trade_block_reason TEXT"),
+    # SPEC-009 Story 06 — protective stop/target + lifecycle columns.
+    ("stop_loss_px", "ALTER TABLE hl_fills ADD COLUMN stop_loss_px REAL"),
+    ("target_px", "ALTER TABLE hl_fills ADD COLUMN target_px REAL"),
+    ("stop_order_id", "ALTER TABLE hl_fills ADD COLUMN stop_order_id TEXT"),
+    ("tp_order_id", "ALTER TABLE hl_fills ADD COLUMN tp_order_id TEXT"),
+    ("lifecycle_state", "ALTER TABLE hl_fills ADD COLUMN lifecycle_state TEXT"),
+    ("stop_verified_ts", "ALTER TABLE hl_fills ADD COLUMN stop_verified_ts REAL"),
+    ("flatten_reason", "ALTER TABLE hl_fills ADD COLUMN flatten_reason TEXT"),
 ]
 
 # ── Migrations (idempotent ALTER TABLE statements) ──────────────────

@@ -302,6 +302,35 @@ class HLRiskAgent(BaseAgent):
             self._metrics.increment("rejects_total")
             return
 
+        # SPEC-009 S6 perps guards (Story 05 modules, wired live here in Story 06):
+        # BLOCKING liquidation-buffer gate + advisory funding screen. Fail-CLOSED —
+        # a leveraged position whose liquidation buffer cannot be confirmed is vetoed.
+        # These gates REQUIRE a real stop (liq distance + heat R are stop-relative), so
+        # they run only with a StopPlan. A no-stop signal cannot be heat/liq-checked and
+        # must not be held (tenet #4 "no stop, no position"); with pre_trade_blocking=True
+        # (the shipped default) the validator already rejects it upstream. Disabling
+        # blocking is an explicit opt-out of the exit engine.
+        if stop_plan is not None:
+            perps = self._risk_limits.check_perps_guards(
+                entry_px=ref_px,
+                stop_px=stop_plan.stop_px,
+                size_usd=size_usd,
+                capital_usd=self._capital_usd,
+                side=signal.side,
+                features=features,
+            )
+            if not perps.approved:
+                self._write_feedback(symbol, perps.reason, signal.confidence)
+                self._metrics.increment("rejects_total")
+                return
+
+            # SPEC-009 S10 portfolio + sector heat gate (Story 07 modules, wired live here).
+            heat = self._check_heat(positions, symbol, signal, stop_plan)
+            if not heat.approved:
+                self._write_feedback(symbol, heat.reason, signal.confidence)
+                self._metrics.increment("rejects_total")
+                return
+
         fields = {
             "symbol": signal.symbol,
             "side": signal.side.value,
@@ -323,6 +352,36 @@ class HLRiskAgent(BaseAgent):
         logger.debug(
             "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
         )
+
+    def _check_heat(self, positions: dict, symbol: str, signal: Signal, stop_plan: StopPlan):
+        """Live portfolio + sector heat gate (SPEC-009 S10.3).
+
+        Open-position R is computed from the published stop_px (HLExecutorAgent now
+        writes it into hl:executor:positions); a position without a stop counts as 1R.
+        new_trade_r is the sized trade's risk in R. Rejects when either cap is exceeded.
+        """
+        assert self._risk_limits is not None
+        risk_pct = self.config.risk.risk_per_trade_pct
+        new_trade_r = self._new_trade_r(signal, stop_plan, risk_pct)
+        sector_map = self._risk_config.get("sector_assignments", {})
+        snapshot = self._risk_limits.compute_heat(
+            positions, risk_pct, self._capital_usd, sector_map
+        )
+        portfolio = self._risk_limits.check_portfolio_heat(
+            list(snapshot.per_position_R.values()), new_trade_r
+        )
+        if not portfolio.approved:
+            return portfolio
+        sector = sector_map.get(symbol, "other")
+        sector_r = snapshot.sector_heat.get(sector, 0.0)
+        return self._risk_limits.check_sector_heat([sector_r], new_trade_r)
+
+    def _new_trade_r(self, signal: Signal, stop_plan: StopPlan, risk_pct: float) -> float:
+        """R units the new trade risks = stop_distance * size / (risk% * capital)."""
+        r_dollar = risk_pct * self._capital_usd
+        if r_dollar <= 0:
+            return 0.0
+        return stop_plan.stop_distance * signal.size / r_dollar
 
     def _compute_stop_plan(
         self, symbol: str, signal: Signal, features: dict

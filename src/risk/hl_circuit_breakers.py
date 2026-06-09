@@ -89,6 +89,21 @@ class HLCircuitBreaker:
         except Exception:
             logger.warning("CB.record_successful_order: unexpected error", exc_info=True)
 
+    def record_flatten(self) -> None:
+        """Record a protective FLATTEN (SPEC-009 S9.3) — NOT a reject.
+
+        A protective flatten (stop-verify failure, stop-place error, time stop,
+        stop/target hit) is a deliberate exit, not an order failure. It must never
+        count toward the consecutive-reject trip. This counter is monitoring-only:
+        it does not trip the breaker. Fail-safe — never raises.
+        """
+        try:
+            state = self._get_state()
+            count = int(state.get("flatten_count", "0") or "0") + 1
+            self._set_fields({"flatten_count": str(count)})
+        except Exception:
+            logger.warning("CB.record_flatten: unexpected error", exc_info=True)
+
     def record_slippage_breach(self, breached: bool) -> None:
         """Record a trade slippage result. Trips if breaches in window >= threshold."""
         try:

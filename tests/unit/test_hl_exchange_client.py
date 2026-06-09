@@ -119,6 +119,39 @@ class TestPlaceOrder:
         }
         return mock_resp
 
+    def test_stop_trigger_order_encodes_trigger_in_payload(self, hl_client):
+        # SPEC-009 S8.1: a stop-market reduce-only places a trigger order with the
+        # verified HL wire encoding {"trigger": {triggerPx, isMarket, tpsl}}.
+        with patch("venues.hyperliquid.exchange_client.requests.post") as mock_post:
+            mock_post.return_value = self._ok_response()
+            hl_client.place_order(
+                symbol="BTC", side=Side.SHORT, size=0.001, price=97_500.0,
+                order_type="Market", reduce_only=True,
+                trigger_px=97_500.0, tpsl="sl", is_market=True,
+            )
+        order_spec = mock_post.call_args.kwargs["json"]["action"]["orders"][0]
+        assert order_spec["t"] == {
+            "trigger": {"triggerPx": "97500.0", "isMarket": True, "tpsl": "sl"}
+        }
+        assert order_spec["r"] is True  # reduce_only protective exit
+
+    def test_tp_trigger_order_encodes_tpsl_tp(self, hl_client):
+        with patch("venues.hyperliquid.exchange_client.requests.post") as mock_post:
+            mock_post.return_value = self._ok_response()
+            hl_client.place_order(
+                "BTC", Side.SHORT, 0.001, 98_000.0,
+                trigger_px=98_000.0, tpsl="tp", is_market=True,
+            )
+        order_spec = mock_post.call_args.kwargs["json"]["action"]["orders"][0]
+        assert order_spec["t"]["trigger"]["tpsl"] == "tp"
+
+    def test_plain_order_unchanged_no_trigger_field(self, hl_client):
+        with patch("venues.hyperliquid.exchange_client.requests.post") as mock_post:
+            mock_post.return_value = self._ok_response()
+            hl_client.place_order("BTC", Side.LONG, 0.001, 50_000.0)
+        order_spec = mock_post.call_args.kwargs["json"]["action"]["orders"][0]
+        assert order_spec["t"] == {"limit": {"tif": "Gtc"}}
+
     def test_place_order_calls_post(self, hl_client):
         with patch("venues.hyperliquid.exchange_client.requests.post") as mock_post:
             mock_post.return_value = self._ok_response()
