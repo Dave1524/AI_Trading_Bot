@@ -34,6 +34,9 @@ _DEFAULT_K_RANGE = 1.5
 _DEFAULT_K_VOLATILE = 3.0
 _DEFAULT_STRUCTURE_BUFFER_PCT = 0.001
 _DEFAULT_ATR_KEY = "atr_1m"
+# Minimum stop distance as a fraction of entry (10 bps). Floors the ATR distance so a
+# warmup or too-fine ATR can't place the stop inside the noise band (Bug 3 / SPEC-009 S3).
+_DEFAULT_MIN_ATR_PCT = 0.0010
 
 _BASIS_ATR = "atr"
 _BASIS_STRUCTURE = "structure"
@@ -92,7 +95,7 @@ def _build_plan(
 
     regime = _resolve_regime(regime_json)
     k = _select_k(regime, config)
-    atr_distance = k * atr
+    atr_distance = _floor_atr_distance(k * atr, entry_px, config)
     atr_stop_px = _atr_stop_px(entry_px, side, atr_distance)
 
     basis, stop_px, stop_distance = _apply_structure_override(
@@ -116,6 +119,19 @@ def _read_atr(features: dict[str, Any], config: dict[str, Any]) -> float | None:
         return None
     atr = float(raw)
     return atr if atr > 0 else None
+
+
+def _floor_atr_distance(raw_distance: float, entry_px: float, config: dict[str, Any]) -> float:
+    """Floor the ATR stop distance at ``min_atr_pct`` of entry (Bug 3, SPEC-009 S3).
+
+    On warmup or with a too-fine ATR (live ``atr_1m`` ~0.18 pt), ``k*atr`` can land a
+    fraction of a point from entry — inside the spread — and get hit by tick noise
+    before the trade develops. The floor guarantees a minimum distance regardless of
+    which ATR the config selects. The ``atr<=0`` warmup guard stays in ``_read_atr``,
+    so this never resurrects a no-plan case into a trade.
+    """
+    min_pct = float(config.get("min_atr_pct", _DEFAULT_MIN_ATR_PCT))
+    return max(raw_distance, entry_px * min_pct)
 
 
 def _resolve_regime(regime_json: dict[str, Any] | None) -> str:

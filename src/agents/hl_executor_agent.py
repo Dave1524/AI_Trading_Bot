@@ -31,6 +31,7 @@ from config.schema import GlobalConfig
 from domain.types import Side
 from execution.lifecycle import LifecycleManager, TradeLifecycle
 from execution.paper_sim import Order, PaperSim
+from exits.chandelier import chandelier_level
 from exits.trade_journal import TradeJournal
 from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
@@ -78,6 +79,9 @@ class _OpenPosition:
     atr_at_entry: float = 0.0
     r_distance: float = 0.0
     trade_id: str = ""
+    # Most favorable mark reached since entry (LONG: highest, SHORT: lowest); seeds at
+    # entry_px and drives the Chandelier trail once TRAILING (SPEC-009 S3.3).
+    peak_mark_px: float = 0.0
 
 
 def _synthetic_l2_from_features(features: dict) -> tuple[dict, float, float]:
@@ -128,8 +132,13 @@ class HLExecutorAgent(BaseAgent):
             risk_config.get("stop_verify_timeout_sec", 5.0)
         )
         self._breakeven_at_r = float(risk_config.get("breakeven_at_r", 1.0))
-        self._time_stop_sec = float(
-            config.hyperliquid.target_planner_config().get("time_stop_sec", 0) or 0
+        tp_cfg = config.hyperliquid.target_planner_config()
+        self._time_stop_sec = float(tp_cfg.get("time_stop_sec", 0) or 0)
+        # SPEC-009 S3.3 Chandelier trail: hang the stop k_trail*ATR off the favorable
+        # extreme once TRAILING, reading ATR from the same key the stop engine uses.
+        self._k_trail = float(tp_cfg.get("k_trail", 3.0))
+        self._trail_atr_key = str(
+            config.hyperliquid.stop_engine_config().get("atr_key", "atr_1m")
         )
         # Anti-churn whipsaw guards (mean-reversion churn fix). A same-side re-fire on
         # an open position is always suppressed (no new information). min_hold_sec
@@ -460,6 +469,7 @@ class HLExecutorAgent(BaseAgent):
             filled_ts=time.time(),
             atr_at_entry=atr,
             r_distance=r_distance,
+            peak_mark_px=fill_px,
         )
 
     def _resolve_stop_px(
@@ -580,12 +590,14 @@ class HLExecutorAgent(BaseAgent):
         mark = self._read_mark_px(sym)
         if mark is None:
             return
+        self._update_peak_mark(pos, mark)
         if self._exit_on_stop_or_target(pos, mark):
             return
         if self._time_stop_elapsed(pos):
             self._close_position(sym, mark, "time_stop", "time_stop")
             return
         self._maybe_move_breakeven(pos, mark)
+        self._maybe_advance_trail(pos)
 
     def _exit_on_stop_or_target(self, pos: _OpenPosition, mark: float) -> bool:
         if pos.stop_loss_px > 0 and self._trigger_crossed(pos, pos.stop_loss_px, "sl", mark):
@@ -657,6 +669,59 @@ class HLExecutorAgent(BaseAgent):
             except Exception:
                 logger.warning("[hl_executor] cancel stop failed for %s", pos.symbol, exc_info=True)
         pos.stop_order_id = self._place_protective_stop(pos)
+
+    # --- Chandelier trail: advance the stop as the trade runs (SPEC-009 S3.3) ---
+
+    def _update_peak_mark(self, pos: _OpenPosition, mark: float) -> None:
+        """Track the most favorable mark since entry (LONG: highest, SHORT: lowest)."""
+        if pos.side == Side.LONG:
+            pos.peak_mark_px = max(pos.peak_mark_px, mark)
+        else:
+            pos.peak_mark_px = min(pos.peak_mark_px, mark)
+
+    def _maybe_advance_trail(self, pos: _OpenPosition) -> None:
+        """Ratchet the stop to a Chandelier level once TRAILING (SPEC-009 S3.3).
+
+        Recomputes a Chandelier stop each cycle from the favorable extreme and the
+        live ATR, advancing the stop ONLY when the new level is more favorable —
+        never widening, never crossing back through the breakeven stop. ``TRAILING``
+        used to mean "parked at breakeven" (the breakeven move flipped the state and
+        nothing trailed). Failure-safe: a missing ATR leaves the stop untouched.
+        """
+        if pos.lifecycle != TradeLifecycle.TRAILING:
+            return
+        atr = self._read_atr_for_trail(pos.symbol)
+        if atr is None:
+            return
+        level = self._trail_chandelier_level(pos, atr)
+        if not self._is_more_favorable_stop(pos, level):
+            return
+        pos.stop_loss_px = level
+        self._replace_stop(pos)
+        self._update_trade_log_lifecycle(pos)
+
+    def _trail_chandelier_level(self, pos: _OpenPosition, atr: float) -> float:
+        """Chandelier stop hung k_trail*ATR off the favorable extreme since entry."""
+        return chandelier_level(pos.peak_mark_px, atr, k=self._k_trail, side=pos.side.value)
+
+    def _is_more_favorable_stop(self, pos: _OpenPosition, level: float) -> bool:
+        """True when ``level`` tightens the stop: higher for LONG, lower for SHORT."""
+        if pos.side == Side.LONG:
+            return level > pos.stop_loss_px
+        return level < pos.stop_loss_px
+
+    def _read_atr_for_trail(self, symbol: str) -> float | None:
+        """Live ATR for the trail from hl:features (same key the stop engine reads).
+
+        None when unavailable or non-positive — fail-safe: no advance, no crash.
+        """
+        try:
+            raw = self.redis_ops.string_get(hl_features(symbol))
+            features = json.loads(raw) if raw else {}
+        except Exception:
+            return None
+        atr = self._safe_float(features.get(self._trail_atr_key))
+        return atr if atr and atr > 0 else None
 
     # --- Position close / flatten (protective; never counted as a reject) ---
 

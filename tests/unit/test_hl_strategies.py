@@ -72,22 +72,29 @@ def make_features(**overrides) -> dict:
 class TestRegimeFilter:
 
     @pytest.mark.parametrize(
-        ("adx_first", "ema_first", "adx_second", "ema_second", "expected"),
+        ("adx", "expected"),
         [
-            (30.0, 100.0, 30.0, 101.0, True),   # adx high, slope positive
-            (10.0, 100.0, 10.0, 101.0, False),  # adx below trend threshold
-            (30.0, 100.0, 30.0, 100.0, False),  # ema slope flat
-            (30.0, 101.0, 30.0, 100.0, False),  # ema slope negative
-            (None, None, 30.0, 100.0, False),   # first call only — no prev ema
-            (None, 100.0, None, 101.0, False),  # adx_1m=None during warmup
+            (30.0, True),    # ADX above trend threshold — trend (EMA slope is irrelevant)
+            (75.0, True),    # strong trend — the live steady-state the old gate mislabelled
+            (10.0, False),   # ADX below trend threshold
+            (22.0, False),   # dead zone (adx_range_max..adx_trend_min) — not trend
+            (None, False),   # adx_1m=None during warmup
         ],
-        ids=["trend_true", "adx_low", "slope_flat", "slope_negative", "first_call", "none_adx"],
+        ids=["trend_true", "strong_trend", "adx_low", "dead_zone", "none_adx"],
     )
-    def test_is_trend(self, adx_first, ema_first, adx_second, ema_second, expected):
+    def test_is_trend(self, adx, expected):
+        # ADX-only contract: a flat ema20_15m must NOT block a trend (the 15m EMA is
+        # flat between bar closes, so the old rising-slope gate read False ~14/15 ticks).
         rf = RegimeFilter({})
-        # First call establishes prev; second call computes slope
-        rf.is_trend(make_features(adx_1m=adx_first, ema20_15m=ema_first))
-        assert rf.is_trend(make_features(adx_1m=adx_second, ema20_15m=ema_second)) is expected
+        assert rf.is_trend(make_features(adx_1m=adx, ema20_15m=100.0)) is expected
+
+    def test_is_trend_flat_ema_across_calls(self):
+        """ADX 75 with a flat 15m EMA across consecutive calls stays TRENDING — the
+        real-world steady-state that the rising-EMA gate used to mislabel as RANGE."""
+        rf = RegimeFilter({})
+        feats = make_features(adx_1m=75.0, ema20_15m=100.0)
+        rf.is_trend(feats)
+        assert rf.is_trend(feats) is True
 
     @pytest.mark.parametrize(
         ("adx", "expected"),

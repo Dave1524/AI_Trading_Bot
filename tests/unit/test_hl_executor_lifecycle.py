@@ -12,6 +12,7 @@ import ast
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -281,6 +282,97 @@ class TestBreakevenTrail:
         logged_stop = float(ops.hash_get(hl_trade_log(tid))["stop_loss_px"])
         assert logged_stop == pytest.approx(moved.stop_loss_px)
         assert logged_stop != entry_stop
+
+
+class TestTrailingStop:
+    """Bug 2: once TRAILING, the stop must Chandelier-ratchet off the favorable
+    extreme — not sit parked at breakeven leaving open profit unprotected."""
+
+    def _trailing_pos(
+        self, side: Side, stop: float, peak: float, entry: float = 50_000.0
+    ) -> _OpenPosition:
+        return _OpenPosition(
+            symbol="BTC", side=side, size=0.01, entry_px=entry,
+            stop_loss_px=stop, lifecycle=TradeLifecycle.TRAILING,
+            filled_ts=time.time(), atr_at_entry=100.0, r_distance=150.0,
+            peak_mark_px=peak, trade_id="t_trail",
+        )
+
+    def _agent_with_pos(self, pos: _OpenPosition, feat: dict | None = None):
+        # No _initialize(): the trail path needs only redis_ops + the config-derived
+        # k_trail/atr_key set in __init__, and we skip the heartbeat thread.
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._open_positions["BTC"] = pos
+        ops.string_set(hl_features("BTC"), json.dumps(feat or _feat()), ttl=None)
+        return agent, ops
+
+    def test_long_trail_ratchets_up(self):
+        # peak 51_000, atr 100, k_trail 3 -> level 50_700 > stop 50_010 -> advance.
+        pos = self._trailing_pos(Side.LONG, stop=50_010.0, peak=51_000.0)
+        agent, _ = self._agent_with_pos(pos)
+        agent._maybe_advance_trail(pos)
+        assert pos.stop_loss_px == pytest.approx(50_700.0)
+
+    def test_long_trail_never_decreases(self):
+        # peak only 50_100 -> level 49_800 < stop 50_010 -> no widening.
+        pos = self._trailing_pos(Side.LONG, stop=50_010.0, peak=50_100.0)
+        agent, _ = self._agent_with_pos(pos)
+        agent._maybe_advance_trail(pos)
+        assert pos.stop_loss_px == pytest.approx(50_010.0)
+
+    def test_short_trail_ratchets_down(self):
+        # peak (lowest) 49_000, atr 100, k 3 -> level 49_300 < stop 49_990 -> advance.
+        pos = self._trailing_pos(Side.SHORT, stop=49_990.0, peak=49_000.0)
+        agent, _ = self._agent_with_pos(pos)
+        agent._maybe_advance_trail(pos)
+        assert pos.stop_loss_px == pytest.approx(49_300.0)
+
+    def test_short_trail_never_increases(self):
+        # peak 49_900 -> level 50_200 > stop 49_990 -> not more favorable -> no move.
+        pos = self._trailing_pos(Side.SHORT, stop=49_990.0, peak=49_900.0)
+        agent, _ = self._agent_with_pos(pos)
+        agent._maybe_advance_trail(pos)
+        assert pos.stop_loss_px == pytest.approx(49_990.0)
+
+    def test_missing_atr_no_advance_no_crash(self):
+        pos = self._trailing_pos(Side.LONG, stop=50_010.0, peak=51_000.0)
+        # Features WITHOUT atr_1m -> failure-safe: stop untouched, no exception.
+        agent, _ = self._agent_with_pos(pos, feat={"mark_px": 51_000.0, "oracle_px": 51_000.0})
+        agent._maybe_advance_trail(pos)
+        assert pos.stop_loss_px == pytest.approx(50_010.0)
+
+    def test_trail_no_op_when_not_trailing(self):
+        pos = self._trailing_pos(Side.LONG, stop=50_010.0, peak=51_000.0)
+        pos.lifecycle = TradeLifecycle.ACTIVE
+        agent, _ = self._agent_with_pos(pos)
+        agent._maybe_advance_trail(pos)
+        assert pos.stop_loss_px == pytest.approx(50_010.0)
+
+    def test_breakeven_to_trail_handoff_advances_over_cycles(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="9500"), maxlen=1000)
+        agent.run_cycle()  # open LONG: stop 49_850, r_distance 150
+        entry = agent._open_positions["BTC"].entry_px
+        r = agent._open_positions["BTC"].r_distance
+        # +1R arms breakeven -> TRAILING (stop ~ entry + 0.1*atr); trail can't lift it yet.
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=entry + r)), ttl=None)
+        agent.run_cycle()
+        be_stop = agent._open_positions["BTC"].stop_loss_px
+        assert agent._open_positions["BTC"].lifecycle == TradeLifecycle.TRAILING
+        # Price runs to entry+1000 -> Chandelier lifts stop to peak - k_trail*atr = entry+700.
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=entry + 1000.0)), ttl=None)
+        agent.run_cycle()
+        trailed = agent._open_positions["BTC"].stop_loss_px
+        assert trailed > be_stop
+        assert trailed == pytest.approx(entry + 700.0)
+        # Pull back above the trailed stop -> ratchet holds (no widening).
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=entry + 800.0)), ttl=None)
+        agent.run_cycle()
+        assert agent._open_positions["BTC"].stop_loss_px == pytest.approx(entry + 700.0)
 
 
 class TestStopHitExit:

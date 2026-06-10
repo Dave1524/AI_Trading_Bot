@@ -72,15 +72,23 @@ class TestWarmupGuard:
 
 
 class TestTrending:
-    def test_rising_ema_high_adx_is_trending(self):
+    def test_high_adx_flat_ema_is_trending(self):
+        # ADX-only contract: a high ADX classifies TRENDING immediately, and a FLAT
+        # ema20_15m across consecutive calls must NOT drop it back to RANGE. This is
+        # the live steady-state (ADX 75, EMA flat between 15m closes) the old
+        # rising-EMA gate mislabelled — pinning the 0.3 confidence-floor symptom.
         classifier = RegimeClassifier(_config())
-        # First call establishes the EMA slope baseline (prev is None -> not trend yet).
-        first = classifier.classify(_features(adx=35.0, atr_bps=2.0, ema=100.0))
-        assert first.regime in (REGIME_RANGE, REGIME_TRENDING)
-        # Second call with a rising EMA and high ADX confirms the trend.
-        second = classifier.classify(_features(adx=35.0, atr_bps=2.0, ema=101.0))
+        first = classifier.classify(_features(adx=75.0, atr_bps=2.0, ema=100.0))
+        assert first.regime == REGIME_TRENDING
+        second = classifier.classify(_features(adx=75.0, atr_bps=2.0, ema=100.0))
         assert second.regime == REGIME_TRENDING
-        assert second.adx == pytest.approx(35.0)
+        assert second.adx == pytest.approx(75.0)
+
+    def test_adx_just_above_threshold_is_trending(self):
+        decision = RegimeClassifier(_config()).classify(
+            _features(adx=35.0, atr_bps=2.0, ema=100.0)
+        )
+        assert decision.regime == REGIME_TRENDING
 
 
 class TestRange:

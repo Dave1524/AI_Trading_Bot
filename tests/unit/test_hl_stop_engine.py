@@ -183,6 +183,49 @@ class TestComputeStopPlan:
         assert isinstance(plan, StopPlan)
 
 
+class TestMinAtrFloor:
+    """Bug 3: a warmup/too-fine ATR must not place the stop inside the noise band."""
+
+    def test_warmup_atr_floored_to_min_pct(self):
+        # entry 1640, atr 0.18, k_trend 2.5 -> k*atr = 0.45 pt (~0.028%, inside spread).
+        # Floor at min_atr_pct (default 0.0010): 1640 * 0.0010 = 1.64 pt.
+        plan = compute_stop_plan(1640.0, "LONG", {"atr_1m": 0.18}, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.stop_distance == pytest.approx(1.64)
+        assert plan.stop_px == pytest.approx(1640.0 - 1.64)
+
+    def test_normal_atr_above_floor_unchanged(self):
+        # entry 100, atr 2, k 2.5 -> 5.0 pt >> floor (0.10) -> floor inert.
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.stop_distance == pytest.approx(2.5 * ATR)
+
+    def test_floor_does_not_resurrect_zero_atr(self):
+        assert compute_stop_plan(1640.0, "LONG", {"atr_1m": 0.0}, _regime("TRENDING"), _cfg()) is None
+
+    def test_floor_does_not_resurrect_none_atr(self):
+        assert compute_stop_plan(1640.0, "LONG", {"atr_1m": None}, _regime("TRENDING"), _cfg()) is None
+
+    def test_floored_long_stop_below_entry(self):
+        plan = compute_stop_plan(1640.0, "LONG", {"atr_1m": 0.18}, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.stop_px < 1640.0
+
+    def test_floored_short_stop_above_entry(self):
+        plan = compute_stop_plan(1640.0, "SHORT", {"atr_1m": 0.18}, _regime("RANGE"), _cfg())
+        assert plan is not None
+        assert plan.stop_px > 1640.0
+        assert plan.stop_distance == pytest.approx(1.64)
+
+    def test_custom_min_atr_pct_raises_floor(self):
+        # 50 bps floor: 1640 * 0.005 = 8.2 pt; k*atr (0.45) floored up to 8.2.
+        plan = compute_stop_plan(
+            1640.0, "LONG", {"atr_1m": 0.18}, _regime("TRENDING"), _cfg(min_atr_pct=0.005)
+        )
+        assert plan is not None
+        assert plan.stop_distance == pytest.approx(8.2)
+
+
 class TestBuildContextWithStop:
     def _plan(self) -> StopPlan:
         plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg())

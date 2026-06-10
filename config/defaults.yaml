@@ -250,6 +250,7 @@ hyperliquid:
       k_atr_volatile: 3.0       # [VERIFY] wider to survive noise; signals size reduction (Story 03/05)
       structure_buffer_pct: 0.001  # place structure stop 0.1% beyond key_level
       atr_key: "atr_1m"         # feature-snapshot ATR key (atr_1m | atr_5m | atr_15m)
+      min_atr_pct: 0.0010       # floor: stop distance >= 0.10% of entry (10 bps) so a warmup/too-fine ATR can't place a sub-noise stop (Bug 3). Operator alt: set atr_key=atr_5m for a coarser base.
     sizing:                     # SPEC-009 S4.3 — fractional-Kelly CAP infrastructure (disabled until data gate)
       fractional_kelly_enabled: false  # cap is infinity (off) until kelly_min_trades of history exist
       fractional_kelly_fraction: 0.25  # quarter-Kelly default (0.25-0.5); applied as a ceiling only

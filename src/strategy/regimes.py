@@ -25,8 +25,6 @@ class RegimeFilter:
         self._adx_range_max: float = float(config.get("adx_range_max", 20.0))
         self._spread_bps_lockout: float = float(config.get("spread_bps_lockout", 20.0))
         self._vol_lockout_atr_bps: float = float(config.get("vol_lockout_atr_bps", 100.0))
-        # Internal state for 15m EMA(20) slope tracking
-        self._prev_ema20_15m: float | None = None
 
     def volatility_lockout(self, features: dict) -> bool:
         """Return True when trading must halt due to high volatility or wide spread.
@@ -55,32 +53,21 @@ class RegimeFilter:
     def is_trend(self, features: dict) -> bool:
         """Return True when the market is in a trend regime.
 
-        Conditions:
-          - adx_1m > adx_trend_min  (NOTE: using adx_1m as proxy for 15m ADX)
-          - ema20_15m slope > 0 (current > previous call's value)
+        Trend detection is ADX-only: ``adx_1m > adx_trend_min``. An earlier version
+        also required a strictly rising 15m EMA(20) slope, but ``ema20_15m`` only
+        changes when a 15m bar closes (~once per 15 classifier cycles), so the slope
+        read exactly 0 — and this gate read False — on 14 of every 15 ticks. That
+        mislabelled strong trends (live BTC at ADX 75) as RANGE and handed them the
+        tight range stop. ADX alone is the Wilder trend signal; the dead zone between
+        ``adx_range_max`` and ``adx_trend_min`` falls through to RANGE (conservative).
 
-        Returns False if adx_1m or ema20_15m is None (warmup guard).
-        Updates _prev_ema20_15m on every call.
+        Returns False if adx_1m is None (warmup guard).
         """
         # NOTE: using adx_1m as proxy for 15m ADX — adx_15m not computed by OnlineFeatureEngine (HL-PR-06 gap)
         adx = features.get("adx_1m")
-        ema20_15m = features.get("ema20_15m")
-
-        # Update slope tracker regardless of return value
-        prev = self._prev_ema20_15m
-        self._prev_ema20_15m = ema20_15m
-
-        if adx is None or ema20_15m is None:
+        if adx is None:
             return False
-
-        if adx <= self._adx_trend_min:
-            return False
-
-        # Slope check: need a previous value to compare
-        if prev is None:
-            return False
-
-        return ema20_15m > prev
+        return adx > self._adx_trend_min
 
     def is_range(self, features: dict) -> bool:
         """Return True when the market is in a low-directional (range) regime.
