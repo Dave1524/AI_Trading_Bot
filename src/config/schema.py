@@ -58,6 +58,23 @@ class LearningConfig:
     per_setup_weights_enabled: bool = True
     cost_model_slippage_validation_enabled: bool = True
     cost_model_slippage_tolerance_pct: float = 20.0
+    # Story 243: champion/challenger shadow evaluation. challenger_enabled is the
+    # master switch — OFF by default so the champion keeps updating directly
+    # (existing behavior). When ON, a qualifying weight update is staged as a
+    # challenger and only promoted to champion after it wins out-of-sample with
+    # statistical significance, written through the Story 242 provenance path.
+    challenger_enabled: bool = False
+    challenger_min_samples: int = 30
+    challenger_significance_alpha: float = 0.05
+    # Story 244: drift/regime gate on learner adaptation. gate_enabled keeps the
+    # machinery active with permissive defaults (thresholds disabled, regime-change
+    # pause off) so normal paper operation is unchanged; a malformed regime payload
+    # always fails safe (pause). Operators tighten thresholds for live readiness.
+    gate_enabled: bool = True
+    gate_action: str = "pause"  # pause | revert (revert uses the Story 242 rollback path)
+    gate_min_regime_confidence: float = 0.0  # pause when regime confidence below this (0 = off)
+    gate_drift_atr_pct_threshold: float = 0.0  # pause on |atr_pct - reference| within a regime (0 = off)
+    gate_pause_on_regime_change: bool = False  # pause when active regime != last-update regime
 
 
 @dataclass

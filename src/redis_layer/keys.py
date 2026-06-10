@@ -73,6 +73,39 @@ def learner_health() -> str:
     return "learner:health"
 
 
+def learner_challenger_current() -> str:
+    """JSON string: the staged challenger weight set under shadow evaluation (Story 243).
+
+    Shape: {challenger_id, weights, champion_weights, regime, staged_after_ts,
+    staged_after_trade_id, staged_at, sampled_opportunity_ids}. Absent = no active
+    challenger. Never read by the executor/strategist — champion stays
+    learner:weights:current. Promotion writes the champion through the Story 242
+    provenance path and clears this key.
+    """
+    return "learner:challenger:current"
+
+
+def learner_challenger_evaluations() -> str:
+    """List of JSON entries: paired shadow samples + promotion/rejection decisions
+    (Story 243). Each entry has a "type" field (sample | promotion | rejection).
+    Capped to the most recent entries. Durable evidence mirror; SQLite is the
+    queryable source of truth.
+    """
+    return "learner:challenger:evaluations"
+
+
+def learner_gate_state() -> str:
+    """JSON string: learner drift/regime gate state (Story 244).
+
+    Shape: {status, reason, regime, drift_score, ts, action, ref_regime,
+    ref_atr_pct}. status in ok|pause|revert. Written by MetaLearnerAgent before
+    any weight mutation; read by the dashboard for operator visibility. The gate
+    only blocks LEARNING — it never touches deterministic risk caps, circuit
+    breakers, stale-data halt, or kill switches.
+    """
+    return "learner:gate:state"
+
+
 def system_health(agent_name: str) -> str:
     return f"system:health:{agent_name}"
 
@@ -342,6 +375,9 @@ KEY_REGISTRY: dict[str, str] = {
     "paper:position:{market_id}": "hash",
     "ta:calibration:{market_id}": "hash",
     "learner:weights:per_setup:{setup_id}": "hash",
+    "learner:challenger:current": "string",
+    "learner:challenger:evaluations": "list",
+    "learner:gate:state": "string",
     "latency:events": "stream",
     "risk:events": "sorted_set",
     "system:metrics:llm_calls": "stream",

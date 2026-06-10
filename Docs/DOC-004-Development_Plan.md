@@ -820,3 +820,20 @@ Updated after each session.
 - New interfaces: `RegimeFilter.is_trend` (ADX-only; sig unchanged), `stop_engine._floor_atr_distance` + `min_atr_pct` config key, `hl_executor_agent._maybe_advance_trail`/`_update_peak_mark`/`_trail_chandelier_level`/`_is_more_favorable_stop`/`_read_atr_for_trail` + `_OpenPosition.peak_mark_px`, `k_trail` reuse.
 - Tests added: `test_hl_strategies.py` (is_trend ADX-only parametrize + flat-EMA steady-state), `test_hl_regime_classifier.py::TestTrending` (high-ADX flat-EMA → TRENDING), `test_hl_stop_engine.py::TestMinAtrFloor` (7), `test_hl_executor_lifecycle.py::TestTrailingStop` (7: LONG/SHORT ratchet + no-widen, missing-ATR, not-trailing no-op, breakeven→trail handoff).
 - Operational: Bug 1 takes effect only after restarting `python scripts/run_hl.py` (classifier reloads on restart). Live re-check: `redis-cli get hl:regime:current:BTC` should read TRENDING at high ADX; watch an open winner's `stop_loss_px` advance in `hl:executor:positions`.
+
+### [2026-06-10] — Champion/challenger shadow evaluation (Story 243) — Track: Polymarket learner
+- Spec: Notion Sprint 4 / Story 243 (depends on Story 242 provenance)
+- Files created: `src/learner/evaluation/{__init__,shadow_sample,comparison,significance,store}.py`, `tests/unit/test_challenger_evaluation.py`, `tests/unit/test_challenger_shadow_agent.py`, `Docs/Champion-Challenger-Shadow-Evaluation.md`
+- Files modified: `src/agents/learner_agent.py` (stage/sample/promote behind `challenger_enabled`), `src/redis_layer/keys.py` (+2 keys), `src/config/schema.py` + `config/defaults.yaml` (challenger config), `src/storage/schema.py` (challenger_shadow_samples + challenger_decisions tables), `tests/unit/test_redis_keys.py`
+- New interfaces: `evaluate_promotion`, `paired_sign_test`, `compare_pair`, `decide`, `ChallengerStore`, `ActiveChallenger`, `ShadowSample`, `PromotionDecision`
+- Tests added: 15 engine/store + 7 agent (staging freezes champion, OOS sample recorded w/o writing current, insufficient/significant/non-significant gate, promotion via Story 242 provenance, idempotent rerun, disabled keeps direct write)
+- Conservative by default (`challenger_enabled=false`); promotion writes the champion only through the Story 242 provenance path.
+
+### [2026-06-10] — Drift/regime gate + live-cutover preflight (Story 244) — Track: Shared safety
+- Spec: Notion Sprint 4 / Story 244 (depends on Story 243 evidence; HL RegimeClassifier path)
+- Files created: `src/learner/gating.py`, `src/learner/live_cutover.py`, `scripts/live_cutover_preflight.py`, `tests/unit/test_learner_gate.py`, `tests/unit/test_live_cutover_preflight.py`, `Docs/Live-Cutover-Procedure.md`
+- Files modified: `src/agents/learner_agent.py` (gate before weight mutation; pause/revert), `src/redis_layer/keys.py` (+`learner:gate:state`), `src/config/schema.py` + `config/defaults.yaml` (gate config), `src/dashboard_api/routes/learner.py` (`/api/learner/gate`, `/api/learner/cutover/preflight`)
+- New interfaces: `evaluate_gate`, `GateState`, `evaluate_live_cutover_preflight`, `CutoverPreflight`, `CutoverCheck`, `GET /api/learner/gate`, `GET /api/learner/cutover/preflight`
+- Tests added: 13 gate (pure pause/revert/drift/malformed + agent pause-skips-update, revert-restores-via-provenance, malformed fail-safe, dashboard route) + 10 preflight (refuse w/o 243 evidence, stale/kill/breaker/stale-approval blockers, cleared path, redis fallback)
+- SAFETY: `executor.paper_mode` stays `true`; NO live order path shipped. Cutover is a documented, preflight-locked operator procedure. Deterministic risk/kill/stale paths are never gated or learnable.
+- Verified: `make test` 2300 passed / 1 skipped; `make test-hl` 1036 passed; `make lint` clean for all new/changed files.

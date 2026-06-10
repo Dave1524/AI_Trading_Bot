@@ -39,6 +39,16 @@ learning:
   per_setup_weights_enabled: true
   cost_model_slippage_validation_enabled: true
   cost_model_slippage_tolerance_pct: 20.0
+  # Story 243: champion/challenger shadow evaluation (conservative, paper-friendly).
+  challenger_enabled: false           # OFF: champion updates directly (existing behavior). ON: stage + significance-gate promotion.
+  challenger_min_samples: 30          # min paired out-of-sample shadow samples before a promotion can pass
+  challenger_significance_alpha: 0.05 # one-sided paired sign-test alpha for promotion
+  # Story 244: drift/regime gate on learner adaptation (machinery on, thresholds permissive).
+  gate_enabled: true                  # malformed regime payload always fails safe (pause); thresholds below are off by default
+  gate_action: pause                  # pause | revert (revert restores prior weights via the Story 242 rollback path)
+  gate_min_regime_confidence: 0.0     # pause when regime confidence below this (0 = disabled)
+  gate_drift_atr_pct_threshold: 0.0   # pause on within-regime atr_pct drift above this (0 = disabled)
+  gate_pause_on_regime_change: false  # pause when the active regime differs from the last-update regime
 
 system:
   cycle_interval_sec: 300              # 5-minute decision cycle

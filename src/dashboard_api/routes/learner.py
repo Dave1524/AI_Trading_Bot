@@ -2,13 +2,14 @@
 
 import json
 import logging
+import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 
 from config.loader import load_config
 from redis_layer.client import RedisClient
-from redis_layer.keys import learner_health, learner_weights_current
+from redis_layer.keys import learner_gate_state, learner_health, learner_weights_current
 from redis_layer.operations import RedisOperations
 from storage.database import DatabaseManager
 
@@ -89,3 +90,36 @@ def get_learner() -> dict[str, Any]:
         "weights": weights_data or {"ta": "1.0", "narrative": "0.0", "learner": "0.0"},
         "health": health,
     }
+
+
+@router.get("/learner/gate")
+def get_gate_state() -> dict[str, Any]:
+    """Return the learner drift/regime gate state (Story 244) for operator visibility."""
+    try:
+        ops = _get_redis_ops()
+        raw = ops.string_get(learner_gate_state())
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Redis unavailable: {e}")
+    if not raw:
+        return {"status": "unknown", "reason": "no_gate_state_yet"}
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {"status": "unknown", "reason": "unparseable_gate_state"}
+
+
+@router.get("/learner/cutover/preflight")
+def get_cutover_preflight() -> dict[str, Any]:
+    """Run the read-only live-cutover preflight (Story 244). Never flips paper_mode."""
+    from learner.live_cutover import evaluate_live_cutover_preflight
+
+    try:
+        config = load_config()
+        client = RedisClient(config.redis)
+        client.connect()
+        ops = RedisOperations(client)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Redis unavailable: {e}")
+    storage_db = _open_weight_history_db()
+    preflight = evaluate_live_cutover_preflight(ops, config, storage_db, now=time.time())
+    return preflight.to_dict()

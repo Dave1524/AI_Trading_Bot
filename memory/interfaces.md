@@ -1758,3 +1758,32 @@ Pure, rule-based stop calculator (stdlib + typing only; no Redis, no `contracts`
 ## src/agents/hl_executor_agent.py — Chandelier trail (TRAILING now ratchets)  [2026-06-10 — HL stop/regime bug cluster]
 - `_OpenPosition.peak_mark_px: float` — favorable extreme since entry (seeded at `entry_px`; LONG max, SHORT min), updated every manage cycle by `_update_peak_mark(pos, mark)`.
 - `_maybe_advance_trail(pos)` — wired into `_manage_one` after `_maybe_move_breakeven`; active only when `lifecycle == TRAILING`. Recomputes `chandelier_level(peak_mark_px, atr, k_trail, side)` each cycle and ratchets `stop_loss_px` ONLY when more favorable (`_is_more_favorable_stop`: higher LONG / lower SHORT) — never widens, never crosses back through breakeven. On advance: `_replace_stop` + `_update_trade_log_lifecycle`. `_read_atr_for_trail(symbol)` reads the live ATR from `hl:features` using the stop engine's `atr_key`; missing/≤0 ATR ⇒ no advance, no crash. `k_trail` (default 3.0) from `target_planner_config()`; trail `atr_key` from `stop_engine_config()`. Fixes "TRAILING parked at breakeven" (open profit unprotected).
+
+## src/learner/evaluation/ — champion/challenger shadow evaluation  [2026-06-10 — Story 243]
+Pure comparison + significance + a storage adapter. The challenger never reaches the executor; promotion writes the champion through the Story 242 provenance path. Off unless `learning.challenger_enabled`.
+- `ShadowSample(opportunity_id, market_id, regime, setup_id, ts, champion_id, challenger_id, champion_decision, champion_confidence, challenger_decision, challenger_confidence, outcome, pnl_pct, comparison)` — frozen dataclass; `to_dict`/`from_dict`. Comparison constants `COMPARISON_CHALLENGER_BETTER|CHAMPION_BETTER|TIE`.
+- `WeightDecision(decision, confidence, direction)`; `decide(weights, ta_signal, narrative_signal, min_confidence_threshold) → WeightDecision` (reuses `executor.fusion.fuse_signal`); `compare_pair(champion, challenger, pnl_pct) → str` (realized-score win/loss agreement).
+- `paired_sign_test(challenger_wins, champion_wins) → float` (one-sided exact-binomial p over discordant pairs); `evaluate_promotion(samples, *, min_samples, alpha, challenger_id="", regime=None) → PromotionDecision` (action ∈ promote|discard|await_more_samples; PnL is evidence only).
+- `PromotionDecision(promote, action, reason, n_samples, n_discordant, challenger_wins, champion_wins, ties, p_value, alpha, champion_mean_pnl, challenger_mean_pnl, challenger_id, regime, window_first_ts, window_last_ts)` → `to_dict`.
+- `ActiveChallenger(challenger_id, weights, champion_weights, regime, staged_after_ts, staged_after_trade_id, staged_at, champion_id, provenance, sampled_opportunity_ids)` → `to_json`/`from_json`.
+- `ChallengerStore(redis_ops, storage_db=None, max_evaluations=500)` — `stage_challenger(active)`, `get_active_challenger() → ActiveChallenger|None`, `clear_challenger()`, `record_sample(active, sample, now) → bool` (idempotent on `(challenger_id, opportunity_id)`), `get_samples(challenger_id) → list[ShadowSample]` (SQLite first, Redis fallback), `record_decision(decision, entry_type, now)`. Entry types `ENTRY_SAMPLE|ENTRY_PROMOTION|ENTRY_REJECTION`. SQLite tables `challenger_shadow_samples` (UNIQUE(challenger_id, opportunity_id)) + `challenger_decisions`.
+
+## src/learner/gating.py — drift/regime gate on learner adaptation  [2026-06-10 — Story 244]
+Pure guard evaluated before any weight mutation. Pause (keep weights) or revert (Story 242 path). Fail-safe: present-but-malformed regime payload always pauses; absent key proceeds (legacy aggregate path). Never touches deterministic risk/kill/stale paths.
+- `GateState(status, reason, regime, drift_score, action, ref_regime=None, ref_atr_pct=None, ts=0.0)` — `is_blocking` property; `to_json`/`from_json`. status ∈ `ok|pause|revert`.
+- `evaluate_gate(raw_regime: str|None, reference: GateState|None, config) → GateState` — checks (in order) malformed→pause, low confidence (`gate_min_regime_confidence`), regime change (`gate_pause_on_regime_change`), within-regime atr drift (`gate_drift_atr_pct_threshold`); else ok and advances the reference. Action from `gate_action` (pause|revert).
+
+## src/learner/live_cutover.py — read-only paper→live preflight  [2026-06-10 — Story 244]
+Never flips `paper_mode`, never places an order. Refuses unless Story 243 promotion evidence exists and safety state is clean.
+- `CutoverCheck(name, passed, detail, required=True)` → `to_dict`; `CutoverPreflight(cleared, checks, blockers, ts)` → `to_dict`.
+- `evaluate_live_cutover_preflight(redis_ops, config, storage_db=None, *, now) → CutoverPreflight` — required checks: `challenger_promotion_evidence`, `data_not_stale`, `hl_kill_switch_clear`, `hl_circuit_breaker_clear`, `no_stale_paper_approval` (no `risk:portfolio` approved + no open `paper:position:*`), `min_size_configured`; informational `paper_mode_currently_on`.
+
+## src/agents/learner_agent.py — challenger + gate wiring  [2026-06-10 — Stories 243/244]
+- `MetaLearnerAgent.run_cycle()` order: frozen-check → circuit-breaker revert (deterministic) → `_adaptation_gated(...)` (Story 244; pause/revert + writes `learner:gate:state`) → `compute_weight_update` → Story 243 challenger branch when `challenger_enabled` (stage/sample/promote, returns) else the existing direct write. `self._challenger_store: ChallengerStore` built in `__init__`.
+
+## src/dashboard_api/routes/learner.py — gate + preflight visibility  [2026-06-10 — Story 244]
+- `GET /api/learner/gate → dict` — parsed `learner:gate:state` (or `{status: unknown}`).
+- `GET /api/learner/cutover/preflight → dict` — read-only `CutoverPreflight.to_dict()`.
+
+## src/redis_layer/keys.py — challenger + gate keys  [2026-06-10 — Stories 243/244]
+- `learner_challenger_current() → "learner:challenger:current"` (string/JSON), `learner_challenger_evaluations() → "learner:challenger:evaluations"` (list), `learner_gate_state() → "learner:gate:state"` (string/JSON). All in `KEY_REGISTRY` (count 55→58).

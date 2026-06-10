@@ -138,12 +138,88 @@ CREATE TABLE IF NOT EXISTS learner_weight_history (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     ts            REAL NOT NULL,
     weights_json  TEXT NOT NULL,
-    trigger       TEXT NOT NULL DEFAULT 'weight_update'
+    trigger       TEXT NOT NULL DEFAULT 'weight_update',
+    update_id     TEXT,
+    regime        TEXT,
+    previous_weights_json TEXT,
+    window_first_trade_id TEXT,
+    window_last_trade_id TEXT,
+    window_first_ts REAL,
+    window_last_ts REAL,
+    trade_count INTEGER,
+    train_count INTEGER,
+    holdout_count INTEGER,
+    train_win_rate REAL,
+    holdout_win_rate REAL,
+    baseline_win_rate REAL
 );
 """
 
 LEARNER_WEIGHT_HISTORY_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_learner_wh_ts ON learner_weight_history(ts);",
+    "CREATE INDEX IF NOT EXISTS idx_learner_wh_update_id ON learner_weight_history(update_id);",
+]
+
+# Champion/challenger shadow evaluation (Story 243). Paired out-of-sample samples
+# and the durable promotion/rejection ledger. UNIQUE(challenger_id, opportunity_id)
+# makes sample recording idempotent so a re-run never double-counts an opportunity.
+CHALLENGER_SHADOW_SAMPLES_TABLE = """
+CREATE TABLE IF NOT EXISTS challenger_shadow_samples (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    challenger_id         TEXT NOT NULL,
+    opportunity_id        TEXT NOT NULL,
+    market_id             TEXT,
+    regime                TEXT,
+    setup_id              TEXT,
+    ts                    REAL NOT NULL,
+    champion_id           TEXT,
+    champion_decision     INTEGER NOT NULL DEFAULT 0,
+    champion_confidence   REAL,
+    challenger_decision   INTEGER NOT NULL DEFAULT 0,
+    challenger_confidence REAL,
+    outcome               TEXT,
+    pnl_pct               REAL,
+    comparison            TEXT NOT NULL,
+    created_at            REAL NOT NULL,
+    UNIQUE(challenger_id, opportunity_id)
+);
+"""
+
+CHALLENGER_SHADOW_SAMPLES_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_challenger_samples_cid ON challenger_shadow_samples(challenger_id);",
+    "CREATE INDEX IF NOT EXISTS idx_challenger_samples_ts ON challenger_shadow_samples(ts);",
+    "CREATE INDEX IF NOT EXISTS idx_challenger_samples_regime ON challenger_shadow_samples(regime);",
+]
+
+CHALLENGER_DECISIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS challenger_decisions (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    challenger_id       TEXT NOT NULL,
+    regime              TEXT,
+    entry_type          TEXT NOT NULL,
+    action              TEXT NOT NULL,
+    reason              TEXT NOT NULL,
+    promote             INTEGER NOT NULL DEFAULT 0,
+    n_samples           INTEGER NOT NULL,
+    n_discordant        INTEGER NOT NULL,
+    challenger_wins     INTEGER NOT NULL,
+    champion_wins       INTEGER NOT NULL,
+    ties                INTEGER NOT NULL,
+    p_value             REAL,
+    alpha               REAL,
+    champion_mean_pnl   REAL,
+    challenger_mean_pnl REAL,
+    window_first_ts     REAL,
+    window_last_ts      REAL,
+    ts                  REAL NOT NULL,
+    created_at          REAL NOT NULL
+);
+"""
+
+CHALLENGER_DECISIONS_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_challenger_decisions_cid ON challenger_decisions(challenger_id);",
+    "CREATE INDEX IF NOT EXISTS idx_challenger_decisions_ts ON challenger_decisions(ts);",
+    "CREATE INDEX IF NOT EXISTS idx_challenger_decisions_type ON challenger_decisions(entry_type);",
 ]
 
 HYPOTHESIS_OUTCOMES_TABLE = """
@@ -210,6 +286,8 @@ ALL_TABLES = [
     REGIME_HISTORY_TABLE,
     LATENCY_EVENTS_TABLE,
     LEARNER_WEIGHT_HISTORY_TABLE,
+    CHALLENGER_SHADOW_SAMPLES_TABLE,
+    CHALLENGER_DECISIONS_TABLE,
     HYPOTHESIS_OUTCOMES_TABLE,
     HL_TRADE_JOURNAL_TABLE,
 ]
@@ -220,6 +298,8 @@ ALL_INDEXES = (
     + REGIME_HISTORY_INDEXES
     + LATENCY_EVENTS_INDEXES
     + LEARNER_WEIGHT_HISTORY_INDEXES
+    + CHALLENGER_SHADOW_SAMPLES_INDEXES
+    + CHALLENGER_DECISIONS_INDEXES
     + HYPOTHESIS_OUTCOMES_INDEXES
     + HL_TRADE_JOURNAL_INDEXES
 )
@@ -284,4 +364,29 @@ TRADES_MIGRATIONS = [
     ("hypothesis_ids", "ALTER TABLE trades ADD COLUMN hypothesis_ids TEXT"),
     ("narrative_bias", "ALTER TABLE trades ADD COLUMN narrative_bias REAL"),
     ("learner_weights_snapshot", "ALTER TABLE trades ADD COLUMN learner_weights_snapshot TEXT"),
+]
+
+LEARNER_WEIGHT_HISTORY_MIGRATIONS = [
+    ("update_id", "ALTER TABLE learner_weight_history ADD COLUMN update_id TEXT"),
+    ("regime", "ALTER TABLE learner_weight_history ADD COLUMN regime TEXT"),
+    (
+        "previous_weights_json",
+        "ALTER TABLE learner_weight_history ADD COLUMN previous_weights_json TEXT",
+    ),
+    (
+        "window_first_trade_id",
+        "ALTER TABLE learner_weight_history ADD COLUMN window_first_trade_id TEXT",
+    ),
+    (
+        "window_last_trade_id",
+        "ALTER TABLE learner_weight_history ADD COLUMN window_last_trade_id TEXT",
+    ),
+    ("window_first_ts", "ALTER TABLE learner_weight_history ADD COLUMN window_first_ts REAL"),
+    ("window_last_ts", "ALTER TABLE learner_weight_history ADD COLUMN window_last_ts REAL"),
+    ("trade_count", "ALTER TABLE learner_weight_history ADD COLUMN trade_count INTEGER"),
+    ("train_count", "ALTER TABLE learner_weight_history ADD COLUMN train_count INTEGER"),
+    ("holdout_count", "ALTER TABLE learner_weight_history ADD COLUMN holdout_count INTEGER"),
+    ("train_win_rate", "ALTER TABLE learner_weight_history ADD COLUMN train_win_rate REAL"),
+    ("holdout_win_rate", "ALTER TABLE learner_weight_history ADD COLUMN holdout_win_rate REAL"),
+    ("baseline_win_rate", "ALTER TABLE learner_weight_history ADD COLUMN baseline_win_rate REAL"),
 ]

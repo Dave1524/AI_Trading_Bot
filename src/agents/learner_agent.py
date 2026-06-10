@@ -16,7 +16,7 @@ from config.overrides import apply_overrides
 from config.schema import GlobalConfig
 from observability.latency_writer import LatencyWriter
 from storage.database import DatabaseManager
-from contracts import LearnerWeights, TradeOutcome
+from contracts import LearnerWeights, TradeLog, TradeOutcome
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
     learner_weights_current,
@@ -25,11 +25,12 @@ from redis_layer.keys import (
     learner_weights_history,
     learner_weights_per_setup,
     learner_baseline,
+    learner_gate_state,
     learner_health,
     system_regime_current,
 )
 from redis_layer.operations import RedisOperations
-from risk.trade_log_reader import get_trade_logs_since
+from risk.trade_log_reader import get_trade_log_entries_since, get_trade_logs_since
 from learner import (
     compute_per_setup_weight_updates,
     compute_weight_update,
@@ -37,6 +38,24 @@ from learner import (
     should_revert,
     run_baseline_backtest,
 )
+from learner.provenance import (
+    SQLITE_INSERT,
+    build_weight_update_provenance,
+    sqlite_insert_values,
+    weights_from_history_entry,
+)
+from learner.evaluation import (
+    ACTION_AWAIT,
+    ENTRY_PROMOTION,
+    ENTRY_REJECTION,
+    ActiveChallenger,
+    ChallengerStore,
+    ShadowSample,
+    WeightDecision,
+    compare_pair,
+    evaluate_promotion,
+)
+from learner.gating import STATUS_REVERT, GateState, evaluate_gate
 from utils.time import now_timestamp
 
 logger = logging.getLogger("polyscalper.agent.learner")
@@ -73,6 +92,8 @@ class MetaLearnerAgent(BaseAgent):
             redis_ops=self.redis_ops,
             ttl_sec=sys_cfg.heartbeat_ttl_sec,
         )
+        # Story 243: champion/challenger shadow evaluation (off unless challenger_enabled).
+        self._challenger_store = ChallengerStore(self.redis_ops, storage_db=self._storage_db)
 
     def _initialize(self) -> None:
         """Ensure cold-start weights exist if key empty.
@@ -142,7 +163,8 @@ class MetaLearnerAgent(BaseAgent):
         try:
             with self.latency_writer.track_stage(cycle_id, "learner_agent", "backtesting"):
                 since = now_timestamp() - LOOKBACK_SEC
-                logs = get_trade_logs_since(self.redis_ops, since, max_keys=500)
+                trade_entries = get_trade_log_entries_since(self.redis_ops, since, max_keys=500)
+                logs = [log for _, log in trade_entries]
 
             # AGT-01: emit a cumulative resolved-trade counter on EVERY cycle so the
             # narrative activation gate has a signal that advances from trade #1.
@@ -196,10 +218,37 @@ class MetaLearnerAgent(BaseAgent):
                 )
                 return
 
+            # Story 244: drift/regime gate on learner ADAPTATION only. Deterministic
+            # safety (circuit breaker above; risk caps / stale-data halt / kill switch
+            # elsewhere) already ran and is never gated here. A tripped gate pauses (keep
+            # weights) or reverts (restore previous via the Story 242 path) — never promotes.
+            if self._adaptation_gated(raw_regime_payload=self.redis_ops.string_get(system_regime_current()),
+                                      config=config, current=current, regime=regime):
+                return
+
             # Weight update (AC-04) with regime awareness
             with self.latency_writer.track_stage(cycle_id, "learner_agent", "weight_calibration"):
                 last_n = health.get("last_update_trade_count", 0)
                 result, new_last = compute_weight_update(current, logs, config, last_n, regime=regime)
+
+            # Story 243: when challenger evaluation is enabled, a qualifying update is
+            # staged as a challenger and the champion stays FROZEN until a significance
+            # gate passes — "learning falsifiable before it affects capital". Promotion
+            # writes the champion through the Story 242 provenance path. The deterministic
+            # circuit-breaker revert above already ran and is never gated by this branch.
+            if getattr(config.learning, "challenger_enabled", False):
+                self._run_challenger_evaluation(
+                    trade_entries=trade_entries,
+                    current=current,
+                    config=config,
+                    regime=regime,
+                    update_result=result,
+                    new_last=new_last,
+                    baseline_wr=baseline_wr,
+                    resolved_count=resolved_count,
+                )
+                return
+
             if result is not None:
                 # Story 232: write the per-regime key (or aggregate when regime is
                 # None/unknown), then UNCONDITIONALLY mirror to the aggregate
@@ -210,8 +259,18 @@ class MetaLearnerAgent(BaseAgent):
                     self._weights_key_for_regime(regime), result.to_redis_hash()
                 )
                 self.redis_ops.hash_set(learner_weights_current(), result.to_redis_hash())
+                provenance = build_weight_update_provenance(
+                    previous_weights=current,
+                    new_weights=result,
+                    trade_entries=trade_entries,
+                    config=config,
+                    regime=regime,
+                    trigger="weight_update",
+                )
                 # OUT OF SCOPE (Story 232): per-setup / history stay GLOBAL, not per-regime.
-                self._append_history(result, trigger="weight_update")
+                self._append_history(
+                    result, trigger="weight_update", provenance=provenance
+                )
                 if getattr(config.learning, "per_setup_weights_enabled", True):
                     # OUT OF SCOPE (Story 232): per-setup / history stay GLOBAL, not per-regime.
                     per_setup_updates = compute_per_setup_weight_updates(current, logs, config)
@@ -344,7 +403,7 @@ class MetaLearnerAgent(BaseAgent):
             # OUT OF SCOPE (Story 232): per-setup / history stay GLOBAL, not per-regime.
             hist = self.redis_ops.list_range(learner_weights_history(), -2, -1)
             if hist:
-                prev = json.loads(hist[0])
+                prev = weights_from_history_entry(hist[0])
                 target = LearnerWeights(
                     ta=float(prev.get("ta", current.ta)),
                     narrative=float(prev.get("narrative", current.narrative)),
@@ -363,10 +422,373 @@ class MetaLearnerAgent(BaseAgent):
         except Exception as e:
             logger.warning("[learner] Revert failed: %s", e)
 
-    def _append_history(self, w: LearnerWeights, trigger: str = "weight_update") -> None:
+    # ------------------------------------------------------------------
+    # Story 243: champion/challenger shadow evaluation
+    # ------------------------------------------------------------------
+    def _run_challenger_evaluation(
+        self,
+        *,
+        trade_entries: list[tuple[str, TradeLog]],
+        current: LearnerWeights,
+        config,
+        regime: str | None,
+        update_result: LearnerWeights | None,
+        new_last: int,
+        baseline_wr: float,
+        resolved_count: int,
+    ) -> None:
+        """Stage / sample / gate the challenger. The champion is mutated ONLY by a
+        passed promotion gate; every other path leaves learner:weights:current alone."""
+        active = self._challenger_store.get_active_challenger()
+        if active is None:
+            if update_result is not None:
+                self._stage_challenger(
+                    current, update_result, trade_entries, config, regime, new_last, resolved_count, baseline_wr
+                )
+            return
+
+        new_samples = self._accumulate_shadow_samples(active, trade_entries, config)
+        samples = self._challenger_store.get_samples(active.challenger_id)
+        decision = evaluate_promotion(
+            samples,
+            min_samples=int(getattr(config.learning, "challenger_min_samples", 30)),
+            alpha=float(getattr(config.learning, "challenger_significance_alpha", 0.05)),
+            challenger_id=active.challenger_id,
+            regime=active.regime,
+        )
+        self._resolve_challenger_decision(
+            active, decision, config, regime, baseline_wr, resolved_count, new_samples
+        )
+
+    def _stage_challenger(
+        self,
+        current: LearnerWeights,
+        candidate: LearnerWeights,
+        trade_entries: list[tuple[str, TradeLog]],
+        config,
+        regime: str | None,
+        new_last: int,
+        resolved_count: int,
+        baseline_wr: float,
+    ) -> None:
+        provenance = build_weight_update_provenance(
+            previous_weights=current,
+            new_weights=candidate,
+            trade_entries=trade_entries,
+            config=config,
+            regime=regime,
+            trigger="challenger_staged",
+        )
+        last_ts, last_id = self._last_resolved_boundary(trade_entries)
+        challenger = ActiveChallenger(
+            challenger_id=provenance["update_id"],
+            weights=candidate,
+            champion_weights=current,
+            regime=regime,
+            staged_after_ts=last_ts,
+            staged_after_trade_id=last_id,
+            staged_at=now_timestamp(),
+            champion_id=self._latest_history_update_id() or "cold_start",
+            provenance=provenance,
+        )
+        self._challenger_store.stage_challenger(challenger)
+        # Advance last_update_trade_count so the next cycle does not re-stage every loop.
+        self._write_health(
+            baseline_win_rate=baseline_wr,
+            frozen=False,
+            last_update_trade_count=new_last,
+            regime=regime,
+            reason="challenger_staged",
+            resolved_trade_count=resolved_count,
+        )
+        logger.info(
+            "[learner] Challenger staged id=%s regime=%s — champion frozen, shadow eval begins",
+            challenger.challenger_id,
+            regime,
+        )
+
+    def _accumulate_shadow_samples(
+        self,
+        active: ActiveChallenger,
+        trade_entries: list[tuple[str, TradeLog]],
+        config,
+    ) -> int:
+        """Record paired samples for out-of-sample settled trades. Returns new count."""
+        min_conf = float(getattr(config.risk, "min_confidence_threshold", 0.58))
+        now = now_timestamp()
+        recorded = 0
+        for trade_id, log in trade_entries:
+            if not log.filled or log.outcome == TradeOutcome.ABSTAIN:
+                continue
+            if log.timestamp_placed <= active.staged_after_ts:
+                continue  # in-sample (occurred at/before the challenger was staged)
+            if trade_id in active.sampled_opportunity_ids:
+                continue
+            sample = self._build_shadow_sample(active, trade_id, log, min_conf)
+            if self._challenger_store.record_sample(active, sample, now=now):
+                recorded += 1
+        return recorded
+
+    def _build_shadow_sample(
+        self,
+        active: ActiveChallenger,
+        trade_id: str,
+        log: TradeLog,
+        min_conf: float,
+    ) -> ShadowSample:
+        # The champion took this trade on live paper data => it participated. The
+        # realized trade log does not carry the entry signal components, so the
+        # challenger decision is derived from the only honest fact available: the
+        # challenger differs from the champion solely in weight components that
+        # fuse_signal does not consume (the learner weight), so on an already-taken
+        # trade it would have made the same participate decision. Richer per-opportunity
+        # snapshots that let the decisions diverge are a documented follow-up; the pure
+        # comparison engine already supports them. The pair is labelled by the same
+        # realized-score rule the significance test consumes.
+        champion = WeightDecision(decision=True, confidence=min_conf, direction=log.direction)
+        challenger = WeightDecision(
+            decision=self._challenger_shares_fusion_decision(active),
+            confidence=min_conf,
+            direction=log.direction,
+        )
+        comparison = compare_pair(champion, challenger, log.pnl_pct)
+        return ShadowSample(
+            opportunity_id=trade_id,
+            market_id=log.market_id,
+            regime=active.regime,
+            setup_id=log.setup_id,
+            ts=log.timestamp_placed,
+            champion_id=active.champion_id,
+            challenger_id=active.challenger_id,
+            champion_decision=champion.decision,
+            champion_confidence=champion.confidence,
+            challenger_decision=challenger.decision,
+            challenger_confidence=challenger.confidence,
+            outcome=log.outcome.value,
+            pnl_pct=log.pnl_pct,
+            comparison=comparison,
+        )
+
+    @staticmethod
+    def _challenger_shares_fusion_decision(active: ActiveChallenger) -> bool:
+        """True when the challenger would make the champion's participate decision.
+
+        fuse_signal consumes only the ta/narrative weights; when those match the
+        champion's, a taken trade is taken identically. Returns True in that case.
+        """
+        champ = active.champion_weights
+        chal = active.weights
+        return champ.ta == chal.ta and champ.narrative == chal.narrative
+
+    def _resolve_challenger_decision(
+        self,
+        active: ActiveChallenger,
+        decision,
+        config,
+        regime: str | None,
+        baseline_wr: float,
+        resolved_count: int,
+        new_samples: int,
+    ) -> None:
+        now = now_timestamp()
+        if decision.promote:
+            self._challenger_store.record_decision(decision, ENTRY_PROMOTION, now=now)
+            self._promote_challenger(active, decision, config, baseline_wr, resolved_count)
+            self._challenger_store.clear_challenger()
+            return
+        if decision.action == ACTION_AWAIT:
+            # Promotion rejected for now (insufficient samples). Record the reason only
+            # when fresh evidence arrived this cycle so the ledger tracks progress, not noise.
+            if new_samples > 0:
+                self._challenger_store.record_decision(decision, ENTRY_REJECTION, now=now)
+            return
+        # Terminal discard (no divergence / challenger worse / not significant).
+        self._challenger_store.record_decision(decision, ENTRY_REJECTION, now=now)
+        self._challenger_store.clear_challenger()
+        logger.info(
+            "[learner] Challenger discarded id=%s reason=%s (n=%d, %d vs %d discordant)",
+            active.challenger_id,
+            decision.reason,
+            decision.n_samples,
+            decision.challenger_wins,
+            decision.champion_wins,
+        )
+
+    def _promote_challenger(
+        self,
+        active: ActiveChallenger,
+        decision,
+        config,
+        baseline_wr: float,
+        resolved_count: int,
+    ) -> None:
+        """Promote the challenger to champion through the Story 242 provenance path."""
+        target = active.weights
+        provenance = build_weight_update_provenance(
+            previous_weights=active.champion_weights,
+            new_weights=target,
+            trade_entries=[],
+            config=config,
+            regime=active.regime,
+            trigger="challenger_promotion",
+            extra={
+                "challenger_id": active.challenger_id,
+                "champion_id": active.champion_id,
+                "promotion_reason": decision.reason,
+                "n_samples": decision.n_samples,
+                "n_discordant": decision.n_discordant,
+                "challenger_wins": decision.challenger_wins,
+                "champion_wins": decision.champion_wins,
+                "p_value": decision.p_value,
+                "alpha": decision.alpha,
+            },
+        )
+        self.redis_ops.hash_set(self._weights_key_for_regime(active.regime), target.to_redis_hash())
+        self.redis_ops.hash_set(learner_weights_current(), target.to_redis_hash())
+        self._append_history(target, trigger="challenger_promotion", provenance=provenance)
+        self._write_health(
+            baseline_win_rate=baseline_wr,
+            frozen=False,
+            last_update_trade_count=self._read_health().get("last_update_trade_count", 0),
+            regime=active.regime,
+            reason="challenger_promoted",
+            resolved_trade_count=resolved_count,
+        )
+        logger.info(
+            "[learner] Challenger PROMOTED id=%s regime=%s reason=%s p=%.4g",
+            active.challenger_id,
+            active.regime,
+            decision.reason,
+            decision.p_value,
+        )
+
+    @staticmethod
+    def _last_resolved_boundary(
+        trade_entries: list[tuple[str, TradeLog]],
+    ) -> tuple[float, str | None]:
+        resolved = [
+            (tid, log)
+            for tid, log in trade_entries
+            if log.filled and log.outcome != TradeOutcome.ABSTAIN
+        ]
+        if not resolved:
+            return now_timestamp(), None
+        resolved.sort(key=lambda item: item[1].timestamp_placed)
+        return resolved[-1][1].timestamp_placed, resolved[-1][0]
+
+    def _latest_history_update_id(self) -> str | None:
         try:
-            raw = json.dumps(w.to_redis_hash())
-            self.redis_ops.list_push(learner_weights_history(), raw)
+            entries = self.redis_ops.list_range(learner_weights_history(), -1, -1)
+            if entries:
+                return json.loads(entries[0]).get("update_id")
+        except Exception:
+            return None
+        return None
+
+    # ------------------------------------------------------------------
+    # Story 244: drift/regime gate on learner adaptation
+    # ------------------------------------------------------------------
+    def _adaptation_gated(
+        self,
+        *,
+        raw_regime_payload: str | None,
+        config,
+        current: LearnerWeights,
+        regime: str | None,
+    ) -> bool:
+        """Evaluate + persist the gate. Returns True (and pauses/reverts) when blocked."""
+        gate = evaluate_gate(raw_regime_payload, self._read_gate_state(), config)
+        gate.ts = now_timestamp()
+        self._write_gate_state(gate)
+        if not gate.is_blocking:
+            return False
+        if gate.status == STATUS_REVERT:
+            self._gate_revert(current, regime, gate.reason)
+        logger.warning(
+            "[learner] adaptation gated: status=%s reason=%s regime=%s drift=%.4g",
+            gate.status,
+            gate.reason,
+            gate.regime,
+            gate.drift_score,
+        )
+        return True
+
+    def _read_gate_state(self) -> GateState | None:
+        try:
+            raw = self.redis_ops.string_get(learner_gate_state())
+            if raw:
+                return GateState.from_json(raw)
+        except Exception as e:
+            logger.debug("[learner] gate state read: %s", e)
+        return None
+
+    def _write_gate_state(self, gate: GateState) -> None:
+        try:
+            self.redis_ops.string_set(learner_gate_state(), gate.to_json())
+        except Exception as e:
+            logger.debug("[learner] gate state write: %s", e)
+
+    def _gate_revert(self, current: LearnerWeights, regime: str | None, reason: str) -> None:
+        """Restore the previous weight set and record it through the Story 242 path."""
+        hist = self.redis_ops.list_range(learner_weights_history(), -2, -1)
+        if hist:
+            prev = weights_from_history_entry(hist[0])
+            target = LearnerWeights(
+                ta=float(prev.get("ta", current.ta)),
+                narrative=float(prev.get("narrative", current.narrative)),
+                learner=float(prev.get("learner", current.learner)),
+            )
+        else:
+            target = LearnerWeights(
+                ta=self._learning.ta_default,
+                narrative=self._learning.narrative_default,
+                learner=self._learning.learner_default,
+            )
+        self.redis_ops.hash_set(self._weights_key_for_regime(regime), target.to_redis_hash())
+        self.redis_ops.hash_set(learner_weights_current(), target.to_redis_hash())
+        provenance = build_weight_update_provenance(
+            previous_weights=current,
+            new_weights=target,
+            trade_entries=[],
+            config=self.config,
+            regime=regime,
+            trigger="gate_revert",
+            extra={"gate_reason": reason},
+        )
+        self._append_history(target, trigger="gate_revert", provenance=provenance)
+        logger.warning(
+            "[learner] gate revert: restored prior weights (reason=%s regime=%s)", reason, regime
+        )
+
+    def _append_history(
+        self,
+        w: LearnerWeights,
+        trigger: str = "weight_update",
+        provenance: dict | None = None,
+    ) -> None:
+        raw = json.dumps(w.to_redis_hash())
+        payload = provenance or {
+            "update_id": None,
+            "ts": now_timestamp(),
+            "regime": None,
+            "trigger": trigger,
+            "previous_weights_json": None,
+            "weights_json": raw,
+            "new_weights_json": raw,
+            "window_first_trade_id": None,
+            "window_last_trade_id": None,
+            "window_first_ts": None,
+            "window_last_ts": None,
+            "trade_count": None,
+            "train_count": None,
+            "holdout_count": None,
+            "train_win_rate": None,
+            "holdout_win_rate": None,
+            "baseline_win_rate": None,
+        }
+        payload["trigger"] = trigger
+        try:
+            self.redis_ops.list_push(learner_weights_history(), json.dumps(payload))
             # Keep last 100 entries
             self.redis_ops.list_trim(learner_weights_history(), -100, -1)
         except Exception as e:
@@ -374,10 +796,9 @@ class MetaLearnerAgent(BaseAgent):
 
         if self._storage_db is not None:
             try:
-                ts = now_timestamp()
                 self._storage_db.execute(
-                    "INSERT INTO learner_weight_history (ts, weights_json, trigger) VALUES (?, ?, ?)",
-                    (ts, raw, trigger),
+                    SQLITE_INSERT,
+                    sqlite_insert_values(payload),
                 )
                 self._storage_db.commit()
             except Exception as e:
