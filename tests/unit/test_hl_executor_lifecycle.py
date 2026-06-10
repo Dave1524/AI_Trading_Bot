@@ -466,6 +466,84 @@ class TestStopExitAttribution:
         assert HLKillSwitch(ops).is_active() is False
 
 
+class TestExitFacts:
+    """Slice B (decision vocabulary): on close the trade-log hash must additionally
+    carry ``exit_ts`` (ms int), ``exit_px``, and ``realized_r`` (gross, from the real
+    stop distance). They are written at close because the hash's ``stop_loss_px`` is
+    the live (possibly trailed) stop, so realized R is not reconstructable later."""
+
+    def _open_long(self, ops, agent, ts: str) -> _OpenPosition:
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts=ts), maxlen=1000)
+        agent.run_cycle()
+        return agent._open_positions["BTC"]
+
+    def test_protective_stop_hit_writes_minus_one_r(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        pos = self._open_long(ops, agent, ts="7600")
+        tid, stop = pos.trade_id, pos.stop_loss_px
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=stop - 10)), ttl=None)
+        agent.run_cycle()
+        h = ops.hash_get(hl_trade_log(tid))
+        assert h["exit_reason"] == "stop_hit"
+        assert int(h["exit_ts"]) > 0
+        # Exit fills at the stop price (not the mark) — see _manage_active_trades.
+        assert float(h["exit_px"]) == pytest.approx(stop)
+        # Protective stop sits exactly 1R below entry -> realized -1.0R.
+        assert float(h["realized_r"]) == pytest.approx(-1.0, abs=1e-3)
+
+    def test_breakeven_stop_writes_positive_realized_r(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        pos = self._open_long(ops, agent, ts="7700")
+        tid, entry, r_dist = pos.trade_id, pos.entry_px, pos.r_distance
+        # +1R arms breakeven (stop -> entry + 0.1*ATR, lifecycle TRAILING).
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=entry + r_dist)), ttl=None)
+        agent.run_cycle()
+        moved = agent._open_positions["BTC"]
+        be_stop = moved.stop_loss_px
+        assert be_stop > entry
+        # Tick back through the breakeven stop while still in profit.
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=be_stop - 5)), ttl=None)
+        agent.run_cycle()
+        h = ops.hash_get(hl_trade_log(tid))
+        assert h["exit_reason"] == "breakeven_stop"
+        assert float(h["exit_px"]) == pytest.approx(be_stop)
+        assert float(h["realized_r"]) == pytest.approx((be_stop - entry) / r_dist, abs=1e-3)
+        assert float(h["realized_r"]) > 0
+
+    def test_reversal_close_writes_exit_facts(self):
+        client, ops = _redis()
+        agent = _agent(client)
+        pos = _OpenPosition(
+            symbol="BTC", side=Side.LONG, size=0.01, entry_px=50_000.0,
+            stop_loss_px=49_850.0, r_distance=150.0, trade_id="t_rev",
+        )
+        agent._open_positions["BTC"] = pos
+        agent._close_existing_for_reversal("BTC", 50_300.0)
+        h = ops.hash_get(hl_trade_log("t_rev"))
+        assert h["exit_reason"] == "reversal_signal"
+        assert int(h["exit_ts"]) > 0
+        assert float(h["exit_px"]) == pytest.approx(50_300.0)
+        assert float(h["realized_r"]) == pytest.approx((50_300.0 - 50_000.0) / 150.0, abs=1e-3)
+
+    def test_realized_r_is_zero_when_r_distance_unknown(self):
+        client, ops = _redis()
+        agent = _agent(client)
+        pos = _OpenPosition(
+            symbol="BTC", side=Side.LONG, size=0.01, entry_px=50_000.0,
+            stop_loss_px=0.0, r_distance=0.0, trade_id="t_zero",
+        )
+        agent._open_positions["BTC"] = pos
+        agent._close_position("BTC", 50_100.0, "flatten", "manual")
+        h = ops.hash_get(hl_trade_log("t_zero"))
+        assert h["realized_r"] == "0"
+        assert float(h["exit_px"]) == pytest.approx(50_100.0)
+
+
 class TestTakeProfit:
     """Follow-up: with targets populated (risk agent wires compute_target_plan), the
     executor places a TP trigger and exits on a target hit."""

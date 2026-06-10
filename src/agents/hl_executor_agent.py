@@ -441,7 +441,9 @@ class HLExecutorAgent(BaseAgent):
         self._realize_pnl(pos, fill_px)
         self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
         self._close_journal_entry(sym, exit_px=fill_px, exit_reason="reversal_signal")
-        self._update_trade_log_exit(pos.trade_id, "reversal_signal", "")
+        self._update_trade_log_exit(
+            pos.trade_id, "reversal_signal", "", fill_px, self._realized_r_str(pos, fill_px)
+        )
         del self._open_positions[sym]
         self._last_exit_ts[sym] = time.time()
 
@@ -732,6 +734,7 @@ class HLExecutorAgent(BaseAgent):
         if pos is None:
             return
         trade_id = pos.trade_id
+        realized_r = self._realized_r_str(pos, exit_px)
         self._realize_pnl(pos, exit_px)
         self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
         self._close_journal_entry(sym, exit_px=exit_px, exit_reason=exit_reason)
@@ -739,7 +742,7 @@ class HLExecutorAgent(BaseAgent):
         self._last_exit_ts[sym] = time.time()
         if self._circuit_breaker is not None:
             self._circuit_breaker.record_flatten()
-        self._update_trade_log_exit(trade_id, exit_reason, flatten_reason)
+        self._update_trade_log_exit(trade_id, exit_reason, flatten_reason, exit_px, realized_r)
 
     def _flatten_position(self, sym: str, reason: str) -> None:
         """Market reduce-only flatten at the current mark. Fail-safe — never raises."""
@@ -837,8 +840,30 @@ class HLExecutorAgent(BaseAgent):
                 "[hl_executor] trade-log lifecycle update failed for %s", pos.trade_id, exc_info=True
             )
 
-    def _update_trade_log_exit(self, trade_id: str, exit_reason: str, flatten_reason: str) -> None:
-        """Merge the terminal lifecycle + exit/flatten reason onto the trade-log hash."""
+    def _realized_r_str(self, pos: _OpenPosition, exit_px: float) -> str:
+        """Gross R at close from the real stop distance; ``"0"`` when r_distance is unknown.
+
+        Computed at close because the trade-log hash's ``stop_loss_px`` is the live
+        (possibly trailed) stop — realized R cannot be reconstructed from it later.
+        """
+        if pos.r_distance <= 0:
+            return "0"
+        return f"{self._unrealized_r(pos, exit_px):.4f}"
+
+    def _update_trade_log_exit(
+        self,
+        trade_id: str,
+        exit_reason: str,
+        flatten_reason: str,
+        exit_px: float,
+        realized_r: str,
+    ) -> None:
+        """Merge the terminal lifecycle + exit facts onto the trade-log hash.
+
+        ``exit_ts`` (ms), ``exit_px`` and ``realized_r`` are additive and written at
+        close — the event log projects them so a take-profit / stop / flatten shows up
+        as an exit row with its R outcome.
+        """
         if not trade_id:
             return
         try:
@@ -848,6 +873,9 @@ class HLExecutorAgent(BaseAgent):
                     "lifecycle_state": TradeLifecycle.FULL_EXIT.value,
                     "exit_reason": exit_reason,
                     "flatten_reason": flatten_reason or "",
+                    "exit_ts": str(int(time.time() * 1000)),
+                    "exit_px": str(exit_px),
+                    "realized_r": realized_r,
                 },
             )
         except Exception:

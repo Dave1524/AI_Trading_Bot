@@ -139,7 +139,11 @@ export const hlEventLogEntrySchema = z.object({
   timestamp: z.number(),
   kind: z.union([
     z.literal('signal'),
-    z.literal('fill'),
+    z.literal('entry'),
+    z.literal('exit'),
+    z.literal('protect'),
+    z.literal('reject'),
+    z.literal('suppress'),
     z.literal('order'),
     z.literal('system'),
   ]),
@@ -152,6 +156,7 @@ export const hlEventLogEntrySchema = z.object({
   title: z.string(),
   detail: z.string(),
   status: z.string().nullable(),
+  reasonCode: z.string().nullable(),
 })
 
 export const hlCircuitBreakerSchema = z.object({

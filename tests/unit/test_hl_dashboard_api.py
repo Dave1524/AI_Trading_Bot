@@ -194,6 +194,33 @@ def test_hl_bootstrap_normalizes_snapshot(redis_ops):
     assert data["systemStatus"]["automationStatus"] == "active"
 
 
+def test_hl_bootstrap_event_log_includes_exit_event_and_marker(redis_ops):
+    """A closed trade surfaces as an exit row + chart marker through build_snapshot
+    (shared by /hl/bootstrap and the /hl/stream SSE) — the original report was a
+    +0.216R take-profit that never appeared in the event log."""
+    _seed_hl_data(redis_ops)
+    redis_ops.hash_set(
+        "hl:trade_log:hl_BTC_closed",
+        {
+            "trade_id": "hl_BTC_closed", "symbol": "BTC", "side": "BUY", "size": "0.1",
+            "fill_px": "65200", "filled_ts": "1710000050.0",
+            "exit_reason": "target_hit", "lifecycle_state": "FULL_EXIT",
+            "exit_ts": "1710000120000", "exit_px": "65450", "realized_r": "0.2160",
+        },
+    )
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
+
+    client = TestClient(app)
+    data = client.get("/api/hl/bootstrap?symbol=BTC").json()
+
+    exits = [e for e in data["eventLog"] if e["kind"] == "exit"]
+    assert any(e["reasonCode"] == "exit.target_hit" for e in exits)
+    exit_event = next(e for e in exits if e["id"] == "exit-hl_BTC_closed")
+    assert exit_event["level"] == "success"
+    assert "+0.22R" in exit_event["detail"]
+    assert any(m["id"] == "exit-hl_BTC_closed" for m in data["chartMarkers"])
+
+
 def test_hl_market_candles_returns_filtered_timeframe(redis_ops):
     _seed_hl_data(redis_ops)
     _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo(candles=[]))

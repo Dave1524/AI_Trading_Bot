@@ -14,6 +14,12 @@ import time
 from typing import Any
 
 from dashboard_api.services.hl._safe import safe_float
+from domain.decision_vocabulary import (
+    EventLevel,
+    REASONS,
+    ReasonCode,
+    reason_code_for_exit,
+)
 
 
 def current_position(
@@ -88,6 +94,54 @@ def top_bar(
     }
 
 
+def _entry_event(trade: dict[str, Any]) -> dict[str, Any]:
+    """One entry-fill event per scanned trade (replaces the old ``fill`` kind)."""
+    meta = REASONS[ReasonCode.ENTRY_SIGNAL_FILL]
+    return {
+        "id": trade["tradeId"],
+        "timestamp": trade["timestamp"],
+        "kind": meta.kind.value,
+        "level": meta.level.value,
+        "title": f"{trade['side'].upper()} {meta.title}",
+        "detail": f"{trade['size']:.4f} @ {trade['fillPrice']:.2f}",
+        "status": trade.get("setupId"),
+        "reasonCode": ReasonCode.ENTRY_SIGNAL_FILL.value,
+    }
+
+
+def _exit_event(trade: dict[str, Any]) -> dict[str, Any] | None:
+    """One exit event per closed trade — omitted for open trades / unknown reasons."""
+    code = reason_code_for_exit(trade.get("exitReason") or "")
+    if code is None:
+        return None
+    meta = REASONS[code]
+    return {
+        "id": f"exit-{trade['tradeId']}",
+        "timestamp": trade.get("exitTs") or trade["timestamp"],
+        "kind": meta.kind.value,
+        "level": meta.level.value,
+        "title": f"{trade['side'].upper()} {meta.title}",
+        "detail": _exit_detail(trade),
+        "status": trade.get("lifecycleState"),
+        "reasonCode": code.value,
+    }
+
+
+def _exit_detail(trade: dict[str, Any]) -> str:
+    parts: list[str] = []
+    realized_r = trade.get("realizedR")
+    if realized_r is not None:
+        parts.append(f"{realized_r:+.2f}R")
+    size, exit_px = trade.get("size"), trade.get("exitPx")
+    if size is not None and exit_px is not None:
+        parts.append(f"{size:.4f} @ {exit_px:.2f}")
+    detail = " · ".join(parts)
+    flatten_reason = trade.get("flattenReason")
+    if flatten_reason:
+        return f"{detail} ({flatten_reason})" if detail else f"({flatten_reason})"
+    return detail
+
+
 def event_log(
     symbol: str,
     signals: dict[str, Any],
@@ -109,17 +163,10 @@ def event_log(
             }
         )
     for trade in trades[:8]:
-        events.append(
-            {
-                "id": trade["tradeId"],
-                "timestamp": trade["timestamp"],
-                "kind": "fill",
-                "level": "success",
-                "title": f"{trade['side'].upper()} fill",
-                "detail": f"{trade['size']:.4f} @ {trade['fillPrice']:.2f}",
-                "status": trade.get("setupId"),
-            }
-        )
+        events.append(_entry_event(trade))
+        exit_event = _exit_event(trade)
+        if exit_event is not None:
+            events.append(exit_event)
     for order in manual_orders[:8]:
         events.append(
             {
@@ -148,6 +195,30 @@ def event_log(
     return events[:20]
 
 
+def _marker_color(level: EventLevel) -> str:
+    if level == EventLevel.SUCCESS:
+        return "#00c853"
+    if level in (EventLevel.WARN, EventLevel.ERROR):
+        return "#ff5252"
+    return "#3b82f6"
+
+
+def _exit_marker(trade: dict[str, Any]) -> dict[str, Any] | None:
+    """Chart marker for a closed trade at its exit price/time (None if still open)."""
+    code = reason_code_for_exit(trade.get("exitReason") or "")
+    exit_ts, exit_px = trade.get("exitTs"), trade.get("exitPx")
+    if code is None or exit_ts is None or exit_px is None:
+        return None
+    meta = REASONS[code]
+    return {
+        "id": f"exit-{trade['tradeId']}",
+        "time": exit_ts,
+        "label": meta.title,
+        "text": f"{trade['size']:.4f} @ {exit_px:.2f}",
+        "color": _marker_color(meta.level),
+    }
+
+
 def chart_markers(
     trades: list[dict[str, Any]], manual_orders: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -162,6 +233,9 @@ def chart_markers(
                 "color": "#00c853" if trade["side"] in {"buy", "long"} else "#ff5252",
             }
         )
+        exit_marker = _exit_marker(trade)
+        if exit_marker is not None:
+            markers.append(exit_marker)
     for order in manual_orders[:20]:
         if order["status"] != "filled":
             continue

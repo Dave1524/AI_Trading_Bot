@@ -148,6 +148,7 @@ def scan_trade_logs(
         size = safe_float(data.get("size"))
         if fill_px is None or size is None:
             continue
+        exit_ts = safe_float(data.get("exit_ts"))
         trades.append(
             {
                 "tradeId": data.get("trade_id", key.removeprefix("hl:trade_log:")),
@@ -159,6 +160,14 @@ def scan_trade_logs(
                 "setupId": data.get("setup_id"),
                 "confidence": safe_float(data.get("confidence")),
                 "timestamp": int(timestamp * 1000),
+                # Exit facts (present only on closed trades) — the event-log / chart
+                # projection reads these off the trade dict, never the raw hash.
+                "exitReason": data.get("exit_reason") or None,
+                "lifecycleState": data.get("lifecycle_state") or None,
+                "exitTs": int(exit_ts) if exit_ts is not None else None,
+                "exitPx": safe_float(data.get("exit_px")),
+                "realizedR": safe_float(data.get("realized_r")),
+                "flattenReason": data.get("flatten_reason") or None,
             }
         )
     trades.sort(key=lambda item: item["timestamp"], reverse=True)

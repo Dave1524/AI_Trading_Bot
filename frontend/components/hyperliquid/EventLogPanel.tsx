@@ -9,7 +9,7 @@ type EventLogPanelProps = {
   className?: string
 }
 
-type StatusBadgeVariant = 'danger' | 'success' | 'neutral'
+type BadgeVariant = 'danger' | 'success' | 'warning' | 'neutral'
 
 export function EventLogPanel({ events, className }: EventLogPanelProps) {
   return (
@@ -28,7 +28,6 @@ export function EventLogPanel({ events, className }: EventLogPanelProps) {
 }
 
 function _EventRow({ event }: { event: HLEventLogEntry }) {
-  const statusBadgeVariant = _statusVariant(event)
   return (
     <div className="grid grid-cols-[auto_1fr] gap-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]/65 px-3 py-2">
       <div className="font-mono text-[11px] text-[var(--color-text-faint)]">
@@ -36,9 +35,12 @@ function _EventRow({ event }: { event: HLEventLogEntry }) {
       </div>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={_levelVariant(event.level)} title={event.reasonCode ?? undefined}>
+            {humanizeEnum(event.kind)}
+          </Badge>
           <span className="text-sm font-semibold">{event.title}</span>
           {event.status && (
-            <Badge variant={statusBadgeVariant} title={event.status}>
+            <Badge variant={_statusVariant(event)} title={event.status}>
               {humanizeEnum(event.status)}
             </Badge>
           )}
@@ -54,7 +56,14 @@ function _EventRow({ event }: { event: HLEventLogEntry }) {
   )
 }
 
-function _statusVariant(event: HLEventLogEntry): StatusBadgeVariant {
+function _levelVariant(level: HLEventLogEntry['level']): BadgeVariant {
+  if (level === 'error') return 'danger'
+  if (level === 'warn') return 'warning'
+  if (level === 'success') return 'success'
+  return 'neutral'
+}
+
+function _statusVariant(event: HLEventLogEntry): BadgeVariant {
   if (event.status === 'halted') return 'danger'
   if (event.level === 'error') return 'danger'
   if (event.level === 'success') return 'success'

@@ -235,6 +235,7 @@ const atomicCases: AtomicCase[] = [
       title: 'sig',
       detail: 'd',
       status: null,
+      reasonCode: null,
     },
     invalidFixture: {
       id: 'e1',

@@ -12,6 +12,7 @@ const _baseEvent: HLEventLogEntry = {
   title: 'Heartbeat',
   detail: 'OK',
   status: null,
+  reasonCode: null,
 }
 
 describe('EventLogPanel', () => {
@@ -44,5 +45,26 @@ describe('EventLogPanel', () => {
       />,
     )
     expect(screen.getByText(/circuit breaker tripped/i)).toBeInTheDocument()
+  })
+
+  it('renders a humanised kind chip beside each event title', () => {
+    render(
+      <EventLogPanel
+        events={[
+          { ..._baseEvent, kind: 'exit', title: 'LONG take-profit', level: 'success', reasonCode: 'exit.target_hit' },
+        ]}
+      />,
+    )
+    expect(screen.getByText('Exit')).toBeInTheDocument()
+    expect(screen.getByText('LONG take-profit')).toBeInTheDocument()
+  })
+
+  it('exposes the raw reason code as the kind chip tooltip', () => {
+    render(
+      <EventLogPanel
+        events={[{ ..._baseEvent, kind: 'exit', level: 'success', reasonCode: 'exit.target_hit' }]}
+      />,
+    )
+    expect(screen.getByText('Exit')).toHaveAttribute('title', 'exit.target_hit')
   })
 })

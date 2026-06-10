@@ -69,11 +69,14 @@ class HLSignalSummary(BaseModel):
 class HLEventLogEntry(BaseModel):
     id: str
     timestamp: int
-    kind: Literal["signal", "fill", "order", "system"]
+    kind: Literal[
+        "signal", "entry", "exit", "protect", "reject", "suppress", "order", "system"
+    ]
     level: Literal["info", "success", "warn", "error"]
     title: str
     detail: str | None
     status: str | None
+    reasonCode: str | None = None
 
 
 class HLEventLogResponse(BaseModel):
