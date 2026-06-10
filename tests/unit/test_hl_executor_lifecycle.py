@@ -264,6 +264,24 @@ class TestBreakevenTrail:
         assert moved.stop_loss_px >= entry
         assert moved.lifecycle == TradeLifecycle.TRAILING
 
+    def test_trade_log_stop_loss_px_reflects_breakeven_move(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts="6100"), maxlen=1000)
+        agent.run_cycle()
+        pos = agent._open_positions["BTC"]
+        tid = pos.trade_id
+        entry_stop = float(ops.hash_get(hl_trade_log(tid))["stop_loss_px"])
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=pos.entry_px + pos.r_distance)), ttl=None)
+        agent.run_cycle()
+        moved = agent._open_positions["BTC"]
+        # The trade log must show the live (moved) stop, not the stale entry-time stop.
+        logged_stop = float(ops.hash_get(hl_trade_log(tid))["stop_loss_px"])
+        assert logged_stop == pytest.approx(moved.stop_loss_px)
+        assert logged_stop != entry_stop
+
 
 class TestStopHitExit:
     def test_stop_hit_closes_position_and_records(self, global_config):
@@ -278,6 +296,82 @@ class TestStopHitExit:
         ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=pos.stop_loss_px - 10)), ttl=None)
         agent.run_cycle()
         assert "BTC" not in agent._open_positions
+
+
+class TestStopExitAttribution:
+    """A protective-stop loss and a breakeven-stop flat-exit must NOT share the
+    same ``exit_reason``: the first is a real loss, the second is a profit-protective
+    exit that happens to reuse the stop-fill path. Conflating them mislabels winners
+    as stop-outs and (worse) lets a run of breakeven exits trip the loss breaker."""
+
+    def _open_long(self, ops, agent, ts: str):
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts=ts), maxlen=1000)
+        agent.run_cycle()
+        return agent._open_positions["BTC"]
+
+    def _move_to_breakeven(self, ops, agent, pos):
+        """Advance the mark +1R so the breakeven stop arms (lifecycle -> TRAILING)."""
+        ops.string_set(
+            hl_features("BTC"),
+            json.dumps(_feat(mark=pos.entry_px + pos.r_distance)),
+            ttl=None,
+        )
+        agent.run_cycle()
+        moved = agent._open_positions["BTC"]
+        assert moved.lifecycle == TradeLifecycle.TRAILING
+        return moved
+
+    def test_protective_stop_hit_labeled_stop_hit(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        pos = self._open_long(ops, agent, ts="7100")
+        tid = pos.trade_id
+        # Hit the original protective stop while still ACTIVE (a real loss).
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=pos.stop_loss_px - 10)), ttl=None)
+        agent.run_cycle()
+        assert ops.hash_get(hl_trade_log(tid))["exit_reason"] == "stop_hit"
+
+    def test_breakeven_stop_hit_labeled_breakeven_stop(self, global_config):
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        pos = self._open_long(ops, agent, ts="7200")
+        tid = pos.trade_id
+        moved = self._move_to_breakeven(ops, agent, pos)
+        # Tick back through the moved (breakeven) stop while still in profit.
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=moved.stop_loss_px - 5)), ttl=None)
+        agent.run_cycle()
+        assert "BTC" not in agent._open_positions
+        assert ops.hash_get(hl_trade_log(tid))["exit_reason"] == "breakeven_stop"
+
+    def test_protective_stop_hit_can_trip_kill_switch(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            load_config(), _hl_config(), client,
+            _risk_config(max_consecutive_stop_hits=1), capital_usd=10_000.0,
+        )
+        agent._initialize()
+        pos = self._open_long(ops, agent, ts="7300")
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=pos.stop_loss_px - 10)), ttl=None)
+        agent.run_cycle()
+        assert HLKillSwitch(ops).is_active() is True
+
+    def test_breakeven_stop_hit_does_not_trip_kill_switch(self, global_config):
+        client, ops = _redis()
+        agent = HLExecutorAgent(
+            load_config(), _hl_config(), client,
+            _risk_config(max_consecutive_stop_hits=1), capital_usd=10_000.0,
+        )
+        agent._initialize()
+        pos = self._open_long(ops, agent, ts="7400")
+        moved = self._move_to_breakeven(ops, agent, pos)
+        ops.string_set(hl_features("BTC"), json.dumps(_feat(mark=moved.stop_loss_px - 5)), ttl=None)
+        agent.run_cycle()
+        assert "BTC" not in agent._open_positions
+        # A breakeven exit is not a loss — it must never feed the stop-hit breaker.
+        assert HLKillSwitch(ops).is_active() is False
 
 
 class TestTakeProfit:

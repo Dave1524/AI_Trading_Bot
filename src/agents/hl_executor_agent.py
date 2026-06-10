@@ -608,7 +608,17 @@ class HLExecutorAgent(BaseAgent):
 
     def _on_stop_hit(self, pos: _OpenPosition, exit_px: float) -> None:
         sym = pos.symbol
-        self._close_position(sym, exit_px, "stop_hit", "")
+        # A stop hit in the TRAILING state is the breakeven stop (moved by
+        # _maybe_move_breakeven), not the original protective stop — i.e. a
+        # profit-protective exit, not a loss. Label it distinctly so the trade
+        # log / journal don't read a flat-to-green exit as a stop-out.
+        is_breakeven = pos.lifecycle == TradeLifecycle.TRAILING
+        self._close_position(sym, exit_px, "breakeven_stop" if is_breakeven else "stop_hit", "")
+        # Only genuine protective stop-outs feed the anomalous-stop-hit breaker
+        # (SPEC-009 S9.3). A run of breakeven exits is not a regime failure and
+        # must never halt trading.
+        if is_breakeven:
+            return
         if self._stop_hit_monitor is not None and self._stop_hit_monitor.record_stop_hit(sym):
             # Anomalous stop-hit burst (SPEC-009 S9.3) — halt all trading.
             if self._kill_switch is not None:
@@ -738,13 +748,19 @@ class HLExecutorAgent(BaseAgent):
             )
 
     def _update_trade_log_lifecycle(self, pos: _OpenPosition) -> None:
-        """Merge the protective-order ids + lifecycle state onto the trade-log hash."""
+        """Merge the protective-order ids + lifecycle state onto the trade-log hash.
+
+        Writes the live ``stop_loss_px`` so a breakeven/trailing move is reflected
+        in the trade log (and dashboard) — otherwise the log keeps showing the
+        entry-time stop and a breakeven exit looks like a far-away stop-out.
+        """
         if not pos.trade_id:
             return
         try:
             self.redis_ops.hash_set(
                 hl_trade_log(pos.trade_id),
                 {
+                    "stop_loss_px": str(pos.stop_loss_px),
                     "stop_order_id": pos.stop_order_id or "",
                     "tp_order_id": pos.tp_order_id or "",
                     "lifecycle_state": pos.lifecycle.value,
