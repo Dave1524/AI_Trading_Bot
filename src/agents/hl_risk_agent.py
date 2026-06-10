@@ -34,7 +34,9 @@ from redis_layer.keys import (
 )
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
+from risk.hl_no_trade_zone import no_trade_zone_reason
 from risk.hl_position_anomaly import is_size_anomalous
+from risk.hl_volatile_gate import volatile_regime_reason, volatile_regime_size_factor
 from risk.hl_sizing import compute_size, compute_size_from_stop
 from strategy.base import Signal
 from strategy.feedback import FEEDBACK_TTL_SEC
@@ -204,6 +206,39 @@ class HLRiskAgent(BaseAgent):
         except ValueError:
             side = Side.LONG
 
+        # DoopieCash no-trade-zone veto (interim, pre-M1): reject entries pinned at a
+        # Bollinger-band extreme — a LONG chasing the top, a SHORT chasing the bottom.
+        # Runs before sizing so a disqualified location wastes no stop/target compute.
+        nz_reason = no_trade_zone_reason(side, ref_px, features, self._risk_config)
+        if nz_reason is not None:
+            logger.info(
+                "[hl_risk] No-trade-zone veto symbol=%s setup=%s side=%s reason=%s",
+                symbol,
+                unified.setup_id,
+                side.value,
+                nz_reason,
+            )
+            self._write_feedback(symbol, nz_reason, float(unified.confidence))
+            self._metrics.increment("rejects_total")
+            return
+
+        # VOLATILE-regime gate: veto (or further size-reduce) entries when the
+        # RegimeClassifier labels this symbol VOLATILE. Runs before sizing so a
+        # disqualified regime wastes no stop/target compute. Fail-open: missing or
+        # unparseable regime key → regime_json is None → no gate fires.
+        regime_json = self._read_regime(symbol)
+        vr_reason = volatile_regime_reason(regime_json, self._risk_config)
+        if vr_reason is not None:
+            logger.info(
+                "[hl_risk] Volatile-regime veto symbol=%s setup=%s side=%s",
+                symbol,
+                unified.setup_id,
+                side.value,
+            )
+            self._write_feedback(symbol, vr_reason, float(unified.confidence))
+            self._metrics.increment("rejects_total")
+            return
+
         signal = Signal(
             symbol=unified.symbol,
             side=side,
@@ -217,6 +252,12 @@ class HLRiskAgent(BaseAgent):
         stop_plan = self._compute_stop_plan(symbol, signal, features)
         target_plan = self._compute_target_plan(signal, stop_plan, features)
         signal.size = self._size_signal(signal, stop_plan, atr)
+
+        # reduce mode: apply a further size multiplier on top of SPEC-009's
+        # wider stop — a gentler alternative to the hard veto for VOLATILE signals.
+        vr_factor = volatile_regime_size_factor(regime_json, self._risk_config)
+        if vr_factor is not None:
+            signal.size *= vr_factor
 
         self._metrics.increment("signals_total")
 

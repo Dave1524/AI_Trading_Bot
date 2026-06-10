@@ -45,4 +45,23 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # stop/target/flatten exits.
     "min_hold_sec": 30,
     "entry_cooldown_sec": 0,
+    # DoopieCash no-trade-zone down-payment (interim, pre-M1). Veto an entry pinned
+    # at a Bollinger-band extreme: a LONG with %B >= long_max, a SHORT with
+    # %B <= short_min, where %B = (price - bb_lower_1m) / (bb_upper_1m - bb_lower_1m).
+    # 0.70/0.30 blocks the top/bottom 30% of the band ("don't chase the extreme");
+    # tighten toward 0.50 for the full "longs below / shorts above the midpoint"
+    # rule, or set 1.0/0.0 to disable a side. Proxy for the daily-range 5-levels
+    # until a session-range feature lands (North Star M1). See risk/hl_no_trade_zone.py.
+    "no_trade_zone_enabled": True,
+    "no_trade_zone_long_max_pct_b": 0.70,
+    "no_trade_zone_short_min_pct_b": 0.30,
+    # VOLATILE-regime gate (fill-analysis driven — see brief fix-hl-volatile-regime-veto).
+    # veto   (default): hard-reject entries while regime == VOLATILE. Fill analysis of 27
+    #         trades shows VOLATILE is the net loser (−0.86R, 7 trades) even at SPEC-009's
+    #         half-size; the relative-vol spike misses the absolute ATR lockout.
+    # reduce: allow entry but multiply size by volatile_size_mult (default 0.5) on top of
+    #         SPEC-009's wider stop. Conservative choice if N=27 sample proves noisy.
+    # off:    disabled. Fail-open: missing or stale regime key → gate does not fire.
+    # Caveat: one −0.59R trade ≈ 70% of the VOLATILE bucket — confirm as trades accrue.
+    "volatile_regime_mode": "veto",
 }

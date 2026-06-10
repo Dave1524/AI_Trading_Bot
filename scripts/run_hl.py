@@ -53,6 +53,15 @@ _DEFAULT_RISK_CONFIG = {
     # entry_cooldown_sec (0 = off) optionally rate-caps re-entry after an exit.
     "min_hold_sec": 30,
     "entry_cooldown_sec": 0,
+    # DoopieCash no-trade-zone down-payment (interim, pre-M1) — see hl_default_risk_config.
+    # Veto a LONG with Bollinger %B >= long_max or a SHORT with %B <= short_min
+    # (%B on the 1m band). 0.70/0.30 blocks the top/bottom 30%; 0.50 = midpoint rule.
+    "no_trade_zone_enabled": True,
+    "no_trade_zone_long_max_pct_b": 0.70,
+    "no_trade_zone_short_min_pct_b": 0.30,
+    # VOLATILE-regime gate — see hl_default_risk_config.py for full commentary.
+    # veto (default) | reduce (apply volatile_size_mult further halving) | off.
+    "volatile_regime_mode": "veto",
 }
 
 _DEFAULT_STRATEGY_CONFIG = {

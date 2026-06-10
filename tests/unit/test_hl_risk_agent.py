@@ -527,6 +527,80 @@ class TestExecutorPausedVeto:
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
 
 
+class TestNoTradeZoneVeto:
+    """DoopieCash no-trade-zone down-payment — veto entries at a Bollinger %B extreme.
+
+    %B = (ref_px - bb_lower_1m) / (bb_upper_1m - bb_lower_1m); ref_px falls back to
+    mark_px (50_000). Band [49_000, 50_000] → %B 1.0 (top); [50_000, 53_000] → %B 0.0
+    (bottom); [49_000, 52_000] → %B 0.33 (mid). Default long_max 0.70 / short_min 0.30.
+    """
+
+    def _agent(self, client, **risk_overrides) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(**risk_overrides),
+            _strategy_config(),
+        )
+
+    def _publish(self, ops, side, bb_lower, bb_upper, exchange_ts=7001) -> None:
+        ops.string_set(
+            hl_features("BTC"),
+            json.dumps(_features(bb_lower_1m=bb_lower, bb_upper_1m=bb_upper)),
+            ttl=None,
+        )
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=side,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def test_long_at_band_top_vetoed_with_reason(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, no_trade_zone_enabled=True)
+        agent._initialize()
+        self._publish(ops, Side.LONG, bb_lower=49_000.0, bb_upper=50_000.0)  # %B 1.0
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "no_trade_zone_long_extended"
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_short_at_band_bottom_vetoed_with_reason(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, no_trade_zone_enabled=True)
+        agent._initialize()
+        self._publish(ops, Side.SHORT, bb_lower=50_000.0, bb_upper=53_000.0)  # %B 0.0
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "no_trade_zone_short_extended"
+
+    def test_mid_band_long_allowed(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, no_trade_zone_enabled=True)
+        agent._initialize()
+        self._publish(ops, Side.LONG, bb_lower=49_000.0, bb_upper=52_000.0)  # %B 0.33
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_disabled_gate_allows_band_top(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)  # knob absent → gate off by default
+        agent._initialize()
+        self._publish(ops, Side.LONG, bb_lower=49_000.0, bb_upper=50_000.0)  # %B 1.0
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+
 class TestPositionSizeAnomaly:
     """Story 222 — reject a proposed size > 3x the rolling median of approved sizes.
 
@@ -955,6 +1029,73 @@ class TestStory06GuardWiring:
             agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
         assert ops.hash_get(hl_risk_feedback("BTC")).get("reason") == "sector_heat_exceeded"
+
+
+class TestVolatileRegimeVeto:
+    """VOLATILE-regime gate — veto (or reduce) entries when RegimeClassifier labels VOLATILE."""
+
+    def _agent(self, client, **risk_overrides) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(**risk_overrides),
+            _strategy_config(),
+        )
+
+    def _publish(self, ops, exchange_ts: int = 8001) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def test_volatile_regime_vetoed_with_reason(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, volatile_regime_mode="veto")
+        agent._initialize()
+        ops.string_set(regime_current("BTC"), json.dumps({"regime": "VOLATILE"}), ttl=None)
+        self._publish(ops)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "volatile_regime_veto"
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_trending_regime_approved(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, volatile_regime_mode="veto")
+        agent._initialize()
+        ops.string_set(regime_current("BTC"), json.dumps({"regime": "TRENDING"}), ttl=None)
+        self._publish(ops, exchange_ts=8002)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_missing_regime_key_does_not_veto(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, volatile_regime_mode="veto")
+        agent._initialize()
+        # No regime key in Redis → fail-open → signal reaches approval.
+        self._publish(ops, exchange_ts=8003)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_mode_off_volatile_regime_still_approved(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client, volatile_regime_mode="off")
+        agent._initialize()
+        ops.string_set(regime_current("BTC"), json.dumps({"regime": "VOLATILE"}), ttl=None)
+        self._publish(ops, exchange_ts=8004)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 
 
 def test_track_boundary_no_contracts_in_hl_risk_agent():
