@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from './client'
+import { API_BASE, apiGet, apiPost } from './client'
 import {
   hlAccountResponseSchema,
   hlBootstrapResponseSchema,
@@ -14,8 +14,6 @@ import type {
   HLSnapshotResponse,
   HLTimeframe,
 } from '../schemas/hyperliquid'
-
-const API_BASE = '/api'
 
 export const getHLBootstrap = (symbol: string) =>
   apiGet(`/hl/bootstrap?${new URLSearchParams({ symbol })}`, hlBootstrapResponseSchema)

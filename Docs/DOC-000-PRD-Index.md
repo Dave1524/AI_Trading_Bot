@@ -25,6 +25,7 @@ Master index for project documentation. All core docs use the **DOC-XXX** number
 | — | [Architecture_Specs](Architecture_Specs/README.md) | SPEC-000 through SPEC-008 (agents, pipeline, infra) |
 | — | [Strategy_Specs](Strategy_Specs/README.md) | STRAT-001 through STRAT-005 (signal contract, playbook, metrics) |
 | — | [ADRs](ADRs/README.md) | Architecture Decision Records (ADR-001 … ADR-005) |
+| — | [Reference/DoopieCash-Method](Reference/DoopieCash-Method.md) | External trading-method reference (DoopieCash _Traden doe je zo!_) — encodable risk/stop/TP rules for exit-engine & risk work |
 
 ## Use When Writing Specs
 
