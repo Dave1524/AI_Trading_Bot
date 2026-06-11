@@ -140,12 +140,10 @@ def _prime_trend_regime(strategy, adx=30.0, ema20_15m_start=100.0):
 class TestTrendContinuationStrategy:
 
     def test_signal_long(self):
-        """Full trend conditions → Signal(side=LONG, setup_id='hl_trend_continuation')."""
+        """Bullish EMA cross + positive imbalance → LONG signal."""
         s = _make_trend_strategy()
-        _prime_trend_regime(s)
         result = s.on_bar(make_features(
             adx_1m=30.0,
-            ema20_15m=101.0,   # slope > 0
             ema9_5m=200.0,
             ema21_5m=190.0,
             l2_imbalance=0.3,
@@ -156,28 +154,50 @@ class TestTrendContinuationStrategy:
         assert result.setup_id == "hl_trend_continuation"
         assert result.confidence == pytest.approx(0.65)
 
-    @pytest.mark.parametrize(
-        ("prime_adx", "features_override"),
-        [
-            (5.0, {"adx_1m": 5.0, "ema20_15m": 101.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.3}),
-            (30.0, {"adx_1m": 30.0, "ema20_15m": 101.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.3, "spread_bps": 50.0}),
-            (30.0, {"adx_1m": 30.0, "ema20_15m": 101.0, "ema9_5m": 180.0, "ema21_5m": 190.0, "l2_imbalance": 0.3, "spread_bps": 5.0}),
-            (30.0, {"adx_1m": 30.0, "ema20_15m": 101.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.05, "spread_bps": 5.0}),
-        ],
-        ids=["regime_fail_low_adx", "lockout_wide_spread", "ema_bearish_no_crossover", "low_imbalance"],
-    )
-    def test_returns_none(self, prime_adx, features_override):
+    def test_signal_short(self):
+        """Bearish EMA cross + negative imbalance → SHORT signal."""
         s = _make_trend_strategy()
-        _prime_trend_regime(s, adx=prime_adx)
+        result = s.on_bar(make_features(
+            adx_1m=30.0,
+            ema9_5m=180.0,
+            ema21_5m=190.0,
+            l2_imbalance=-0.3,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.side == Side.SHORT
+        assert result.setup_id == "hl_trend_continuation"
+        assert result.confidence == pytest.approx(0.65)
+
+    @pytest.mark.parametrize(
+        "features_override",
+        [
+            {"adx_1m": 5.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.3},
+            {"adx_1m": 30.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.3, "spread_bps": 50.0},
+            {"adx_1m": 30.0, "ema9_5m": 180.0, "ema21_5m": 190.0, "l2_imbalance": 0.3, "spread_bps": 5.0},
+            {"adx_1m": 30.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": 0.05, "spread_bps": 5.0},
+            {"adx_1m": 30.0, "ema9_5m": 200.0, "ema21_5m": 200.0, "l2_imbalance": 0.3, "spread_bps": 5.0},
+            {"adx_1m": 30.0, "ema9_5m": 200.0, "ema21_5m": 190.0, "l2_imbalance": -0.3, "spread_bps": 5.0},
+            {"adx_1m": 30.0, "ema9_5m": 180.0, "ema21_5m": 190.0, "l2_imbalance": -0.05, "spread_bps": 5.0},
+        ],
+        ids=[
+            "regime_fail_low_adx",
+            "lockout_wide_spread",
+            "bearish_ema_positive_imbalance",
+            "bullish_ema_imbalance_too_low",
+            "equal_emas",
+            "bullish_ema_negative_imbalance",
+            "bearish_ema_imbalance_too_small",
+        ],
+    )
+    def test_returns_none(self, features_override):
+        s = _make_trend_strategy()
         assert s.on_bar(make_features(**features_override)) is None
 
     def test_metadata_populated(self):
-        """Signal metadata contains expected keys."""
         s = _make_trend_strategy()
-        _prime_trend_regime(s)
         result = s.on_bar(make_features(
             adx_1m=30.0,
-            ema20_15m=101.0,
             ema9_5m=200.0,
             ema21_5m=190.0,
             l2_imbalance=0.3,
