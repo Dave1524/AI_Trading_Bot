@@ -103,6 +103,7 @@ class BreakoutStrategy(BaseStrategy):
             size=self._default_size,
             confidence=self._confidence,
             setup_id=SETUP_ID,
+            management_profile=self.management_profile_for(SETUP_ID),
             metadata={
                 "atr_5m": atr_5m,
                 "rolling_mean_atr": round(rolling_mean, 6),

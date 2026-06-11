@@ -49,6 +49,10 @@ _DEFAULT_RISK_CONFIG = {
     "breakeven_at_r": 1.0,
     "max_consecutive_stop_hits": 5,
     "stop_hit_window_sec": 300,
+    # M0.3 restart survival — see hl_default_risk_config. The executor rebuilds
+    # open paper positions (tranche ladder + ratchet state) from
+    # hl:executor:positions on startup instead of orphaning them.
+    "rehydrate_positions": True,
     # Anti-churn whipsaw guards (mean-reversion churn fix) — see hl_default_risk_config.
     # Same-side re-fires are always suppressed; min_hold_sec blocks too-soon reversals;
     # entry_cooldown_sec (0 = off) optionally rate-caps re-entry after an exit.
@@ -89,6 +93,16 @@ _DEFAULT_STRATEGY_CONFIG = {
     # DOC-004 / SPEC-009 S9.2 note. 5 discriminates complete (5) from incomplete (<=3).
     "pre_trade_min_fields": 5,
     "pre_trade_blocking": True,
+    # North Star M0.5 — per-strategy management profile (stop style + TP split).
+    # DoopieCash mapping: mean-reversion + breakout bank fast (40/40/20 — counter-
+    # trend / retrace-prone), trend continuation rides a bigger runner (30/30/40).
+    # All use the M0.3 manual ratchet (stop → entry after TP1, → TP(k-1) after TPk).
+    # Remove an entry to revert that strategy to the legacy single-TP + trail engine.
+    "management_profiles": {
+        "hl_trend_continuation": {"stop_style": "ratchet", "tp_split": "30_30_40"},
+        "hl_mean_reversion": {"stop_style": "ratchet", "tp_split": "40_40_20"},
+        "hl_breakout": {"stop_style": "ratchet", "tp_split": "40_40_20"},
+    },
 }
 
 _DEFAULT_REGIME_CONFIG = {

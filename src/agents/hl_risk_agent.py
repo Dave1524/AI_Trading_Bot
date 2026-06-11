@@ -18,8 +18,10 @@ from agents.concerns import (
 from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from domain.types import Side
+from exits.management_profile import management_profile_from
 from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
+from exits.tp_split_policy import TPSplitPolicy
 from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
@@ -252,8 +254,14 @@ class HLRiskAgent(BaseAgent):
         )
         signal.price = ref_px
 
+        # M0.5: the strategy's declared exit profile rides the signal stream as
+        # JSON. Fail-safe parse — absent/garbage means the legacy engine default
+        # (single net TP + trail) at every downstream hop.
+        profile = management_profile_from(unified.management_profile or None)
         stop_plan = self._compute_stop_plan(symbol, signal, features)
-        target_plan = self._compute_target_plan(signal, stop_plan, features)
+        target_plan = self._compute_target_plan(
+            signal, stop_plan, features, tp_split=profile.tp_split if profile else None
+        )
         signal.size = self._size_signal(signal, stop_plan, atr)
 
         # reduce mode: apply a further size multiplier on top of SPEC-009's
@@ -273,6 +281,7 @@ class HLRiskAgent(BaseAgent):
             features=features,
             stop_plan=stop_plan,
             target_plan=target_plan,
+            management_profile=profile,
         )
         passed, pre_trade_score, block_reason = self._pre_trade_validator.validate(
             pre_trade_ctx
@@ -498,13 +507,18 @@ class HLRiskAgent(BaseAgent):
         return stop_plan.stop_distance * signal.size / r_dollar
 
     def _compute_target_plan(
-        self, signal: Signal, stop_plan: StopPlan | None, features: dict
+        self,
+        signal: Signal,
+        stop_plan: StopPlan | None,
+        features: dict,
+        tp_split: TPSplitPolicy | None = None,
     ) -> TargetPlan | None:
         """Net-of-costs take-profit plan (SPEC-009 S5); None on VOLATILE/warmup/expectancy-fail.
 
         ADDITIVE: a None plan leaves exit_rules.targets empty (stop-only trade) — it does
         NOT reject the trade here. Turning the net-expectancy screen into a live reject
         gate is a separate future story; today it only governs whether a TP is placed.
+        ``tp_split`` (M0.5) requests the M0.1 multi-tranche ladder.
         compute_target_plan is itself failure-safe (returns None, never raises).
         """
         if stop_plan is None:
@@ -515,6 +529,7 @@ class HLRiskAgent(BaseAgent):
             side=signal.side.value,
             features=features,
             config=self.config.hyperliquid.target_planner_config(),
+            tp_split=tp_split,
         )
 
     def _compute_stop_plan(

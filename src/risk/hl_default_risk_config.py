@@ -38,6 +38,11 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "breakeven_at_r": 1.0,            # move stop to breakeven when MFE reaches this R
     "max_consecutive_stop_hits": 5,   # anomalous stop-hit kill-switch threshold
     "stop_hit_window_sec": 300,       # sliding window for the stop-hit counter
+    # M0.3 restart survival: rebuild the position book (incl. tranche ladder +
+    # ratchet state) from hl:executor:positions on startup. Paper positions are
+    # virtual — the published payload IS the position. Off = orphan open paper
+    # positions on restart (pre-M0.3 behavior).
+    "rehydrate_positions": True,
     # Anti-churn whipsaw guards (mean-reversion churn fix). Same-side re-fires are
     # ALWAYS suppressed (no knob). min_hold_sec blocks an opposite-side reversal
     # while a position is younger than the window. entry_cooldown_sec (0 = off)

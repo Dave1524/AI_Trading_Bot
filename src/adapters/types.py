@@ -13,6 +13,9 @@ class UnifiedSignal:
     size: float
     setup_id: str
     timestamp_ms: int
+    # M0.5: the strategy's declared exit behaviour as an opaque JSON string
+    # ("" = none declared) — venue-neutral; HL parses it into a ManagementProfile.
+    management_profile: str = ""
 
 
 @dataclass(frozen=True)

@@ -74,6 +74,7 @@ class TrendContinuationStrategy(BaseStrategy):
             size=self._default_size,
             confidence=self._confidence,
             setup_id=SETUP_ID,
+            management_profile=self.management_profile_for(SETUP_ID),
             metadata={
                 "ema9_5m": ema9_5m,
                 "ema21_5m": ema21_5m,
