@@ -12,6 +12,7 @@ type UseHLCandlesResult = {
 export function useHLCandles(
   selectedSymbol: string,
   selectedTimeframe: HLTimeframe,
+  pollIntervalMs = 5000,
 ): UseHLCandlesResult {
   const [candles, setCandles] = useState<HLCandle[]>([])
   const [candlesLoading, setCandlesLoading] = useState(true)
@@ -28,24 +29,29 @@ export function useHLCandles(
   useEffect(() => {
     let cancelled = false
 
-    getHLCandles(selectedSymbol, selectedTimeframe)
-      .then((response) => {
+    const fetch_ = async () => {
+      try {
+        const response = await getHLCandles(selectedSymbol, selectedTimeframe)
         if (cancelled) return
         setCandles(response.candles)
-      })
-      .catch((err) => {
+        setCandlesError(null)
+      } catch (err) {
         if (cancelled) return
         setCandles([])
         setCandlesError(err instanceof Error ? err.message : 'Failed to load candles')
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setCandlesLoading(false)
-      })
+      }
+    }
+
+    fetch_()
+    const pollId = setInterval(fetch_, pollIntervalMs)
 
     return () => {
       cancelled = true
+      clearInterval(pollId)
     }
-  }, [selectedSymbol, selectedTimeframe])
+  }, [selectedSymbol, selectedTimeframe, pollIntervalMs])
 
   return { candles, candlesLoading, candlesError }
 }

@@ -51,8 +51,7 @@ export function ChartsView() {
         <div className="flex flex-1 bg-[var(--color-bg)] p-1">
           <div className="h-full w-full">
             <TradingViewChart
-              symbol={selectedAsset === 'BTC' ? 'BTCUSD' : 'ETHUSD'}
-              interval={selectedTimeframe === '1m' ? '1' : '5'}
+              candles={chartData}
               theme="dark"
               height="100%"
             />

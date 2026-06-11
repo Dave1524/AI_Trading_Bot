@@ -72,8 +72,7 @@ export function TradeHistoryPanel({
         />
         <div className="flex flex-1 bg-[var(--color-bg)] p-1">
           <TradingViewChart
-            symbol="BTCUSD"
-            interval={selectedTimeframe === '1m' ? '1' : '5'}
+            candles={btcData}
             theme="dark"
             height="100%"
           />

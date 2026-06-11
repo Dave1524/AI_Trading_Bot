@@ -1,135 +1,120 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { createChart, ColorType } from 'lightweight-charts'
 
-interface TradingViewWidgetConstructor {
-  new (options: Record<string, unknown>): unknown
-}
-
-declare global {
-  interface Window {
-    TradingView?: {
-      widget: TradingViewWidgetConstructor
-    }
-  }
-}
+import type { Candle } from '../schemas/market-data'
 
 interface TradingViewChartProps {
-  symbol?: string
-  interval?: string
+  candles: Candle[]
   theme?: 'dark' | 'light'
   height?: number | string
   width?: number | string
 }
 
 export function TradingViewChart({
-  symbol = 'BTCUSD',
-  interval = '5',
+  candles,
   theme = 'dark',
   height = 280,
   width = '100%',
 }: TradingViewChartProps) {
-  const [containerId] = useState(
-    () => `tradingview_${Math.random().toString(36).slice(2)}`,
-  )
-  const [scriptLoaded, setScriptLoaded] = useState<boolean>(
-    () => Boolean(window.TradingView),
-  )
-  const widgetInitializedRef = useRef(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const seriesRef = useRef<any>(null)
 
-  // Load TradingView script once
+  // Initialize chart
   useEffect(() => {
-    if (scriptLoaded) return
+    if (!containerRef.current) return
 
-    const existingScript = document.getElementById(
-      'tradingview-widget-script',
-    ) as HTMLScriptElement | null
-
-    if (existingScript) {
-      existingScript.addEventListener('load', () => setScriptLoaded(true), {
-        once: true,
-      })
-      return
-    }
-
-    const script = document.createElement('script')
-    script.id = 'tradingview-widget-script'
-    script.src = 'https://s3.tradingview.com/tv.js'
-    script.type = 'text/javascript'
-    script.async = true
-    script.onload = () => setScriptLoaded(true)
-    document.head.appendChild(script)
-  }, [scriptLoaded])
-
-  // Initialize / update widget when ready
-  useEffect(() => {
-    if (!scriptLoaded || !window.TradingView) return
-
-    // Avoid re-initializing the same widget instance
-    if (widgetInitializedRef.current) {
-      // TradingView widgets are mostly controlled by internal UI;
-      // if defaults change, we let new mounts pick them up rather than hot-swapping.
-      return
-    }
-
-    try {
-      new window.TradingView.widget({
-        container_id: containerId,
-        symbol,
-        interval,
-        theme,
-        style: '1',
-        timezone: 'Etc/UTC',
-        autosize: true,
-        hide_legend: true,
-        hide_side_toolbar: false,
-        details: false,
-        allow_symbol_change: true,
-        enable_publishing: false,
-        save_image: false,
-        studies_overrides: {},
-        overrides: {
-          'paneProperties.background': '#0a0e17',
-          'paneProperties.vertGridProperties.color': '#1b2332',
-          'paneProperties.horzGridProperties.color': '#1b2332',
+    const chart = createChart(containerRef.current, {
+      layout: {
+        background: {
+          type: ColorType.Solid,
+          color: theme === 'dark' ? '#0a0e17' : '#ffffff',
         },
-      })
-      widgetInitializedRef.current = true
-    } catch (_e) {
-      // Fail silently – widget is purely visual
-      // console.error('Failed to initialize TradingView widget', _e)
-    }
-  }, [scriptLoaded, symbol, interval, theme, containerId])
+        textColor: theme === 'dark' ? '#d1d5db' : '#1f2937',
+        attributionLogo: false,
+      },
+      timeScale: {
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      grid: {
+        vertLines: {
+          color: theme === 'dark' ? '#1b2332' : '#e5e7eb',
+        },
+        horzLines: {
+          color: theme === 'dark' ? '#1b2332' : '#e5e7eb',
+        },
+      },
+      width: containerRef.current.clientWidth,
+      height: typeof height === 'number' ? height : 400,
+    })
 
-  const styleWidth =
-    typeof width === 'number' ? `${width}px` : width || '100%'
-  const styleHeight =
-    typeof height === 'number' ? `${height}px` : height || 280
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const candlestickSeries = chart.addSeries('Candlestick' as any, {
+      upColor: '#22c55e',
+      downColor: '#ef4444',
+      borderUpColor: '#22c55e',
+      borderDownColor: '#ef4444',
+      wickUpColor: '#22c55e',
+      wickDownColor: '#ef4444',
+    })
+
+    chartRef.current = chart
+    seriesRef.current = candlestickSeries
+
+    const handleResize = () => {
+      if (containerRef.current && chartRef.current) {
+        const rect = containerRef.current.getBoundingClientRect()
+        chartRef.current.applyOptions({
+          width: rect.width,
+          height: typeof height === 'number' ? height : rect.height,
+        })
+      }
+    }
+
+    window.addEventListener('resize', handleResize)
+
+    return () => {
+      window.removeEventListener('resize', handleResize)
+      chart.remove()
+      chartRef.current = null
+      seriesRef.current = null
+    }
+  }, [height, theme])
+
+  // Update candles
+  useEffect(() => {
+    if (!seriesRef.current || candles.length === 0) return
+
+    const chartCandles = candles.map(c => ({
+      time: Math.floor(c.time / 1000) as unknown as string,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+    }))
+
+    seriesRef.current.setData(chartCandles)
+
+    if (chartRef.current) {
+      chartRef.current.timeScale().fitContent()
+    }
+  }, [candles])
+
+  const styleWidth = typeof width === 'number' ? `${width}px` : width || '100%'
+  const styleHeight = typeof height === 'number' ? `${height}px` : height || '400px'
 
   return (
     <div
+      ref={containerRef}
       style={{
         width: styleWidth,
         height: styleHeight,
         borderRadius: 4,
         overflow: 'hidden',
       }}
-    >
-      {!scriptLoaded && (
-        <div
-          style={{
-            width: '100%',
-            height: '100%',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#6b7280',
-            fontSize: 12,
-          }}
-        >
-          Loading chart...
-        </div>
-      )}
-      <div id={containerId} style={{ width: '100%', height: '100%' }} />
-    </div>
+    />
   )
 }
 
