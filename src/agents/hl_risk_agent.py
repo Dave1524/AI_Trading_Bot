@@ -24,6 +24,7 @@ from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    hl_dedupe,
     hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
@@ -44,6 +45,8 @@ from venues.hyperliquid.adapters import HLSignalSource
 from venues.hyperliquid.config import HLConfig
 
 logger = logging.getLogger("polyscalper.agents.hl_risk")
+
+_APPROVAL_DEDUPE_TTL_SEC = 300
 
 
 class HLRiskAgent(BaseAgent):
@@ -397,6 +400,16 @@ class HLRiskAgent(BaseAgent):
             "pre_trade_score": str(pre_trade_score),
             "pre_trade_context": pre_trade_ctx.to_json(),
         }
+        if not self._claim_approval_once(symbol, fields):
+            self._metrics.increment("risk_duplicate_approvals_suppressed_total")
+            logger.debug(
+                "[hl_risk] Duplicate approval suppressed symbol=%s setup=%s side=%s exchange_ts=%s",
+                symbol,
+                signal.setup_id,
+                signal.side.value,
+                signal.exchange_ts,
+            )
+            return
         self.redis_ops.stream_add(hl_risk_approved(symbol), fields, maxlen=1000)
         # Story 222: record the APPROVED size (USD) into this symbol's rolling
         # window so the median reflects sizes the system actually accepted (not
@@ -407,6 +420,37 @@ class HLRiskAgent(BaseAgent):
         logger.debug(
             "[hl_risk] Approved symbol=%s setup=%s size=%.6f", symbol, signal.setup_id, signal.size
         )
+
+    def _claim_approval_once(self, symbol: str, fields: dict[str, str]) -> bool:
+        """Return True only for the first matching logical approval in the TTL window.
+
+        Redis streams are append-only, so duplicate TA entries or a second risk
+        consumer can otherwise promote the same setup into multiple executable
+        approvals. The key is intentionally based on the input signal identity
+        (symbol/side/setup/exchange_ts/price), not computed size, so harmless
+        sizing string-format differences do not defeat idempotency.
+        """
+        key = hl_dedupe("risk_approved", symbol)
+        member = "|".join(
+            (
+                fields.get("symbol", ""),
+                fields.get("side", ""),
+                fields.get("setup_id", ""),
+                fields.get("exchange_ts", ""),
+                fields.get("price", ""),
+            )
+        )
+        try:
+            added = self.redis_ops.set_add(key, member)
+            if added:
+                self.redis_ops.set_ttl(key, _APPROVAL_DEDUPE_TTL_SEC)
+            return added
+        except Exception:
+            logger.warning(
+                "[hl_risk] Approval dedupe unavailable for %s; fail-open", symbol,
+                exc_info=True,
+            )
+            return True
 
     def _is_stale_signal(self, unified: UnifiedSignal) -> bool:
         """Reject real epoch-ms signals older than the configured stale-data window.

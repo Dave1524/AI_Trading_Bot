@@ -165,6 +165,34 @@ class TestHLRiskAgent:
         agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 
+    def test_duplicate_signal_only_writes_one_risk_approval(self, global_config):
+        client, ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        signal = Signal(
+            symbol="BTC",
+            side=Side.LONG,
+            size=1.0,
+            confidence=0.65,
+            setup_id="hl_trend_continuation",
+            exchange_ts=111,
+        )
+        publish_signal(ops, signal)
+        publish_signal(ops, signal)
+
+        agent.run_cycle()
+
+        assert ops.stream_len(hl_risk_approved("BTC")) == 1
+        metrics = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(metrics.get("risk_duplicate_approvals_suppressed_total", 0)) == 1
+
     def test_sizing_includes_computed_size(self, global_config):
         client, ops = _redis()
         agent = HLRiskAgent(
