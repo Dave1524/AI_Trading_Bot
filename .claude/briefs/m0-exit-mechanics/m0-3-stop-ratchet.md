@@ -44,7 +44,9 @@ paper positions are virtual, so the published payload IS the position):
   entry is seeded from them, so excursions survive the restart instead of
   restarting from zero — the original accepted M0 limitation is closed);
 - paper mode re-issues synthetic stop order ids; a live client re-places the
-  protective stop and FLATTENS on failure (no stop, no position);
+  protective stop and FLATTENS on failure (no stop, no position); the journal
+  entry reopens before the stop restore, so a rehydrate-flatten still writes
+  its hl_trade_journal row with the seeded excursions;
 - fail-safe: malformed entries are skipped, an unreadable key leaves the book empty,
   terminal-lifecycle and unconfigured-symbol entries are ignored;
 - `rehydrate_positions` risk-config knob (default true) for an explicit opt-out.

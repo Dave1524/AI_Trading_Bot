@@ -273,6 +273,45 @@ class TestRestartSurvival:
         assert entry is not None
         assert (entry.mae_px, entry.mfe_px, entry.sample_count) == (0.0, 0.0, 0)
 
+    def test_rehydrate_flatten_still_journals_the_trade(self):
+        """A rehydrated position the executor must immediately flatten (no stop
+        in the payload) still gets its hl_trade_journal row — seeded MAE/MFE
+        included — instead of silently losing the trade's excursion record."""
+        from agents.hl_executor_agent import HLExecutorAgent
+        from config.loader import load_config
+        from storage import hl_fills_repo
+        from storage.database import DatabaseManager
+        from tests.unit.test_hl_executor_tranches import _hl_config, _risk_config
+
+        self.ops.string_set(
+            hl_executor_positions(),
+            json.dumps({"BTC": {
+                "side": "LONG", "size": 0.01, "entry_px": ENTRY, "stop_px": 0.0,
+                "lifecycle": "ACTIVE", "trade_id": "t_no_stop", "opened_at_ms": 1000,
+                "mae_px": -100.0, "mfe_px": 200.0, "sample_count": 3,
+            }}),
+            ttl=None,
+        )
+        db = DatabaseManager(":memory:")
+        hl_fills_repo.initialize_journal(db)
+        agent_b = HLExecutorAgent(
+            load_config(), _hl_config(), self.client, _risk_config(),
+            capital_usd=10_000.0, db=db,
+        )
+        agent_b._initialize()
+
+        assert "BTC" not in agent_b._open_positions  # flattened, not resumed
+        assert agent_b._open_trade_ids == {}         # no stale journal mapping
+        rows = db.execute(
+            "SELECT exit_reason, mae_R, mfe_R FROM hl_trade_journal"
+            " WHERE trade_id = 't_no_stop'"
+        ).fetchall()
+        assert len(rows) == 1
+        exit_reason, mae_r, mfe_r = rows[0]
+        assert exit_reason == "flatten"
+        assert mae_r == pytest.approx(-0.2)  # seeded -100 / r_unit 500 (entry 50k x 1%)
+        assert mfe_r == pytest.approx(0.4)   # seeded +200 / r_unit 500
+
     def test_rehydrate_skips_terminal_malformed_and_foreign_symbols(self):
         self.ops.string_set(
             hl_executor_positions(),

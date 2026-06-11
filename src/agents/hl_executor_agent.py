@@ -281,10 +281,13 @@ class HLExecutorAgent(BaseAgent):
             pos = self._position_from_payload(sym, data)
             if pos is None:
                 continue
+            # Journal reopens BEFORE the stop restore: a failed restore flattens
+            # immediately, and that close can only journal the trade (with its
+            # seeded pre-restart MAE/MFE) if the entry is already open.
+            self._reopen_journal_entry(pos, data)
             if not self._restore_protective_stop(pos):
                 continue
             self._open_positions[sym] = pos
-            self._reopen_journal_entry(pos, data)
             logger.info(
                 "[hl_executor] Rehydrated %s %s size=%s stop=%.2f tranches=%d/%d trade_id=%s",
                 sym, pos.side.value, pos.size, pos.stop_loss_px,
