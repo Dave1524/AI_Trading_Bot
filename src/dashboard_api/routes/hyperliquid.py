@@ -38,6 +38,13 @@ from dashboard_api.models.hl_account_models import (
     HLOpenOrder,
     HLOpenOrdersResponse,
 )
+from dashboard_api.models.hl_intent_models import (
+    HLIntentAck,
+    HLIntentHandle,
+    HLPartialCloseRequest,
+    HLStopIntentRequest,
+    HLTargetIntentRequest,
+)
 from dashboard_api.models.hl_journal_models import JournalSummary
 from dashboard_api.models.hl_market_models import HLCandleResponse
 from dashboard_api.models.hl_request_models import HLOrderRequest
@@ -50,12 +57,14 @@ from dashboard_api.models.hl_terminal_models import (
 from dashboard_api.services.hl import (
     fills,
     journal_service,
+    manual_intents,
     manual_orders,
     order_book,
     status,
     terminal,
 )
 from dashboard_api.services.hl.terminal import DEFAULT_TIMEFRAMES, ensure_symbol
+from domain.manual_intent import ManualIntentAction
 from redis_layer.operations import RedisOperations
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
@@ -221,6 +230,97 @@ def get_hl_journal_summary(
 ) -> JournalSummary:
     """Per-setup and per-regime R-expectancy (MAE/MFE) from the SQLite trade journal."""
     return journal_service.get_summary(fills.get_hl_db(), since_ts)
+
+
+# --- Manual position intents (Phase 3 Slice C) -------------------------------
+#
+# Thin handlers: each writes ONE intent to hl:manual_intent:{symbol} and returns
+# the pending handle; the executor consumes, validates via HLRiskLimits, applies,
+# and acks. NEVER routed through manual_orders (the process-local fake book).
+
+
+def _require_ops(ops: RedisOperations | None) -> RedisOperations:
+    if ops is None:
+        raise HTTPException(status_code=500, detail="redis_unavailable")
+    return ops
+
+
+@router.post("/hl/positions/{symbol}/close", response_model=HLIntentHandle)
+def close_hl_position(
+    symbol: str,
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    now_ms: int = Depends(get_clock_ms),
+) -> HLIntentHandle:
+    handle = manual_intents.submit_intent(
+        _require_ops(ops), ensure_symbol(symbol, symbols), ManualIntentAction.CLOSE, now_ms
+    )
+    return HLIntentHandle.model_validate(handle)
+
+
+@router.post("/hl/positions/{symbol}/close-partial", response_model=HLIntentHandle)
+def close_hl_position_partial(
+    symbol: str,
+    body: HLPartialCloseRequest,
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    now_ms: int = Depends(get_clock_ms),
+) -> HLIntentHandle:
+    is_full_close = body.pct >= 1.0
+    handle = manual_intents.submit_intent(
+        _require_ops(ops),
+        ensure_symbol(symbol, symbols),
+        ManualIntentAction.CLOSE if is_full_close else ManualIntentAction.PARTIAL_CLOSE,
+        now_ms,
+        pct=0.0 if is_full_close else body.pct,
+    )
+    return HLIntentHandle.model_validate(handle)
+
+
+@router.post("/hl/positions/{symbol}/stop", response_model=HLIntentHandle)
+def adjust_hl_position_stop(
+    symbol: str,
+    body: HLStopIntentRequest,
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    now_ms: int = Depends(get_clock_ms),
+) -> HLIntentHandle:
+    handle = manual_intents.submit_intent(
+        _require_ops(ops),
+        ensure_symbol(symbol, symbols),
+        ManualIntentAction.STOP_BREAKEVEN if body.breakeven else ManualIntentAction.ADJUST_STOP,
+        now_ms,
+        stop_px=body.stopPx or 0.0,
+    )
+    return HLIntentHandle.model_validate(handle)
+
+
+@router.post("/hl/positions/{symbol}/target", response_model=HLIntentHandle)
+def adjust_hl_position_target(
+    symbol: str,
+    body: HLTargetIntentRequest,
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+    now_ms: int = Depends(get_clock_ms),
+) -> HLIntentHandle:
+    handle = manual_intents.submit_intent(
+        _require_ops(ops),
+        ensure_symbol(symbol, symbols),
+        ManualIntentAction.ADJUST_TARGET,
+        now_ms,
+        target_px=body.targetPx,
+    )
+    return HLIntentHandle.model_validate(handle)
+
+
+@router.get("/hl/positions/{symbol}/intent-ack", response_model=HLIntentAck)
+def get_hl_intent_ack(
+    symbol: str,
+    ops: RedisOperations | None = Depends(get_redis_ops),
+    symbols: list[str] = Depends(get_hl_symbol_source),
+) -> HLIntentAck:
+    ack = manual_intents.read_ack(_require_ops(ops), ensure_symbol(symbol, symbols))
+    return HLIntentAck.model_validate(ack)
 
 
 class HLResetHaltResponse(BaseModel):

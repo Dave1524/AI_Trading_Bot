@@ -28,6 +28,7 @@ from agents.concerns import (
 )
 from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
+from domain.manual_intent import ManualIntent, ManualIntentAction, parse_manual_intent
 from domain.types import Side
 from execution.lifecycle import LifecycleManager, TradeLifecycle
 from execution.paper_sim import Order, PaperSim
@@ -42,6 +43,8 @@ from redis_layer.keys import (
     hl_executor_realized_pnl,
     hl_executor_session_baseline,
     hl_features,
+    hl_manual_intent,
+    hl_manual_intent_ack,
     hl_risk_approved,
     hl_trade_log,
     regime_current,
@@ -49,6 +52,8 @@ from redis_layer.keys import (
 from redis_layer.stream_utils import exclusive_stream_start
 from risk.hl_circuit_breakers import HLCircuitBreaker
 from risk.hl_kill_switch import HLKillSwitch
+from risk.hl_limits import HLRiskLimits
+from risk.hl_manual_intent_gate import validate_manual_intent
 from risk.hl_stop_hit_monitor import HLStopHitMonitor
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
@@ -126,6 +131,14 @@ class HLExecutorAgent(BaseAgent):
         self._stop_hit_monitor: HLStopHitMonitor | None = None
         self._metrics: MetricsEmitter | None = None
         self._last_ids: dict[str, str] = {}
+        # Phase 3 Slice C — manual-intent write path. The executor is the single
+        # consumer of hl:manual_intent (validated inline via HLRiskLimits; the
+        # risk agent sleeps during a halt and could not process a close).
+        self._intent_last_ids: dict[str, str] = {}
+        self._intent_limits = HLRiskLimits(risk_config)
+        self._manual_stop_widen_allowed = bool(
+            risk_config.get("manual_stop_widen_allowed", False)
+        )
         self._open_positions: dict[str, _OpenPosition] = {}
         self._open_trade_ids: dict[str, str] = {}
         self._journal = TradeJournal(risk_pct=float(risk_config.get("risk_pct", 0.01)))
@@ -223,6 +236,9 @@ class HLExecutorAgent(BaseAgent):
                         symbol,
                         e,
                     )
+                # Same backlog-skip for manual intents: a pre-restart intent must
+                # never replay against a fresh book.
+                self._intent_last_ids[symbol] = self._seed_intent_cursor(symbol)
             logger.info("[hl_executor] Initialized symbols=%s", self._hl_config.symbols)
         except Exception as e:
             self._safe_state.enter(f"init_failure: {e}")
@@ -244,6 +260,10 @@ class HLExecutorAgent(BaseAgent):
             for symbol in self._hl_config.symbols:
                 self._consume_and_execute(symbol)
 
+        # Manual intents run REGARDLESS of the kill switch — close-during-halt is
+        # the single most important manual action. The gate enforces
+        # risk-reducing-only (close / partial / tighten) while halted.
+        self._consume_manual_intents()
         self._manage_active_trades()
         self._publish_state()
         self._sample_open_trades()
@@ -653,8 +673,12 @@ class HLExecutorAgent(BaseAgent):
             return
         if self._unrealized_r(pos, mark) < self._breakeven_at_r:
             return
-        pos.stop_loss_px = self._breakeven_stop_px(pos)
-        self._replace_stop(pos)
+        # Tighten-only ratchet: a manual stop tighter than breakeven must never be
+        # loosened back to it (effective stop = tightest of manual/trail/protective).
+        be_px = self._breakeven_stop_px(pos)
+        if self._is_more_favorable_stop(pos, be_px):
+            pos.stop_loss_px = be_px
+            self._replace_stop(pos)
         self._lifecycle.transition(pos, TradeLifecycle.TRAILING)
         self._update_trade_log_lifecycle(pos)
 
@@ -729,6 +753,195 @@ class HLExecutorAgent(BaseAgent):
         atr = self._safe_float(features.get(self._trail_atr_key))
         return atr if atr and atr > 0 else None
 
+    # --- Manual intents: consume → gate → apply → ack (Phase 3 Slice C) ---
+
+    def _seed_intent_cursor(self, symbol: str) -> str:
+        """Newest intent entry id (skip the restart backlog), or '0-0'. Fail-safe."""
+        try:
+            newest = self.redis_ops.stream_rev_range(hl_manual_intent(symbol), count=1)
+            if newest:
+                entry_id = newest[0][0]
+                return entry_id.decode() if isinstance(entry_id, bytes) else entry_id
+        except Exception:
+            logger.warning(
+                "[hl_executor] Could not seed intent cursor for %s", symbol, exc_info=True
+            )
+        return "0-0"
+
+    def _consume_manual_intents(self) -> None:
+        for symbol in self._hl_config.symbols:
+            try:
+                self._consume_intents_for(symbol)
+            except Exception:
+                logger.error(
+                    "[hl_executor] manual-intent consume failed for %s", symbol, exc_info=True
+                )
+
+    def _consume_intents_for(self, symbol: str) -> None:
+        last_id = self._intent_last_ids.get(symbol, "0-0")
+        entries = self.redis_ops.stream_range(
+            hl_manual_intent(symbol), start=exclusive_stream_start(last_id), end="+"
+        )
+        for entry_id, fields in entries:
+            eid = entry_id.decode() if isinstance(entry_id, bytes) else entry_id
+            self._intent_last_ids[symbol] = eid
+            f = self._decode_fields(fields)
+            intent = parse_manual_intent(f)
+            if intent is None:
+                self._write_intent_ack(
+                    symbol, f.get("intent_id", eid), f.get("action", ""), "rejected", "malformed"
+                )
+                continue
+            self._process_intent(symbol, intent)
+
+    def _process_intent(self, symbol: str, intent: ManualIntent) -> None:
+        action = intent.action.value
+        try:
+            pos = self._open_positions.get(symbol)
+            mark = self._read_mark_px(symbol)
+            candidate_stop = self._candidate_stop_px(intent, pos)
+            decision = validate_manual_intent(
+                intent,
+                side=pos.side if pos else None,
+                current_stop_px=pos.stop_loss_px if pos else 0.0,
+                mark_px=mark,
+                candidate_stop_px=candidate_stop,
+                halted=self._kill_switch.is_active() if self._kill_switch else False,
+                widen_allowed=self._manual_stop_widen_allowed,
+                limits=self._intent_limits,
+                realized_pnl_usd=self._realized_pnl_usd,
+                capital_usd=self._capital_usd,
+            )
+            if not decision.approved:
+                self._write_intent_ack(symbol, intent.intent_id, action, "rejected", decision.reason)
+                return
+            applied = self._apply_intent(symbol, intent, mark, candidate_stop)
+            status, reason = ("applied", decision.reason) if applied else ("rejected", "apply_failed")
+            self._write_intent_ack(symbol, intent.intent_id, action, status, reason)
+        except Exception:
+            logger.error(
+                "[hl_executor] manual intent %s failed for %s", intent.intent_id, symbol,
+                exc_info=True,
+            )
+            self._write_intent_ack(symbol, intent.intent_id, action, "rejected", "intent_error")
+
+    def _candidate_stop_px(self, intent: ManualIntent, pos: _OpenPosition | None) -> float:
+        """The effective stop this intent would set (the gate validates it)."""
+        if pos is None:
+            return 0.0
+        if intent.action is ManualIntentAction.STOP_BREAKEVEN:
+            return self._breakeven_stop_px(pos)
+        if intent.action is ManualIntentAction.ADJUST_STOP:
+            return intent.stop_px
+        return 0.0
+
+    def _apply_intent(
+        self, symbol: str, intent: ManualIntent, mark: float, candidate_stop: float
+    ) -> bool:
+        pos = self._open_positions[symbol]
+        if intent.action is ManualIntentAction.CLOSE:
+            self._close_position(symbol, mark, "manual_close", "")
+            return True
+        if intent.action is ManualIntentAction.PARTIAL_CLOSE:
+            return self.partial_close(symbol, intent.pct)
+        if intent.action is ManualIntentAction.ADJUST_TARGET:
+            pos.target_px = intent.target_px
+            self._update_trade_log_lifecycle(pos)
+            return True
+        self._apply_stop_intent(pos, intent, candidate_stop)
+        return True
+
+    def _apply_stop_intent(
+        self, pos: _OpenPosition, intent: ManualIntent, candidate_stop: float
+    ) -> None:
+        """Move the stop to the gated candidate; a manual breakeven enters TRAILING
+        (it is the same state the engine's own breakeven move produces)."""
+        pos.stop_loss_px = candidate_stop
+        self._replace_stop(pos)
+        if (
+            intent.action is ManualIntentAction.STOP_BREAKEVEN
+            and pos.lifecycle != TradeLifecycle.TRAILING
+        ):
+            self._lifecycle.transition(pos, TradeLifecycle.TRAILING)
+        self._update_trade_log_lifecycle(pos)
+
+    def partial_close(self, symbol: str, pct: float) -> bool:
+        """Close ``pct`` of the open position at the current mark (Slice C primitive).
+
+        Realizes PnL on the closed fraction, writes a partial-exit fact to the
+        trade log, re-places the protective stop for the reduced size, and keeps
+        the remainder under management. PRESERVES the ACTIVE/TRAILING sub-state —
+        never ``lifecycle = PARTIAL_EXIT``, which would re-arm the breakeven guard
+        and disturb the trail.
+        """
+        pos = self._open_positions.get(symbol)
+        if pos is None or not 0.0 < pct < 1.0:
+            return False
+        mark = self._read_mark_px(symbol)
+        if mark is None:
+            return False
+        closed_size = pos.size * pct
+        self._realized_pnl_usd += self._signed_pnl(pos, mark, closed_size)
+        pos.size -= closed_size
+        self._replace_stop(pos)
+        self._write_partial_exit_fact(pos, mark, pct, closed_size)
+        return True
+
+    def _write_partial_exit_fact(
+        self, pos: _OpenPosition, exit_px: float, pct: float, closed_size: float
+    ) -> None:
+        """Merge a partial-exit fact onto the trade-log hash. Additive — the trade
+        stays open (no exit_reason / terminal lifecycle); last partial wins."""
+        if not pos.trade_id:
+            return
+        try:
+            self.redis_ops.hash_set(
+                hl_trade_log(pos.trade_id),
+                {
+                    "remaining_size": str(pos.size),
+                    "partial_exit_reason": "manual_close",
+                    "partial_exit_pct": str(pct),
+                    "partial_exit_size": str(closed_size),
+                    "partial_exit_px": str(exit_px),
+                    "partial_exit_ts": str(int(time.time() * 1000)),
+                    "partial_realized_r": self._realized_r_str(pos, exit_px),
+                },
+            )
+        except Exception:
+            logger.warning(
+                "[hl_executor] partial-exit fact write failed for %s", pos.trade_id,
+                exc_info=True,
+            )
+
+    def _write_intent_ack(
+        self, symbol: str, intent_id: str, action: str, status: str, reason: str
+    ) -> None:
+        """Last-wins ack hash the UI polls for the ToastAck. Fail-safe."""
+        try:
+            self.redis_ops.hash_set(
+                hl_manual_intent_ack(symbol),
+                {
+                    "intent_id": intent_id,
+                    "action": action,
+                    "status": status,
+                    "reason": reason,
+                    "ts_ms": str(int(time.time() * 1000)),
+                },
+            )
+        except Exception:
+            logger.warning(
+                "[hl_executor] intent ack write failed for %s", symbol, exc_info=True
+            )
+
+    @staticmethod
+    def _decode_fields(fields: dict) -> dict[str, str]:
+        return {
+            (k.decode() if isinstance(k, bytes) else k): (
+                v.decode() if isinstance(v, bytes) else v
+            )
+            for k, v in fields.items()
+        }
+
     # --- Position close / flatten (protective; never counted as a reject) ---
 
     def _close_position(
@@ -758,10 +971,14 @@ class HLExecutorAgent(BaseAgent):
             logger.error("[hl_executor] flatten failed for %s", sym, exc_info=True)
 
     def _realize_pnl(self, pos: _OpenPosition, exit_px: float) -> None:
+        self._realized_pnl_usd += self._signed_pnl(pos, exit_px, pos.size)
+
+    @staticmethod
+    def _signed_pnl(pos: _OpenPosition, exit_px: float, size: float) -> float:
+        """Side-signed PnL (USD) for closing ``size`` at ``exit_px``."""
         if pos.side == Side.LONG:
-            self._realized_pnl_usd += (exit_px - pos.entry_px) * pos.size
-        else:
-            self._realized_pnl_usd += (pos.entry_px - exit_px) * pos.size
+            return (exit_px - pos.entry_px) * size
+        return (pos.entry_px - exit_px) * size
 
     @staticmethod
     def _safe_float(value: object) -> float | None:
@@ -833,6 +1050,7 @@ class HLExecutorAgent(BaseAgent):
                 hl_trade_log(pos.trade_id),
                 {
                     "stop_loss_px": str(pos.stop_loss_px),
+                    "target_px": str(pos.target_px),
                     "stop_order_id": pos.stop_order_id or "",
                     "tp_order_id": pos.tp_order_id or "",
                     "lifecycle_state": pos.lifecycle.value,

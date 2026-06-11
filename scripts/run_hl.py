@@ -54,6 +54,8 @@ _DEFAULT_RISK_CONFIG = {
     # entry_cooldown_sec (0 = off) optionally rate-caps re-entry after an exit.
     "min_hold_sec": 30,
     "entry_cooldown_sec": 0,
+    # Phase 3 Slice C manual intents — see hl_default_risk_config. Tighten-only default.
+    "manual_stop_widen_allowed": False,
     # DoopieCash no-trade-zone down-payment (interim, pre-M1) — see hl_default_risk_config.
     # Veto a LONG with Bollinger %B >= long_max or a SHORT with %B <= short_min
     # (%B on the 1m band). 0.70/0.30 blocks the top/bottom 30%; 0.50 = midpoint rule.

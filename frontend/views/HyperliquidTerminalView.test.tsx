@@ -18,7 +18,20 @@ vi.mock('../hooks/useOrderTicket', () => ({
     setTicketState: vi.fn(),
     ticketStatus: { kind: 'idle', message: 'Paper mode is active.' },
     submitOrder: vi.fn(),
-    closePosition: vi.fn(),
+  })),
+}))
+vi.mock('../hooks/useManualIntents', () => ({
+  useManualIntents: vi.fn(() => ({
+    handlers: {
+      close: vi.fn(),
+      closePartial: vi.fn(),
+      stopBreakeven: vi.fn(),
+      adjustStop: vi.fn(),
+      adjustTarget: vi.fn(),
+    },
+    toast: null,
+    pending: false,
+    dismissToast: vi.fn(),
   })),
 }))
 vi.mock('../hooks/useHaltReset', () => ({

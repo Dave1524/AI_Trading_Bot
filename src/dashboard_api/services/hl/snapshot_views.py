@@ -158,6 +158,42 @@ def _exit_detail(trade: dict[str, Any]) -> str:
     return detail
 
 
+def _partial_exit_event(trade: dict[str, Any]) -> dict[str, Any] | None:
+    """One partial-close event when the trade carries a manual partial-exit fact.
+
+    The trade-log hash stores only the LAST partial (last-wins fields), so at most
+    one partial event shows per trade — acceptable for the v1 write path.
+    """
+    ts = trade.get("partialExitTs")
+    if ts is None:
+        return None
+    meta = REASONS[ReasonCode.EXIT_MANUAL]
+    return {
+        "id": f"pexit-{trade['tradeId']}-{ts}",
+        "timestamp": ts,
+        "kind": meta.kind.value,
+        "level": meta.level.value,
+        "title": f"{trade['side'].upper()} partial close",
+        "detail": _partial_exit_detail(trade),
+        "status": trade.get("lifecycleState"),
+        "reasonCode": ReasonCode.EXIT_MANUAL.value,
+    }
+
+
+def _partial_exit_detail(trade: dict[str, Any]) -> str:
+    parts: list[str] = []
+    pct = trade.get("partialExitPct")
+    if pct is not None:
+        parts.append(f"{pct:.0%}")
+    realized_r = trade.get("partialRealizedR")
+    if realized_r is not None:
+        parts.append(f"{realized_r:+.2f}R")
+    size, px = trade.get("partialExitSize"), trade.get("partialExitPx")
+    if size is not None and px is not None:
+        parts.append(f"{size:.4f} @ {px:.2f}")
+    return " · ".join(parts)
+
+
 def event_log(
     symbol: str,
     signals: dict[str, Any],
@@ -180,9 +216,9 @@ def event_log(
         )
     for trade in trades[:8]:
         events.append(_entry_event(trade))
-        exit_event = _exit_event(trade)
-        if exit_event is not None:
-            events.append(exit_event)
+        for trade_event in (_exit_event(trade), _partial_exit_event(trade)):
+            if trade_event is not None:
+                events.append(trade_event)
     for order in manual_orders[:8]:
         events.append(
             {

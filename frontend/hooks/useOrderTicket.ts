@@ -29,7 +29,6 @@ type UseOrderTicketResult = {
   setTicketState: (next: TicketState | ((prev: TicketState) => TicketState)) => void
   ticketStatus: TicketStatus
   submitOrder: () => Promise<void>
-  closePosition: (side: 'buy' | 'sell', size: number, leverage?: number) => Promise<void>
 }
 
 const _DEFAULT_TICKET: TicketState = {
@@ -81,32 +80,5 @@ export function useOrderTicket({
     }
   }, [selectedSymbol, ticketState, liveMode, refreshSnapshot])
 
-  const closePosition = useCallback(
-    async (side: 'buy' | 'sell', size: number, leverage = 1) => {
-      setTicketStatus({ kind: 'pending', message: 'Closing position…' })
-      try {
-        const result = await createHLOrder({
-          symbol: selectedSymbol,
-          side,
-          orderType: 'market',
-          size,
-          leverage,
-          mode: liveMode ? 'live' : 'paper',
-        })
-        await refreshSnapshot()
-        setTicketStatus({
-          kind: result.status === 'filled' ? 'filled' : 'pending',
-          message: result.status === 'filled' ? 'Position closed.' : 'Close order accepted.',
-        })
-      } catch (error) {
-        setTicketStatus({
-          kind: 'rejected',
-          message: error instanceof Error ? error.message : 'Close failed',
-        })
-      }
-    },
-    [selectedSymbol, liveMode, refreshSnapshot],
-  )
-
-  return { ticketState, setTicketState, ticketStatus, submitOrder, closePosition }
+  return { ticketState, setTicketState, ticketStatus, submitOrder }
 }

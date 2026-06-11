@@ -45,6 +45,9 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # stop/target/flatten exits.
     "min_hold_sec": 30,
     "entry_cooldown_sec": 0,
+    # Phase 3 Slice C manual intents: stop edits are tighten-only by default. A
+    # widen needs this knob AND a non-halted system AND a passing daily-loss gate.
+    "manual_stop_widen_allowed": False,
     # DoopieCash no-trade-zone down-payment (interim, pre-M1). Veto an entry pinned
     # at a Bollinger-band extreme: a LONG with %B >= long_max, a SHORT with
     # %B <= short_min, where %B = (price - bb_lower_1m) / (bb_upper_1m - bb_lower_1m).

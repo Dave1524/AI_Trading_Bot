@@ -337,6 +337,25 @@ def hl_journal_summary() -> str:
     return "hl:journal:summary"
 
 
+def hl_manual_intent(symbol: str) -> str:
+    """Redis Stream of operator manual-intent requests (UI → executor; Phase 3 Slice C).
+
+    Fields (all strings): intent_id, action (close | partial_close | stop_breakeven |
+    adjust_stop | adjust_target), pct, stop_px, target_px, ts_ms. The executor is the
+    ONLY consumer — it validates inline via HLRiskLimits and applies or rejects.
+    """
+    return f"hl:manual_intent:{symbol}"
+
+
+def hl_manual_intent_ack(symbol: str) -> str:
+    """Hash: latest manual-intent ack for a symbol (executor → UI ToastAck).
+
+    Fields: intent_id, action, status (applied | rejected), reason, ts_ms.
+    Last-wins per symbol; the UI matches on intent_id.
+    """
+    return f"hl:manual_intent_ack:{symbol}"
+
+
 def hl_active_trades(symbol: str) -> str:
     """Hash: active-trade lifecycle state keyed by trade_id (SPEC-009 S1; Story 06).
 
@@ -408,4 +427,6 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:executor:session_baseline": "string",
     "hl:journal:summary": "string",
     "hl:active_trades:{symbol}": "hash",
+    "hl:manual_intent:{symbol}": "stream",
+    "hl:manual_intent_ack:{symbol}": "hash",
 }

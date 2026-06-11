@@ -291,6 +291,27 @@ export const hlResetHaltResponseSchema = z.object({
   reason: z.string().nullable().optional(),
 })
 
+// Manual position intents (Phase 3 Slice C) — lockstep with hl_intent_models.py.
+export const hlIntentHandleSchema = z.object({
+  intentId: z.string(),
+  symbol: z.string(),
+  action: z.string(),
+  status: z.literal('pending'),
+})
+
+export const hlIntentAckSchema = z.object({
+  intentId: z.string().nullish(),
+  action: z.string().nullish(),
+  status: z.union([
+    z.literal('pending'),
+    z.literal('applied'),
+    z.literal('rejected'),
+    z.literal('none'),
+  ]),
+  reason: z.string().nullish(),
+  tsMs: z.number().nullish(),
+})
+
 export type HLTimeframe = z.infer<typeof hlTimeframeSchema>
 export type HLCandle = z.infer<typeof hlCandleSchema>
 export type HLTopBarState = z.infer<typeof hlTopBarStateSchema>
@@ -316,3 +337,5 @@ export type HLOpenOrdersResponse = z.infer<typeof hlOpenOrdersResponseSchema>
 export type HLEventLogResponse = z.infer<typeof hlEventLogResponseSchema>
 export type HLOrderRequest = z.infer<typeof hlOrderRequestSchema>
 export type HLResetHaltResponse = z.infer<typeof hlResetHaltResponseSchema>
+export type HLIntentHandle = z.infer<typeof hlIntentHandleSchema>
+export type HLIntentAck = z.infer<typeof hlIntentAckSchema>

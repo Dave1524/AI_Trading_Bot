@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PositionCommandCenter } from './PositionCommandCenter'
+import type { ManualIntentHandlers } from '../../hooks/useManualIntents'
 import type { HLPositionState } from '../../schemas/hyperliquid'
 import { resetHyperliquidStores, useAccountStore, useSessionStore } from '../../stores/hyperliquid'
 
@@ -43,6 +44,31 @@ function seed(position: HLPositionState | null) {
   useSessionStore.setState({ lastSyncAt: 1_700_000_300_000 })
 }
 
+function makeIntents(): ManualIntentHandlers {
+  return {
+    close: vi.fn(),
+    closePartial: vi.fn(),
+    stopBreakeven: vi.fn(),
+    adjustStop: vi.fn(),
+    adjustTarget: vi.fn(),
+  }
+}
+
+function renderCenter(
+  intents: ManualIntentHandlers = makeIntents(),
+  overrides: Partial<Parameters<typeof PositionCommandCenter>[0]> = {},
+) {
+  return render(
+    <PositionCommandCenter
+      intents={intents}
+      intentPending={false}
+      toast={null}
+      onDismissToast={vi.fn()}
+      {...overrides}
+    />,
+  )
+}
+
 afterEach(() => {
   resetHyperliquidStores()
 })
@@ -50,31 +76,65 @@ afterEach(() => {
 describe('PositionCommandCenter', () => {
   it('renders the flat state with no ladder when there is no position', () => {
     seed(null)
-    render(<PositionCommandCenter closeDisabled={false} onClosePosition={vi.fn()} />)
+    renderCenter()
     expect(screen.getByText(/flat/i)).toBeInTheDocument()
     expect(screen.queryByRole('list', { name: /price ladder/i })).not.toBeInTheDocument()
   })
 
   it('renders the R hero, ladder and engine state for an open position', () => {
     seed(sample)
-    render(<PositionCommandCenter closeDisabled={false} onClosePosition={vi.fn()} />)
+    renderCenter()
     expect(screen.getByText('+0.80R')).toBeInTheDocument()
     expect(screen.getByRole('list', { name: /price ladder/i })).toBeInTheDocument()
     expect(screen.getByText('Trailing')).toBeInTheDocument()
     expect(screen.getByText('hl_mean_reversion')).toBeInTheDocument()
   })
 
-  it('closes with the opposite side and current size (Slice A wiring preserved)', () => {
+  it('dispatches a close intent (no fake-book order)', () => {
     seed(sample)
-    const onClosePosition = vi.fn()
-    render(<PositionCommandCenter closeDisabled={false} onClosePosition={onClosePosition} />)
-    fireEvent.click(screen.getByRole('button', { name: /close/i }))
-    expect(onClosePosition).toHaveBeenCalledWith('sell', 0.5)
+    const intents = makeIntents()
+    renderCenter(intents)
+    fireEvent.click(screen.getByRole('button', { name: /^close$/i }))
+    expect(intents.close).toHaveBeenCalledTimes(1)
   })
 
-  it('disables the Close button when closeDisabled is true', () => {
+  it('dispatches a partial-close intent with the selected fraction', () => {
     seed(sample)
-    render(<PositionCommandCenter closeDisabled={true} onClosePosition={vi.fn()} />)
-    expect(screen.getByRole('button', { name: /close/i })).toBeDisabled()
+    const intents = makeIntents()
+    renderCenter(intents)
+    fireEvent.click(screen.getByRole('button', { name: '25%' }))
+    fireEvent.click(screen.getByRole('button', { name: /close 25%/i }))
+    expect(intents.closePartial).toHaveBeenCalledWith(0.25)
+  })
+
+  it('dispatches stop-breakeven and stop/target adjustments', () => {
+    seed(sample)
+    const intents = makeIntents()
+    renderCenter(intents)
+    fireEvent.click(screen.getByRole('button', { name: /stop → be/i }))
+    expect(intents.stopBreakeven).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByLabelText('Stop price'), { target: { value: '49900' } })
+    fireEvent.click(screen.getByRole('button', { name: /set stop/i }))
+    expect(intents.adjustStop).toHaveBeenCalledWith(49_900)
+
+    fireEvent.change(screen.getByLabelText('Target price'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: /set target/i }))
+    expect(intents.adjustTarget).toHaveBeenCalledWith(0)
+  })
+
+  it('disables actions while an intent is pending', () => {
+    seed(sample)
+    renderCenter(makeIntents(), { intentPending: true })
+    expect(screen.getByRole('button', { name: /^close$/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /stop → be/i })).toBeDisabled()
+  })
+
+  it('renders the ack toast', () => {
+    seed(sample)
+    renderCenter(makeIntents(), {
+      toast: { status: 'rejected', action: 'adjust_stop', reason: 'stop_widen_blocked' },
+    })
+    expect(screen.getByRole('status')).toHaveTextContent('stop_widen_blocked')
   })
 })

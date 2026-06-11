@@ -1787,3 +1787,32 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## src/redis_layer/keys.py — challenger + gate keys  [2026-06-10 — Stories 243/244]
 - `learner_challenger_current() → "learner:challenger:current"` (string/JSON), `learner_challenger_evaluations() → "learner:challenger:evaluations"` (list), `learner_gate_state() → "learner:gate:state"` (string/JSON). All in `KEY_REGISTRY` (count 55→58).
+
+## src/domain/manual_intent.py — operator manual-intent contract  [2026-06-11 — Terminal Slice C]
+- `ManualIntentAction(str, Enum)` — `CLOSE|PARTIAL_CLOSE|STOP_BREAKEVEN|ADJUST_STOP|ADJUST_TARGET`.
+- `ManualIntent(intent_id, action: ManualIntentAction, pct=0.0, stop_px=0.0, target_px=0.0, ts_ms=0)` — frozen dataclass.
+- `parse_manual_intent(fields: dict[str,str]) → ManualIntent | None` — None on malformed (missing intent_id/unknown action/bad floats); never raises.
+
+## src/risk/hl_manual_intent_gate.py — HLRiskLimits-backed intent gate  [2026-06-11 — Terminal Slice C]
+- `validate_manual_intent(intent, *, side: Side|None, current_stop_px, mark_px, candidate_stop_px, halted, widen_allowed, limits: HLRiskLimits, realized_pnl_usd, capital_usd) → RiskDecision` — close/partial/tighten approved unconditionally (incl. halted); stop WIDEN needs widen_allowed AND not-halted AND `check_daily_loss` pass; stop/target crossing the mark rejected (`stop_crosses_mark`/`target_crosses_mark`); pct ∈ (0,1) for partial; `side=None → "no_position"`, `mark_px=None → "mark_unavailable"`. Never raises (`gate_error` fallback).
+
+## src/agents/hl_executor_agent.py — manual-intent consumer + partial close  [2026-06-11 — Terminal Slice C]
+- `_consume_manual_intents()` — called in `run_cycle` between `_consume_and_execute` and `_manage_active_trades`, NOT kill-switch-gated (close-during-halt). Per symbol: cursor-seeded stream read (backlog-skip in `_initialize` via `_seed_intent_cursor`), parse → gate → `_apply_intent` → `_write_intent_ack(symbol, intent_id, action, status, reason)` (last-wins hash).
+- `partial_close(symbol, pct) → bool` — PUBLIC primitive: realizes PnL on the closed fraction (`_signed_pnl(pos, exit_px, size)`), reduces `pos.size`, `_replace_stop`, writes additive `partial_exit_*`/`remaining_size` trade-log fact via `_write_partial_exit_fact`. Preserves ACTIVE/TRAILING (never PARTIAL_EXIT). False on no position / pct outside (0,1) / no mark.
+- `_maybe_move_breakeven` is now tighten-only (skips the BE assignment when the current stop is already more favorable; still transitions to TRAILING).
+- Risk knob `manual_stop_widen_allowed` (default False) in BOTH `DEFAULT_HL_RISK_CONFIG` and run_hl's `_DEFAULT_RISK_CONFIG`.
+
+## src/redis_layer/keys.py — manual-intent keys  [2026-06-11 — Terminal Slice C]
+- `hl_manual_intent(symbol) → "hl:manual_intent:{symbol}"` (stream), `hl_manual_intent_ack(symbol) → "hl:manual_intent_ack:{symbol}"` (hash). `KEY_REGISTRY` 58→60.
+
+## src/dashboard_api — intent routes + models + service  [2026-06-11 — Terminal Slice C]
+- `POST /api/hl/positions/{symbol}/close → HLIntentHandle` · `…/close-partial {pct ∈ (0,1]}` (pct=1 → close action) · `…/stop {breakeven|stopPx}` · `…/target {targetPx ≥ 0; 0=clear}` — each writes ONE stream intent, returns pending handle. `GET …/intent-ack → HLIntentAck` (status pending|applied|rejected|none).
+- Models `hl_intent_models.py`: `HLPartialCloseRequest`, `HLStopIntentRequest` (breakeven XOR stopPx), `HLTargetIntentRequest`, `HLIntentHandle`, `HLIntentAck` — Zod lockstep `hlIntentHandleSchema`/`hlIntentAckSchema`.
+- Service `services/hl/manual_intents.py`: `submit_intent(ops, symbol, action, now_ms, *, pct, stop_px, target_px) → dict`, `read_ack(ops, symbol) → dict`. Never touches `manual_orders` (fake book).
+- `scan_trade_logs` additionally projects `partialExitPct/Size/Px/Ts`, `partialRealizedR`; `event_log` emits a `pexit-{tradeId}-{ts}` exit event (reasonCode `exit.manual`) per partial fact.
+- `domain.decision_vocabulary._EXIT_REASON_TO_CODE` += `"manual_close" → EXIT_MANUAL`.
+
+## frontend — manual-intent UI  [2026-06-11 — Terminal Slice C]
+- `useManualIntents(symbol, refreshSnapshot) → {handlers: {close, closePartial(pct), stopBreakeven, adjustStop(px), adjustTarget(px)}, toast: IntentToast|null, pending, dismissToast}` — dispatch + ack-poll (8×500ms).
+- API fns (`api/hyperliquid.ts`): `closeHLPosition`, `closeHLPositionPartial`, `setHLStopBreakeven`, `adjustHLStop`, `adjustHLTarget`, `getHLIntentAck`.
+- Dumb comps: `ClosePctSelector` (25/50/75 + free % + size/$ preview → onClosePct(fraction)), `ActionRow` (Stop→BE + stop/target PriceEdit), `ToastAck`. `PositionCommandCenter` props now `{intents, intentPending, toast, onDismissToast}`; `useOrderTicket.closePosition` DELETED (fake-book close path removed).

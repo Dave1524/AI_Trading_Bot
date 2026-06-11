@@ -4,6 +4,8 @@ import {
   hlBootstrapResponseSchema,
   hlCandleResponseSchema,
   hlEventLogResponseSchema,
+  hlIntentAckSchema,
+  hlIntentHandleSchema,
   hlOpenOrdersResponseSchema,
   hlOpenOrderSchema,
   hlResetHaltResponseSchema,
@@ -38,6 +40,26 @@ export const cancelHLOrder = (orderId: string) =>
 
 export const resetHLHalt = () =>
   apiPost('/hl/reset-halt', undefined, hlResetHaltResponseSchema)
+
+// Manual position intents (Phase 3 Slice C). Each POST writes one intent the
+// executor validates + acks — never the manual_orders fake book.
+export const closeHLPosition = (symbol: string) =>
+  apiPost(`/hl/positions/${symbol}/close`, undefined, hlIntentHandleSchema)
+
+export const closeHLPositionPartial = (symbol: string, pct: number) =>
+  apiPost(`/hl/positions/${symbol}/close-partial`, { pct }, hlIntentHandleSchema)
+
+export const setHLStopBreakeven = (symbol: string) =>
+  apiPost(`/hl/positions/${symbol}/stop`, { breakeven: true }, hlIntentHandleSchema)
+
+export const adjustHLStop = (symbol: string, stopPx: number) =>
+  apiPost(`/hl/positions/${symbol}/stop`, { stopPx }, hlIntentHandleSchema)
+
+export const adjustHLTarget = (symbol: string, targetPx: number) =>
+  apiPost(`/hl/positions/${symbol}/target`, { targetPx }, hlIntentHandleSchema)
+
+export const getHLIntentAck = (symbol: string) =>
+  apiGet(`/hl/positions/${symbol}/intent-ack`, hlIntentAckSchema)
 
 export function createHLStream(
   symbol: string,

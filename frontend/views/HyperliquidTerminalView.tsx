@@ -16,6 +16,7 @@ import { useHLBootstrap } from '../hooks/useHLBootstrap'
 import { useHLCandles } from '../hooks/useHLCandles'
 import { useHLStream } from '../hooks/useHLStream'
 import { useHaltReset } from '../hooks/useHaltReset'
+import { useManualIntents } from '../hooks/useManualIntents'
 import { useOrderCancel } from '../hooks/useOrderCancel'
 import { useOrderTicket } from '../hooks/useOrderTicket'
 import {
@@ -42,7 +43,7 @@ export function HyperliquidTerminalView() {
   const { topBar, market, chartMarkers } = useMarketStore()
   const orderBook = useOrderBookStore((s) => s.orderBook)
   const { recentTrades, openOrders, eventLog } = useTradesStore()
-  const { account, position } = useAccountStore()
+  const { account } = useAccountStore()
   const { signals, systemStatus, terminalHints } = useSignalStore()
 
   const { bootstrapping, refreshSnapshot } = useHLBootstrap(session.selectedSymbol)
@@ -56,6 +57,7 @@ export function HyperliquidTerminalView() {
   const liveMode = topBar?.mode === 'live'
   const halted = !!systemStatus?.halted
   const ticket = useOrderTicket({ selectedSymbol: session.selectedSymbol, liveMode, refreshSnapshot })
+  const manualIntents = useManualIntents(session.selectedSymbol, refreshSnapshot)
   const haltReset = useHaltReset(refreshSnapshot)
   const orderCancel = useOrderCancel(refreshSnapshot)
   const disableOrders = !account || halted || ticket.ticketStatus.kind === 'pending'
@@ -88,9 +90,13 @@ export function HyperliquidTerminalView() {
         onChange={session.setMobilePanel}
         className="lg:hidden"
       />
+      {/* Manage actions stay ENABLED while halted — close-during-halt is the point;
+          the executor's gate enforces risk-reducing-only. */}
       <PositionCommandCenter
-        closeDisabled={halted || ticket.ticketStatus.kind === 'pending'}
-        onClosePosition={(side, size) => void ticket.closePosition(side, size, position?.leverage ?? 1)}
+        intents={manualIntents.handlers}
+        intentPending={manualIntents.pending}
+        toast={manualIntents.toast}
+        onDismissToast={manualIntents.dismissToast}
         className={mobileVis('position')}
       />
       <div className="grid flex-1 gap-4 xl:grid-cols-[minmax(0,7fr)_minmax(260px,3fr)_minmax(260px,2fr)]">

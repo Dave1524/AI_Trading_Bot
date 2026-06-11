@@ -149,6 +149,7 @@ def scan_trade_logs(
         if fill_px is None or size is None:
             continue
         exit_ts = safe_float(data.get("exit_ts"))
+        partial_ts = safe_float(data.get("partial_exit_ts"))
         trades.append(
             {
                 "tradeId": data.get("trade_id", key.removeprefix("hl:trade_log:")),
@@ -168,6 +169,12 @@ def scan_trade_logs(
                 "exitPx": safe_float(data.get("exit_px")),
                 "realizedR": safe_float(data.get("realized_r")),
                 "flattenReason": data.get("flatten_reason") or None,
+                # Partial-exit fact (Slice C manual partial close) — last partial wins.
+                "partialExitPct": safe_float(data.get("partial_exit_pct")),
+                "partialExitSize": safe_float(data.get("partial_exit_size")),
+                "partialExitPx": safe_float(data.get("partial_exit_px")),
+                "partialExitTs": int(partial_ts) if partial_ts is not None else None,
+                "partialRealizedR": safe_float(data.get("partial_realized_r")),
             }
         )
     trades.sort(key=lambda item: item["timestamp"], reverse=True)

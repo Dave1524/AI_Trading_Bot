@@ -71,6 +71,8 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `hl:risk:feedback:{symbol}` — one-way A2A feedback Risk → TA (hash `{reason, confidence, ts_ms}`, TTL 300s; HLRiskAgent writes on every reject, HLTAAgent reads at cycle start)
 - `hl:executor:positions` — JSON dict of open positions per symbol
 - `hl:executor:realized_pnl` — daily realized PnL in USD
+- `hl:manual_intent:{symbol}` — Redis Stream of operator manual intents (UI → executor; close/partial_close/stop_breakeven/adjust_stop/adjust_target). Executor is the SINGLE consumer; validates inline via HLRiskLimits (risk-reducing only while halted)
+- `hl:manual_intent_ack:{symbol}` — hash: latest intent ack (intent_id, action, status applied|rejected, reason, ts_ms; last-wins, UI ToastAck polls it)
 - `hl:trade_log:{trade_id}` — HL paper trade execution record (hash; mirrors Polymarket trade:log fields)
 - `hl:kill_switch` — "1" = halt trading, "0" = inactive
 - `hl:kill_switch:reason` — human-readable reason for kill switch activation
@@ -127,6 +129,7 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 ## Hyperliquid Stack Operator Notes
 
 - `python scripts/run_hl.py` (no flags) is the decomposed HL stack: `HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent` as daemon threads. There is no other mode; the legacy monolith was retired (Audit #14).
+- **Before starting, `pgrep -f run_hl.py`** — a second concurrent stack double-consumes the signal streams and the two executors clobber each other's `hl:executor:positions` publishes. Use `.venv/bin/python` (bare `python3` is the Homebrew interpreter without project deps). Startup clock-skew warnings are the candle backfill replaying historical timestamps — transient, self-clearing.
 - `python scripts/run_hl.py --pipeline-only` runs only `HLDataPipelineAgent` — keeps `hl:features:*:latest` fresh without trading; useful for a quiet terminal between sessions.
 - `scripts/reset_hl_trading_halt.py` clears `hl:kill_switch` + `hl:circuit_breaker:state`; `start.sh --stop` runs it automatically so the next start does not see a latched halt.
 - `scripts/clean_hl_paper_state.py` wipes paper Redis state + `hl_fills` rows (dry-run default; `--yes` to mutate, `--redis-only` / `--sqlite-only` to scope).

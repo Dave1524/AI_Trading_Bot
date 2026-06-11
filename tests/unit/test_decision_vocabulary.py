@@ -61,6 +61,8 @@ def test_meta_level_is_always_an_event_level():
         ("time_stop", ReasonCode.EXIT_TIME_STOP),
         ("reversal_signal", ReasonCode.EXIT_REVERSAL),
         ("flatten", ReasonCode.EXIT_FLATTEN),
+        # Slice C ships the manual-close emitter (Phase 3 write path).
+        ("manual_close", ReasonCode.EXIT_MANUAL),
     ],
 )
 def test_reason_code_for_exit_maps_every_emitted_string(exit_reason, expected):
@@ -85,7 +87,7 @@ def test_exit_code_levels_match_spec(code, level):
     assert REASONS[code].level == level
 
 
-@pytest.mark.parametrize("unknown", ["", "wat", "manual_close", "STOP_HIT", "stop"])
+@pytest.mark.parametrize("unknown", ["", "wat", "STOP_HIT", "stop"])
 def test_reason_code_for_exit_unknown_is_none(unknown):
     # Unknown strings are omitted (event dropped), never raise.
     assert reason_code_for_exit(unknown) is None

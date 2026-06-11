@@ -8,6 +8,7 @@ from redis_layer.keys import (
     system_data_stale, paper_position,
     hl_bar_close,
     hl_executor_paused, hl_executor_session_baseline,
+    hl_manual_intent, hl_manual_intent_ack,
     system_metrics_llm_calls,
     system_metrics_llm_returns,
     system_metrics_llm_value_per_dollar,
@@ -130,7 +131,14 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["learner:gate:state"] == "string"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 58
+        assert len(KEY_REGISTRY) == 60
+
+    def test_hl_manual_intent_keys(self):
+        # Phase 3 Slice C: operator manual-intent stream + executor ack.
+        assert hl_manual_intent("BTC") == "hl:manual_intent:BTC"
+        assert hl_manual_intent_ack("BTC") == "hl:manual_intent_ack:BTC"
+        assert KEY_REGISTRY["hl:manual_intent:{symbol}"] == "stream"
+        assert KEY_REGISTRY["hl:manual_intent_ack:{symbol}"] == "hash"
 
     def test_hl_active_trades_key_in_registry(self):
         # hl-exit-06: per-symbol active-trade lifecycle state.

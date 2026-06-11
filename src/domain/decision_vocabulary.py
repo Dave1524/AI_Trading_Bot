@@ -136,6 +136,7 @@ _EXIT_REASON_TO_CODE: dict[str, ReasonCode] = {
     "time_stop": ReasonCode.EXIT_TIME_STOP,
     "reversal_signal": ReasonCode.EXIT_REVERSAL,
     "flatten": ReasonCode.EXIT_FLATTEN,
+    "manual_close": ReasonCode.EXIT_MANUAL,
 }
 
 
