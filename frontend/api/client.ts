@@ -25,7 +25,7 @@ import {
 } from '../schemas/agent-observability'
 import { hlLatencySummaryResponseSchema } from '../schemas/hl-latency'
 
-const API_BASE = '/api'
+export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api'
 
 export interface ApiResponse<T> {
   data: T | null

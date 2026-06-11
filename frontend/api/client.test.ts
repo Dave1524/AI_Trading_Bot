@@ -31,6 +31,20 @@ describe('apiGet', () => {
     const result = await apiGet('/widget', schema)
 
     expect(result).toEqual({ count: 7 })
+    expect(globalThis.fetch).toHaveBeenCalledWith('/api/widget')
+  })
+
+  it('uses VITE_API_BASE_URL when configured', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_API_BASE_URL', 'https://engine.example.com/api')
+    globalThis.fetch = mockFetch({ count: 7 }) as unknown as typeof fetch
+    const { apiGet: configuredApiGet } = await import('./client')
+
+    const result = await configuredApiGet('/widget', schema)
+
+    expect(result).toEqual({ count: 7 })
+    expect(globalThis.fetch).toHaveBeenCalledWith('https://engine.example.com/api/widget')
+    vi.unstubAllEnvs()
   })
 
   it('throws a shape-mismatch error when the response violates the schema', async () => {

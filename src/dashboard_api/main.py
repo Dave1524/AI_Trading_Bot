@@ -86,9 +86,17 @@ app = FastAPI(
     description="Real-time API for bot control, agent health, metrics, market data, and positions (SPEC-008)",
     version="0.2.0",
 )
+
+
+def _cors_origins_from_env() -> list[str]:
+    raw = os.environ.get("DASHBOARD_CORS_ORIGINS", "*").strip()
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or ["*"]
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins_from_env(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

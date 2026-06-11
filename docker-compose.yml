@@ -1,4 +1,4 @@
-# PolyScalper AI — Full stack (SPEC-008)
+# PolyScalper AI — Full stack (SPEC-008, Story 241 paper-mode cloud-ready)
 # Usage: docker compose up -d
 # Env: REDIS_URL, MODE=paper, OPENROUTER_API_KEY (optional for Narrative)
 # Explicit name so dashboard_api (running with cwd=/workspace) sees the same project as the host.
@@ -11,7 +11,7 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    restart: on-failure
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -25,10 +25,19 @@ services:
       AGENT: data_pipeline
       REDIS_URL: redis://redis:6379/0
       MODE: paper
+      PYTHONPATH: /app/src
     depends_on:
       redis:
         condition: service_healthy
-    restart: on-failure
+    volumes:
+      - sqlite_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; agent=os.environ['AGENT']; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists(f'system:health:{agent}') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
 
   ta_agent:
     build: .
@@ -37,10 +46,21 @@ services:
       AGENT: ta
       REDIS_URL: redis://redis:6379/0
       MODE: paper
+      PYTHONPATH: /app/src
     depends_on:
-      - redis
-      - data_pipeline
-    restart: on-failure
+      redis:
+        condition: service_healthy
+      data_pipeline:
+        condition: service_started
+    volumes:
+      - sqlite_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; agent=os.environ['AGENT']; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists(f'system:health:{agent}') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
 
   risk_agent:
     build: .
@@ -49,10 +69,21 @@ services:
       AGENT: risk
       REDIS_URL: redis://redis:6379/0
       MODE: paper
+      PYTHONPATH: /app/src
     depends_on:
-      - redis
-      - data_pipeline
-    restart: on-failure
+      redis:
+        condition: service_healthy
+      data_pipeline:
+        condition: service_started
+    volumes:
+      - sqlite_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; agent=os.environ['AGENT']; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists(f'system:health:{agent}') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
 
   executor_agent:
     build: .
@@ -61,15 +92,22 @@ services:
       AGENT: executor
       REDIS_URL: redis://redis:6379/0
       MODE: paper
-      COMPOSE_CWD: /workspace
-      PYTHONPATH: /workspace/src
+      PYTHONPATH: /app/src
     depends_on:
-      - redis
-      - data_pipeline
+      redis:
+        condition: service_healthy
+      data_pipeline:
+        condition: service_started
     volumes:
-      - sqlite_data:/workspace/data
+      - sqlite_data:/app/data
       - ./.cursor:/app/.cursor  # debug log (debug-bf3ced.log) when instrumentation active
-    restart: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; agent=os.environ['AGENT']; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists(f'system:health:{agent}') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
 
   narrative_agent:
     build: .
@@ -78,12 +116,21 @@ services:
       AGENT: narrative
       REDIS_URL: redis://redis:6379/0
       MODE: paper
-    env_file:
-      - .env
+      PYTHONPATH: /app/src
     depends_on:
-      - redis
-      - data_pipeline
-    restart: on-failure
+      redis:
+        condition: service_healthy
+      data_pipeline:
+        condition: service_started
+    volumes:
+      - sqlite_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; agent=os.environ['AGENT']; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists(f'system:health:{agent}') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
 
   learner_agent:
     build: .
@@ -92,13 +139,19 @@ services:
       AGENT: learner
       REDIS_URL: redis://redis:6379/0
       MODE: paper
-      COMPOSE_CWD: /workspace
-      PYTHONPATH: /workspace/src
+      PYTHONPATH: /app/src
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     volumes:
-      - sqlite_data:/workspace/data
-    restart: on-failure
+      - sqlite_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; agent=os.environ['AGENT']; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists(f'system:health:{agent}') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
 
   strategist_agent:
     build: .
@@ -107,13 +160,40 @@ services:
       AGENT: strategist
       REDIS_URL: redis://redis:6379/0
       MODE: paper
-    env_file:
-      - .env
+      PYTHONPATH: /app/src
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     volumes:
-      - sqlite_data:/workspace/data
-    restart: on-failure
+      - sqlite_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; agent=os.environ['AGENT']; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists(f'system:health:{agent}') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  hl_engine:
+    build: .
+    entrypoint: ["python", "scripts/run_hl.py"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      MODE: paper
+      PYTHONPATH: /app/src
+      HL_SQLITE_PATH: /app/data/hl_trading.db
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - sqlite_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, redis; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'), decode_responses=True); raise SystemExit(0 if r.exists('system:health:hl_data_pipeline') else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
 
   dashboard_api:
     build: .
@@ -124,16 +204,25 @@ services:
       REDIS_URL: redis://redis:6379/0
       DASHBOARD_PORT: 8000
       COMPOSE_CWD: /workspace
+      DASHBOARD_CORS_ORIGINS: ${DASHBOARD_CORS_ORIGINS:-*}
+      PYTHONPATH: /app/src
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     volumes:
       # Enable Docker control from dashboard API
       - /var/run/docker.sock:/var/run/docker.sock
       # Mount project directory so compose can access Dockerfile and build context
       - .:/workspace:ro
-      # Share SQLite DB with executor/learner/strategist (same volume as writers)
-      - sqlite_data:/workspace/data
-    restart: on-failure
+      # Share SQLite DBs with agent writers.
+      - sqlite_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
 volumes:
   redis_data:

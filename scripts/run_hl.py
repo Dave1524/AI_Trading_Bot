@@ -16,6 +16,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from redis_layer.client import RedisClient
+from config.loader import load_config
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
 from utils.logging import setup_logging
@@ -120,9 +121,17 @@ def _block_until_interrupt(logger: logging.Logger) -> None:
         logger.info("Stopped by user")
 
 
+def _create_redis_client_from_loaded_config() -> RedisClient:
+    global_cfg = load_config()
+    return RedisClient(global_cfg.redis)
+
+
+def _hl_sqlite_path() -> str:
+    return os.environ.get("HL_SQLITE_PATH", "data/hl_trading.db")
+
+
 def _run_pipeline_only(cfg, meta, redis_client, logger):
     from agents.hl_data_pipeline import HLDataPipelineAgent
-    from config.loader import load_config
 
     global_cfg = load_config()
     pipeline = HLDataPipelineAgent(
@@ -143,12 +152,11 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     from agents.hl_risk_agent import HLRiskAgent
     from agents.hl_ta_agent import HLTAAgent
     from agents.regime_classifier_agent import RegimeClassifierAgent
-    from config.loader import load_config
 
     global_cfg = load_config()
 
     logger.info("Initializing HL SQLite database")
-    db = DatabaseManager("data/hl_trading.db")
+    db = DatabaseManager(_hl_sqlite_path())
     hl_fills_repo.initialize(db)
 
     pipeline = HLDataPipelineAgent(
@@ -241,8 +249,7 @@ def main() -> None:
         sys.exit(1)
 
     logger.info("Connecting to Redis")
-    from config.schema import RedisConfig
-    redis_client = RedisClient(RedisConfig())
+    redis_client = _create_redis_client_from_loaded_config()
     redis_client.connect()
 
     if args.pipeline_only:
