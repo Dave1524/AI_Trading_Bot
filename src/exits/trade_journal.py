@@ -27,9 +27,10 @@ class JournalEntry:
     """Live state for one open trade.
 
     `mae_px` / `mfe_px` are excursions from entry (price deltas, sign-adjusted by
-    side), initialized to 0.0 at open and updated by `TradeJournal.sample`. They are
-    NOT absolute prices: for a LONG, a mark above entry is favorable; for a SHORT,
-    below entry is favorable. SPEC-009 S2.
+    side), initialized to 0.0 at open — or to the pre-restart extremes when a
+    rehydrated trade is reopened with a seed (M0.3) — and updated by
+    `TradeJournal.sample`. They are NOT absolute prices: for a LONG, a mark above
+    entry is favorable; for a SHORT, below entry is favorable. SPEC-009 S2.
     """
 
     trade_id: str
@@ -115,7 +116,14 @@ class TradeJournal:
         capital_usd: float,
         risk_pct: float | None = None,
         setup_id: str | None = None,
+        mae_px: float = 0.0,
+        mfe_px: float = 0.0,
+        sample_count: int = 0,
     ) -> JournalEntry:
+        """Start tracking a trade. ``mae_px``/``mfe_px``/``sample_count`` seed the
+        excursion state when a restarted executor rehydrates an already-open trade
+        (M0.3) — clamped so the MAE stays adverse-or-zero and the MFE
+        favorable-or-zero regardless of what the seed claims."""
         risk = self._risk_pct if risk_pct is None else risk_pct
         r_unit = entry_px * risk
         if r_unit == 0:
@@ -135,6 +143,9 @@ class TradeJournal:
             risk_pct=risk,
             r_unit=r_unit,
             setup_id=setup_id,
+            mae_px=min(mae_px, 0.0),
+            mfe_px=max(mfe_px, 0.0),
+            sample_count=max(sample_count, 0),
         )
         self._open[trade_id] = entry
         return entry

@@ -284,7 +284,7 @@ class HLExecutorAgent(BaseAgent):
             if not self._restore_protective_stop(pos):
                 continue
             self._open_positions[sym] = pos
-            self._reopen_journal_entry(pos)
+            self._reopen_journal_entry(pos, data)
             logger.info(
                 "[hl_executor] Rehydrated %s %s size=%s stop=%.2f tranches=%d/%d trade_id=%s",
                 sym, pos.side.value, pos.size, pos.stop_loss_px,
@@ -360,11 +360,15 @@ class HLExecutorAgent(BaseAgent):
         pos.stop_order_id = stop_id
         return True
 
-    def _reopen_journal_entry(self, pos: _OpenPosition) -> None:
-        """Resume MAE/MFE tracking for a rehydrated trade (sampling restarts now —
-        pre-restart excursions lived only in process memory; accepted M0 limit)."""
+    def _reopen_journal_entry(self, pos: _OpenPosition, payload: dict) -> None:
+        """Resume MAE/MFE tracking for a rehydrated trade, seeded with the
+        pre-restart excursions published in the position payload so the final
+        journaled mae_R/mfe_R cover the whole trade, not just the post-restart
+        leg. A legacy/malformed seed degrades to zeros (the old
+        sampling-restarts-now behavior) — never to a lost journal entry."""
         if not pos.trade_id:
             return
+        mae_px, mfe_px, sample_count = self._excursion_seed(payload)
         try:
             self._journal.open(
                 pos.trade_id,
@@ -374,12 +378,28 @@ class HLExecutorAgent(BaseAgent):
                 entry_ts_ms=int(pos.filled_ts * 1000),
                 capital_usd=self._capital_usd,
                 setup_id=pos.setup_id,
+                mae_px=mae_px,
+                mfe_px=mfe_px,
+                sample_count=sample_count,
             )
             self._open_trade_ids[pos.symbol] = pos.trade_id
         except Exception:
             logger.error(
                 "[hl_executor] Failed to reopen journal for %s", pos.trade_id, exc_info=True
             )
+
+    @staticmethod
+    def _excursion_seed(payload: dict) -> tuple[float, float, int]:
+        """Pre-restart MAE/MFE excursion seed from the published payload; zeros
+        when the fields are absent (pre-upgrade payload) or malformed (fail-safe)."""
+        try:
+            return (
+                float(payload.get("mae_px", 0) or 0),
+                float(payload.get("mfe_px", 0) or 0),
+                int(payload.get("sample_count", 0) or 0),
+            )
+        except (TypeError, ValueError):
+            return 0.0, 0.0, 0
 
     def run_cycle(self) -> None:
         assert self._kill_switch is not None
@@ -401,8 +421,11 @@ class HLExecutorAgent(BaseAgent):
         # risk-reducing-only (close / partial / tighten) while halted.
         self._consume_manual_intents()
         self._manage_active_trades()
-        self._publish_state()
+        # Sample BEFORE publishing so the payload carries this cycle's excursions —
+        # the M0.3 rehydrate seeds the reopened journal from the published state,
+        # and publishing first would lose the final pre-restart sample.
         self._sample_open_trades()
+        self._publish_state()
         self._session_drawdown_guard()
 
     def _consume_and_execute(self, symbol: str) -> None:
@@ -1500,6 +1523,7 @@ class HLExecutorAgent(BaseAgent):
         engine-state chip without recomputing the engine's decisions.
         """
         mae_r, mfe_r = self._excursions_r(pos)
+        journal_entry = self._journal.peek(pos.trade_id)
         return {
             "side": pos.side.value,
             "size": pos.size,
@@ -1515,6 +1539,12 @@ class HLExecutorAgent(BaseAgent):
             "atr_at_entry": pos.atr_at_entry,
             "mae_r": mae_r,
             "mfe_r": mfe_r,
+            # Raw excursion state (price deltas + sample count) — the M0.3 restart
+            # rehydrate seeds the reopened journal from these; mae_r/mfe_r above are
+            # derived against r_distance and not losslessly reversible.
+            "mae_px": journal_entry.mae_px if journal_entry else 0.0,
+            "mfe_px": journal_entry.mfe_px if journal_entry else 0.0,
+            "sample_count": journal_entry.sample_count if journal_entry else 0,
             "regime_at_entry": pos.regime_at_entry,
             "time_stop_sec": self._time_stop_sec,
             # M0.1 tranche state (also the M0.3 restart-rehydrate source of truth).

@@ -110,6 +110,23 @@ def test_publish_state_recomputes_mae_mfe_against_r_distance() -> None:
     assert payload["mfe_r"] == 0.8
 
 
+def test_publish_state_includes_raw_excursions_for_restart_seed() -> None:
+    client, ops = _redis()
+    agent = _agent(client)
+    pos = _position()
+    agent._open_positions["BTC"] = pos
+    agent._journal.open(pos.trade_id, "BTC", Side.LONG, pos.entry_px, 0, 10_000.0)
+    agent._journal.sample(pos.trade_id, 49_900.0)  # -100 adverse
+    agent._journal.sample(pos.trade_id, 50_200.0)  # +200 favorable
+    payload = _published(agent, ops)
+
+    # Raw price-delta excursions (not R) — the M0.3 rehydrate seeds the reopened
+    # journal entry from these, so they must round-trip losslessly.
+    assert payload["mae_px"] == -100.0
+    assert payload["mfe_px"] == 200.0
+    assert payload["sample_count"] == 2
+
+
 def test_publish_state_failsafe_when_journal_entry_missing() -> None:
     client, ops = _redis()
     agent = _agent(client)
@@ -117,6 +134,9 @@ def test_publish_state_failsafe_when_journal_entry_missing() -> None:
     payload = _published(agent, ops)
     assert payload["mae_r"] == 0.0
     assert payload["mfe_r"] == 0.0
+    assert payload["mae_px"] == 0.0
+    assert payload["mfe_px"] == 0.0
+    assert payload["sample_count"] == 0
 
 
 def test_publish_state_mae_mfe_fall_back_to_journal_R_when_no_r_distance() -> None:

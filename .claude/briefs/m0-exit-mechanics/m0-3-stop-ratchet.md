@@ -39,8 +39,10 @@ breakeven exemption). Rung-0 stops stay genuine `stop_hit` + monitor feed.
 paper positions are virtual, so the published payload IS the position):
 - full tranche + ratchet state restores (ladder, fractions, tranches_filled,
   stop px/style, VWAP accumulators, initial_size, setup_id, trade_id, lifecycle);
-- journal entries are reopened so MAE/MFE/R accounting continues (sampling restarts
-  from rehydrate — accepted M0 limitation, prior excursions live only in memory);
+- journal entries are reopened so MAE/MFE/R accounting continues (follow-up shipped:
+  the payload now carries raw `mae_px`/`mfe_px`/`sample_count` and the reopened
+  entry is seeded from them, so excursions survive the restart instead of
+  restarting from zero — the original accepted M0 limitation is closed);
 - paper mode re-issues synthetic stop order ids; a live client re-places the
   protective stop and FLATTENS on failure (no stop, no position);
 - fail-safe: malformed entries are skipped, an unreadable key leaves the book empty,

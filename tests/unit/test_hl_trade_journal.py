@@ -175,6 +175,54 @@ def test_risk_pct_override_at_open() -> None:
     assert entry.r_unit == pytest.approx(1_000.0)  # 50_000 * 0.02
 
 
+def test_open_with_excursion_seed() -> None:
+    journal = _journal()
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0,
+        mae_px=-1_000.0, mfe_px=1_500.0, sample_count=42,
+    )
+    assert entry.mae_px == pytest.approx(-1_000.0)
+    assert entry.mfe_px == pytest.approx(1_500.0)
+    assert entry.sample_count == 42
+    assert entry.mae_R == pytest.approx(-2.0)  # -1000 / r_unit 500
+    assert entry.mfe_R == pytest.approx(3.0)
+
+
+def test_open_seed_clamps_invalid_signs() -> None:
+    journal = _journal()
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0,
+        mae_px=500.0, mfe_px=-500.0, sample_count=-3,
+    )
+    assert entry.mae_px == 0.0  # MAE is adverse-or-zero by invariant
+    assert entry.mfe_px == 0.0  # MFE is favorable-or-zero by invariant
+    assert entry.sample_count == 0
+
+
+def test_sample_extends_seeded_extremes_monotonically() -> None:
+    journal = _journal()
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0,
+        mae_px=-1_000.0, mfe_px=1_500.0, sample_count=10,
+    )
+    journal.sample("t1", 49_500.0)  # milder adverse than the seed — seed held
+    journal.sample("t1", 52_000.0)  # beyond the seeded favorable — extends
+    assert entry.mae_px == pytest.approx(-1_000.0)
+    assert entry.mfe_px == pytest.approx(2_000.0)
+    assert entry.sample_count == 12
+
+
+def test_close_carries_seeded_excursions() -> None:
+    journal = _journal()
+    journal.open(
+        "t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0,
+        mae_px=-1_000.0, mfe_px=1_500.0, sample_count=10,
+    )
+    closed = journal.close("t1", exit_px=50_500.0, exit_ts_ms=1, exit_reason="reversal_signal")
+    assert closed.mae_R == pytest.approx(-2.0)
+    assert closed.mfe_R == pytest.approx(3.0)
+
+
 def test_peek_returns_live_open_entry() -> None:
     journal = _journal()
     journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)

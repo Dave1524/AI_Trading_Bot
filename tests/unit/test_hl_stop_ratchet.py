@@ -26,6 +26,7 @@ from exits.stop_styles import STOP_STYLE_RATCHET
 from exits.tp_split_policy import TP_SPLIT_PRESETS, TPSplitPolicy
 from pre_trade import build_context_from_signal
 from redis_layer.keys import (
+    hl_executor_positions,
     hl_features,
     hl_monitoring_metrics,
     hl_risk_approved,
@@ -36,6 +37,7 @@ from tests.unit.test_hl_executor_tranches import (
     ENTRY,
     R_DIST,
     SIZE,
+    STOP,
     TP1,
     TP2,
     _agent,
@@ -203,9 +205,75 @@ class TestRestartSurvival:
         vwap = (0.004 * TP1 + 0.004 * TP2 + 0.002 * TP1) / SIZE
         assert float(log["exit_vwap_px"]) == pytest.approx(vwap)
 
-    def test_rehydrate_skips_terminal_malformed_and_foreign_symbols(self):
-        from redis_layer.keys import hl_executor_positions
+    def test_rehydrate_seeds_journal_excursions(self):
+        """Pre-restart MAE/MFE survive the restart: the published payload carries
+        the raw excursions and the reopened journal entry is seeded from them
+        (closes the M0.3 accepted limitation — sampling restarted from zero)."""
+        pos_a = _open_ratchet_long(self.ops, self.agent_a, TP_SPLIT_PRESETS["40_40_20"])
+        trade_id = pos_a.trade_id
+        _cycle_at(self.ops, self.agent_a, ENTRY - 100.0)  # adverse, above the 49_850 stop
+        _cycle_at(self.ops, self.agent_a, ENTRY + 200.0)  # favorable, below TP1
 
+        published = json.loads(self.ops.string_get(hl_executor_positions()))["BTC"]
+        assert published["mae_px"] == pytest.approx(-100.0)
+        assert published["mfe_px"] == pytest.approx(200.0)
+        assert published["sample_count"] == 3  # entry, adverse, favorable cycles
+
+        agent_b = _agent(self.client)  # fresh process, same Redis
+        agent_b._initialize()
+
+        entry_b = agent_b._journal.peek(trade_id)
+        assert entry_b is not None
+        assert entry_b.mae_px == pytest.approx(-100.0)
+        assert entry_b.mfe_px == pytest.approx(200.0)
+        assert entry_b.sample_count == 3
+
+        # Seeded extremes keep extending monotonically: a milder adverse mark
+        # after the restart must not shrink the surviving MAE.
+        _cycle_at(self.ops, agent_b, ENTRY - 50.0)
+        entry_b = agent_b._journal.peek(trade_id)
+        assert entry_b.mae_px == pytest.approx(-100.0)
+        assert entry_b.sample_count == 4
+
+    def test_rehydrate_seeds_zeros_for_legacy_payload_without_excursions(self):
+        """A pre-upgrade payload (no mae_px/mfe_px/sample_count) still reopens the
+        journal — zeroed seeds, i.e. the old sampling-restarts-now behavior."""
+        self.ops.string_set(
+            hl_executor_positions(),
+            json.dumps({"BTC": {
+                "side": "LONG", "size": 0.01, "entry_px": ENTRY, "stop_px": STOP,
+                "lifecycle": "ACTIVE", "trade_id": "t_legacy", "opened_at_ms": 1000,
+            }}),
+            ttl=None,
+        )
+        agent_b = _agent(self.client)
+        agent_b._initialize()
+
+        assert "BTC" in agent_b._open_positions
+        entry = agent_b._journal.peek("t_legacy")
+        assert entry is not None
+        assert (entry.mae_px, entry.mfe_px, entry.sample_count) == (0.0, 0.0, 0)
+
+    def test_rehydrate_seeds_zeros_on_malformed_excursions(self):
+        """Garbage excursion values degrade to zeroed seeds — a corrupt seed must
+        never cost the trade its journal entry (fail-safe)."""
+        self.ops.string_set(
+            hl_executor_positions(),
+            json.dumps({"BTC": {
+                "side": "LONG", "size": 0.01, "entry_px": ENTRY, "stop_px": STOP,
+                "lifecycle": "ACTIVE", "trade_id": "t_mal", "opened_at_ms": 1000,
+                "mae_px": "garbage", "mfe_px": 200.0, "sample_count": 3,
+            }}),
+            ttl=None,
+        )
+        agent_b = _agent(self.client)
+        agent_b._initialize()
+
+        entry = agent_b._journal.peek("t_mal")
+        assert entry is not None
+        assert (entry.mae_px, entry.mfe_px, entry.sample_count) == (0.0, 0.0, 0)
+
+    def test_rehydrate_skips_terminal_malformed_and_foreign_symbols(self):
         self.ops.string_set(
             hl_executor_positions(),
             json.dumps({
