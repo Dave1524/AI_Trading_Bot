@@ -1840,3 +1840,6 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## src/dashboard_api/services/hl/snapshot_views.py — Phase 4 M0  [2026-06-11 — Phase 4]
 - `account(symbol, position, system_status, trades, realized_pnl: float = 0.0) → dict` — updated signature; equity = 10_000 + realized_pnl; realized passed from build_snapshot reading hl:executor:realized_pnl
+
+## src/dashboard_api/models/hl_terminal_models.py — fix: HLEventLogEntry.symbol  [2026-06-11]
+- `HLEventLogEntry.symbol: str` — added (was missing; Pydantic was silently stripping the field that all builder functions already wrote into their raw dicts, causing Zod to reject every snapshot tick)

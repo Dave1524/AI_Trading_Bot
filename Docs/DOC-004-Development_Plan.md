@@ -859,3 +859,10 @@ Updated after each session.
 - New interfaces: `TPSplitPolicy` + `TP_SPLIT_PRESETS` + `tp_split_policy_from`, `ManagementProfile` + `management_profile_from` + `resolve_management_profile`, `normalize_stop_style`, `compute_target_plan(..., tp_split=)`, `build_context_from_signal(..., management_profile=)`, executor payload fields (`initial_size`, `tp_targets_px`, `tp_fractions`, `tranches_filled`, `closed_size`, `closed_notional`, `runner_fraction`, `setup_id`, `stop_style`), trade-log fields (`exit_vwap_px`, `tranches_filled`, `partial_exit_reason=tp{k}_fill`), exit_reason `ratchet_stop`
 - Behavior notes: legacy signals (no profile) are bit-identical to before at every hop (explicit `tranche_mode` flag prevents the dead `partials=[0.5]` from silently flipping semantics). Ratchet style disables MFE-breakeven + Chandelier for that position (manual ratchet per DoopieCash; lifecycle stays ACTIVE). MAE/MFE sampling restarts on rehydrate (in-memory excursions are not persisted — accepted M0 limitation). Live behavior changes (profiles + rehydration) require the next operator restart of `run_hl.py` — NOT done in this session.
 - Verified: capstone sim drives strategy→risk→executor on fakeredis (40/40/20 scale-out, stop SL→breakeven→TP1, 20% runner persists past TP2 with no trail creep, retrace exits runner at TP1 as `ratchet_stop`, blended VWAP/R asserted). `make test-hl` 1223 passed; `make test-unit` 2367 passed / 4 skipped (Polymarket track untouched); `make lint` clean.
+
+### [2026-06-11] — Fix: HLEventLogEntry missing symbol field — entire dashboard blank
+- Spec: N/A (diagnosis brief `fix-hl-event-log-symbol-missing.md`)
+- Files modified: `src/dashboard_api/models/hl_terminal_models.py` (added `symbol: str` to `HLEventLogEntry`), `tests/unit/dashboard_api/models/test_hl_terminal_models.py` (updated fixture with `symbol`)
+- Files created: `tests/unit/test_hl_terminal_models.py` (regression test `test_fix_event_log_entry_includes_symbol`)
+- New interfaces: none — model field restoration only
+- Tests added: `tests/unit/test_hl_terminal_models.py::test_fix_event_log_entry_includes_symbol`
