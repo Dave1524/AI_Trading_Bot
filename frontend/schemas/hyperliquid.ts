@@ -96,6 +96,9 @@ export const hlSignalSummarySchema = z.object({
   executionStatus: z.string(),
   regime: z.string(),
   metrics: hlSignalMetricsSchema,
+  lastRejectReason: z.string().nullish(),
+  lastRejectConfidence: z.number().nullish(),
+  lastRejectTsMs: z.number().nullish(),
 })
 
 export const hlPositionStateSchema = z.object({
@@ -204,6 +207,7 @@ export const hlSystemStatusSchema = z.object({
   polyDataStale: z.boolean().optional(),
   hlFeedStale: z.boolean().optional(),
   halted: z.boolean(),
+  paused: z.boolean().optional(),
   warning: z.string().nullable(),
   killSwitchActive: z.boolean(),
   circuitBreaker: hlCircuitBreakerSchema,

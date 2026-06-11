@@ -52,19 +52,14 @@ describe('HyperliquidTerminalView', () => {
   it('renders the headline section, panels and the chart stub', () => {
     render(<HyperliquidTerminalView />)
     expect(screen.getByRole('heading', { level: 1, name: /hyperliquid terminal/i })).toBeInTheDocument()
-    const panelTitles = [
-      'Chart Context',
-      'Order Ticket',
-      'Order Book',
-      'Event Log',
-      'Signals & Metrics',
-      'Open Orders',
-      'Account State',
-      'Position',
-    ]
-    for (const title of panelTitles) {
-      expect(screen.getByRole('heading', { name: title })).toBeInTheDocument()
-    }
+    // Core panels present in the new shell
+    expect(screen.getByRole('heading', { name: 'Chart Context' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Entry Readiness' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Order Ticket' })).toBeInTheDocument()
+    // Dock tabs
+    expect(screen.getByRole('button', { name: /positions/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /events/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /decisions/i })).toBeInTheDocument()
     expect(screen.getByTestId('chart-stub')).toBeInTheDocument()
   })
 

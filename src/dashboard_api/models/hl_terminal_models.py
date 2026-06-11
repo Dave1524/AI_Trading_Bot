@@ -38,6 +38,7 @@ class HLSystemStatus(BaseModel):
     hlFeedStale: bool
     polyDataStale: bool
     halted: bool
+    paused: bool = False
     warning: str | None
     killSwitchActive: bool
     circuitBreaker: HLCircuitBreaker
@@ -64,6 +65,9 @@ class HLSignalSummary(BaseModel):
     executionStatus: str
     regime: str
     metrics: HLSignalMetrics
+    lastRejectReason: str | None = None
+    lastRejectConfidence: float | None = None
+    lastRejectTsMs: int | None = None
 
 
 class HLEventLogEntry(BaseModel):

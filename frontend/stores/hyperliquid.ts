@@ -22,7 +22,7 @@ export type ConnectionState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 
 type SessionStore = {
   selectedSymbol: string
   selectedTimeframe: HLTimeframe
-  mobilePanel: 'chart' | 'orderBook' | 'position' | 'signals' | 'orders' | 'logs'
+  mobilePanel: 'chart' | 'position' | 'activity'
   connection: ConnectionState
   lastSyncAt: number | null
   symbols: string[]
@@ -56,7 +56,9 @@ type TradesStore = {
 type AccountStore = {
   account: HLAccountState | null
   position: HLPositionState | null
+  positionsBySymbol: Record<string, HLPositionState>
   setAccountState: (payload: Pick<AccountStore, 'account' | 'position'>) => void
+  mergePosition: (symbol: string, position: HLPositionState | null) => void
 }
 
 type SignalStore = {
@@ -67,9 +69,9 @@ type SignalStore = {
 }
 
 export const useSessionStore = create<SessionStore>((set) => ({
-  selectedSymbol: 'BTC',
-  selectedTimeframe: '5m',
-  mobilePanel: 'chart',
+  selectedSymbol: 'BTC' as const,
+  selectedTimeframe: '5m' as HLTimeframe,
+  mobilePanel: 'chart' as const,
   connection: 'idle',
   lastSyncAt: null,
   symbols: [],
@@ -103,7 +105,17 @@ export const useTradesStore = create<TradesStore>((set) => ({
 export const useAccountStore = create<AccountStore>((set) => ({
   account: null,
   position: null,
+  positionsBySymbol: {},
   setAccountState: (payload) => set(payload),
+  mergePosition: (symbol, position) =>
+    set((state) => {
+      if (position) {
+        return { positionsBySymbol: { ...state.positionsBySymbol, [symbol]: position } }
+      }
+      const next = { ...state.positionsBySymbol }
+      delete next[symbol]
+      return { positionsBySymbol: next }
+    }),
 }))
 
 export const useSignalStore = create<SignalStore>((set) => ({
@@ -134,6 +146,7 @@ export function applyHyperliquidSnapshot(snapshot: HLSnapshotResponse) {
     account: snapshot.account,
     position: snapshot.position,
   })
+  useAccountStore.getState().mergePosition(snapshot.symbol, snapshot.position)
   useSignalStore.getState().setSignalState({
     signals: snapshot.signals,
     systemStatus: snapshot.systemStatus,
@@ -145,12 +158,12 @@ export function resetHyperliquidStores() {
   useMarketStore.setState({ topBar: null, market: null, chartMarkers: [] })
   useOrderBookStore.setState({ orderBook: null })
   useTradesStore.setState({ recentTrades: [], openOrders: [], eventLog: [] })
-  useAccountStore.setState({ account: null, position: null })
+  useAccountStore.setState({ account: null, position: null, positionsBySymbol: {} })
   useSignalStore.setState({ signals: null, systemStatus: null, terminalHints: [] })
   useSessionStore.setState({
     selectedSymbol: 'BTC',
     selectedTimeframe: '5m',
-    mobilePanel: 'chart',
+    mobilePanel: 'chart' as const,
     connection: 'idle',
     lastSyncAt: null,
     symbols: [],

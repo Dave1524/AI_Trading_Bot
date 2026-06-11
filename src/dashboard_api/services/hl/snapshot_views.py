@@ -309,13 +309,12 @@ def account(
     position: dict[str, Any] | None,
     system_status: dict[str, Any],
     trades: list[dict[str, Any]],
+    realized_pnl: float = 0.0,
 ) -> dict[str, Any]:
-    equity = 10_000.0
-    realized = 0.0
+    equity = 10_000.0 + realized_pnl
+    realized = realized_pnl
     if position is not None:
         equity += position["unrealizedPnlUsd"]
-    if trades:
-        realized = sum(0.0 for _ in trades)
     margin_used = position["marginUsedUsd"] if position else 0.0
     return {
         "symbol": symbol,

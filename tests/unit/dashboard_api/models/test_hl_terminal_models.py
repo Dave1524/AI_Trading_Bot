@@ -32,6 +32,7 @@ _SYSTEM_STATUS = {
     "hlFeedStale": False,
     "polyDataStale": False,
     "halted": False,
+    "paused": False,
     "warning": None,
     "killSwitchActive": False,
     "circuitBreaker": {"active": False, "reason": None, "consecutiveRejects": 0},

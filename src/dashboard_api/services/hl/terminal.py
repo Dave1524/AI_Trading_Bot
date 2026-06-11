@@ -26,7 +26,7 @@ from dashboard_api.services.hl import fills, order_book, positions, snapshot_vie
 from dashboard_api.services.hl._safe import safe_float, safe_int
 from dashboard_api.services.hl.manual_orders import list_orders
 from dashboard_api.services.hl.status import HL_FEATURE_STALE_MS, HL_STALE_SIGNAL_AGE_SEC
-from redis_layer.keys import hl_signals
+from redis_layer.keys import hl_executor_realized_pnl, hl_risk_feedback, hl_signals
 from redis_layer.operations import RedisOperations
 
 DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h"]
@@ -52,6 +52,12 @@ def _latest_signal(
     fields = entry[0][1] if entry else {}
     updated_ts = feature_snapshot.get("updated_ts_ms")
     metrics = status.load_monitoring_metrics(ops)
+    risk_feedback: dict[str, Any] = {}
+    if ops is not None:
+        try:
+            risk_feedback = ops.hash_get(hl_risk_feedback(symbol)) or {}
+        except Exception:
+            pass
     return {
         "setupId": fields.get("setup_id"),
         "side": str(fields.get("side", "")).lower() if fields.get("side") else None,
@@ -67,6 +73,9 @@ def _latest_signal(
             "riskUtilizationPct": status.derive_risk_utilization(metrics),
             "executionQueue": 0,
         },
+        "lastRejectReason": risk_feedback.get("reason"),
+        "lastRejectConfidence": safe_float(risk_feedback.get("confidence")),
+        "lastRejectTsMs": int(risk_feedback["ts_ms"]) if risk_feedback.get("ts_ms") else None,
     }
 
 
@@ -160,6 +169,14 @@ def build_snapshot(
         symbol, display_price or mark_px, open_position, now_ms,
         setup_id=position_meta.get("setupId"), confidence=position_meta.get("confidence"),
     )
+    realized_pnl = 0.0
+    if ops is not None:
+        try:
+            raw = ops.string_get(hl_executor_realized_pnl())
+            if raw is not None:
+                realized_pnl = float(raw)
+        except Exception:
+            pass
     signals = _latest_signal(ops, symbol, feature_snapshot, now_ms)
     metrics = status.load_monitoring_metrics(ops)
     terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)
@@ -167,7 +184,7 @@ def build_snapshot(
     open_orders = [order for order in manual_orders if order["status"] in {"open", "pending"}]
     event_log = snapshot_views.event_log(symbol, signals, trades, system_status, manual_orders)
     chart_markers = snapshot_views.chart_markers(trades, manual_orders)
-    account = snapshot_views.account(symbol, position, system_status, trades)
+    account = snapshot_views.account(symbol, position, system_status, trades, realized_pnl)
     return HLSnapshotResponse.model_validate(
         {
             "symbol": symbol,

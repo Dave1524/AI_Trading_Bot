@@ -20,6 +20,7 @@ from dashboard_api.models.hl_terminal_models import HLSystemStatus
 from dashboard_api.services.hl._safe import safe_float, safe_int, safe_json
 from redis_layer.keys import (
     hl_circuit_breaker_state,
+    hl_executor_paused,
     hl_features,
     hl_kill_switch,
     hl_kill_switch_reason,
@@ -113,12 +114,14 @@ def build_system_status(
     kill_switch = False
     kill_reason = None
     circuit_breaker: dict[str, Any] = {}
+    paused = False
     if ops is not None:
         try:
             poly_stale = ops.string_get(system_data_stale()) == "1"
             kill_switch = ops.string_get(hl_kill_switch()) == "1"
             kill_reason = ops.string_get(hl_kill_switch_reason())
             circuit_breaker = ops.hash_get(hl_circuit_breaker_state())
+            paused = ops.string_get(hl_executor_paused()) == "1"
         except Exception:
             poly_stale = True
     updated_ts = safe_int(feature_snapshot.get("updated_ts_ms"))
@@ -133,6 +136,7 @@ def build_system_status(
             "hlFeedStale": hl_feed_stale,
             "polyDataStale": poly_stale,
             "halted": stale or kill_switch,
+            "paused": paused,
             "warning": _halt_warning(kill_switch, kill_reason, stale, circuit_breaker),
             "killSwitchActive": kill_switch,
             "circuitBreaker": {

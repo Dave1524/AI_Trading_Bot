@@ -1,52 +1,41 @@
-import { AccountStatePanel } from '../components/hyperliquid/AccountStatePanel'
 import { ChartPanel } from '../components/hyperliquid/ChartPanel'
-import { EventLogPanel } from '../components/hyperliquid/EventLogPanel'
+import { EntryReadinessCard } from '../components/hyperliquid/EntryReadinessCard'
+import { FooterStatusBar } from '../components/hyperliquid/FooterStatusBar'
 import { MobilePanelNav } from '../components/hyperliquid/MobilePanelNav'
-import { OpenOrdersPanel } from '../components/hyperliquid/OpenOrdersPanel'
-import { OrderBookPanel } from '../components/hyperliquid/OrderBookPanel'
 import { OrderTicketPanel } from '../components/hyperliquid/OrderTicketPanel'
 import { PositionCommandCenter } from '../components/hyperliquid/PositionCommandCenter'
-import { RecentTradesPane } from '../components/hyperliquid/RecentTradesPane'
-import { SafetyBanner } from '../components/hyperliquid/SafetyBanner'
-import { SignalsMetricsPanel } from '../components/hyperliquid/SignalsMetricsPanel'
+import { SystemRibbon } from '../components/hyperliquid/SystemRibbon'
+import { TerminalDock } from '../components/hyperliquid/TerminalDock'
 import { TerminalHeader } from '../components/hyperliquid/TerminalHeader'
-import { TerminalHints } from '../components/hyperliquid/TerminalHints'
 import { useFundingCountdown } from '../hooks/useFundingCountdown'
 import { useHLBootstrap } from '../hooks/useHLBootstrap'
 import { useHLCandles } from '../hooks/useHLCandles'
 import { useHLStream } from '../hooks/useHLStream'
 import { useHaltReset } from '../hooks/useHaltReset'
 import { useManualIntents } from '../hooks/useManualIntents'
-import { useOrderCancel } from '../hooks/useOrderCancel'
 import { useOrderTicket } from '../hooks/useOrderTicket'
 import {
   useAccountStore,
   useMarketStore,
-  useOrderBookStore,
   useSessionStore,
   useSignalStore,
   useTradesStore,
 } from '../stores/hyperliquid'
 
-type MobilePanelId = 'chart' | 'orderBook' | 'position' | 'signals' | 'orders' | 'logs'
 const _MOBILE_PANELS = [
-  { id: 'chart', label: 'Chart' },
-  { id: 'orderBook', label: 'Order Book' },
-  { id: 'position', label: 'Position' },
-  { id: 'signals', label: 'Signals' },
-  { id: 'orders', label: 'Orders' },
-  { id: 'logs', label: 'Logs' },
-] as const satisfies ReadonlyArray<{ id: MobilePanelId; label: string }>
+  { id: 'chart' as const, label: 'Chart' },
+  { id: 'position' as const, label: 'Position' },
+  { id: 'activity' as const, label: 'Activity' },
+]
 
 export function HyperliquidTerminalView() {
   const session = useSessionStore()
   const { topBar, market, chartMarkers } = useMarketStore()
-  const orderBook = useOrderBookStore((s) => s.orderBook)
-  const { recentTrades, openOrders, eventLog } = useTradesStore()
-  const { account } = useAccountStore()
-  const { signals, systemStatus, terminalHints } = useSignalStore()
+  const { eventLog } = useTradesStore()
+  const { account, position, positionsBySymbol } = useAccountStore()
+  const { signals, systemStatus } = useSignalStore()
 
-  const { bootstrapping, refreshSnapshot } = useHLBootstrap(session.selectedSymbol)
+  const { refreshSnapshot } = useHLBootstrap(session.selectedSymbol)
   const { candles, candlesLoading, candlesError } = useHLCandles(
     session.selectedSymbol,
     session.selectedTimeframe,
@@ -56,17 +45,20 @@ export function HyperliquidTerminalView() {
 
   const liveMode = topBar?.mode === 'live'
   const halted = !!systemStatus?.halted
-  const ticket = useOrderTicket({ selectedSymbol: session.selectedSymbol, liveMode, refreshSnapshot })
   const manualIntents = useManualIntents(session.selectedSymbol, refreshSnapshot)
   const haltReset = useHaltReset(refreshSnapshot)
-  const orderCancel = useOrderCancel(refreshSnapshot)
+  const ticket = useOrderTicket({ selectedSymbol: session.selectedSymbol, liveMode, refreshSnapshot })
   const disableOrders = !account || halted || ticket.ticketStatus.kind === 'pending'
-  const mobileVis = (p: MobilePanelId) =>
-    session.mobilePanel === p ? 'block lg:block' : 'hidden lg:block'
+  const nowMs = session.lastSyncAt ?? Date.now()
+
+  const mobileVis = (p: 'chart' | 'position' | 'activity') =>
+    session.mobilePanel === p ? 'block' : 'hidden lg:block'
 
   return (
-    <div className="flex h-full min-h-screen flex-col gap-4 px-4 py-4 md:px-6">
+    // D1: force dark for the terminal route — comps are dark-only, trading terminal context
+    <div data-theme="dark" className="flex min-h-screen flex-col gap-3 bg-[var(--color-bg)] px-4 py-3 md:px-5">
       <h1 className="sr-only">Hyperliquid Terminal — {session.selectedSymbol}</h1>
+
       <TerminalHeader
         topBar={topBar}
         selectedSymbol={session.selectedSymbol}
@@ -77,68 +69,78 @@ export function HyperliquidTerminalView() {
         connection={session.connection}
         fundingCountdown={fundingCountdown}
       />
-      <SafetyBanner
+
+      <SystemRibbon
         systemStatus={systemStatus}
         connection={session.connection}
         resetState={haltReset.resetState}
         onResetHalt={() => void haltReset.resetHalt()}
       />
-      <TerminalHints hints={terminalHints} />
+
       <MobilePanelNav
         panels={_MOBILE_PANELS}
         current={session.mobilePanel}
         onChange={session.setMobilePanel}
         className="lg:hidden"
       />
-      {/* Manage actions stay ENABLED while halted — close-during-halt is the point;
-          the executor's gate enforces risk-reducing-only. */}
-      <PositionCommandCenter
-        intents={manualIntents.handlers}
-        intentPending={manualIntents.pending}
-        toast={manualIntents.toast}
-        onDismissToast={manualIntents.dismissToast}
-        className={mobileVis('position')}
-      />
-      <div className="grid flex-1 gap-4 xl:grid-cols-[minmax(0,7fr)_minmax(260px,3fr)_minmax(260px,2fr)]">
-        <div className={`space-y-4 ${mobileVis('chart')}`}>
-          <ChartPanel
-            selectedSymbol={session.selectedSymbol}
-            selectedTimeframe={session.selectedTimeframe}
-            onSelectTimeframe={session.setSelectedTimeframe}
-            candles={candles}
-            candlesLoading={candlesLoading}
-            candlesError={candlesError}
-            market={market}
-            chartMarkers={chartMarkers}
-          />
-          <div className="grid gap-4 xl:grid-cols-2">
-            <OrderTicketPanel
-              ticketState={ticket.ticketState}
-              onTicketChange={ticket.setTicketState}
-              ticketStatus={ticket.ticketStatus}
-              liveMode={liveMode}
-              disabled={disableOrders}
-              onSubmit={() => void ticket.submitOrder()}
-              className={mobileVis('orders')}
+
+      {/* Main area: chart (dominant) + right rail state machine */}
+      <div className={`grid flex-1 gap-3 ${mobileVis('chart')} lg:grid-cols-[minmax(0,7fr)_minmax(280px,3fr)]`}>
+        <ChartPanel
+          selectedSymbol={session.selectedSymbol}
+          selectedTimeframe={session.selectedTimeframe}
+          onSelectTimeframe={session.setSelectedTimeframe}
+          candles={candles}
+          candlesLoading={candlesLoading}
+          candlesError={candlesError}
+          market={market}
+          chartMarkers={chartMarkers}
+        />
+
+        {/* Right rail: in-position → PositionCommandCenter; flat → EntryReadiness + Ticket */}
+        <div className={`space-y-3 ${mobileVis('position')}`}>
+          {position ? (
+            /* Manage actions stay ENABLED while halted — the executor gate enforces risk-reducing-only */
+            <PositionCommandCenter
+              intents={manualIntents.handlers}
+              intentPending={manualIntents.pending}
+              toast={manualIntents.toast}
+              onDismissToast={manualIntents.dismissToast}
             />
-            <EventLogPanel events={eventLog} className={mobileVis('logs')} />
-          </div>
-        </div>
-        <div className={`space-y-4 ${mobileVis('orderBook')}`}>
-          <OrderBookPanel orderBook={orderBook} />
-          <RecentTradesPane symbol={session.selectedSymbol} trades={recentTrades} loading={bootstrapping} />
-        </div>
-        <div className={`space-y-4 ${mobileVis('signals')}`}>
-          <SignalsMetricsPanel signals={signals} systemStatus={systemStatus} />
-          <OpenOrdersPanel
-            openOrders={openOrders}
-            cancellingOrderId={orderCancel.cancellingOrderId}
-            onCancel={(orderId) => void orderCancel.cancelOrder(orderId)}
-            symbol={session.selectedSymbol}
-          />
-          <AccountStatePanel account={account} />
+          ) : (
+            <>
+              <EntryReadinessCard signals={signals} />
+              <OrderTicketPanel
+                ticketState={ticket.ticketState}
+                onTicketChange={ticket.setTicketState}
+                ticketStatus={ticket.ticketStatus}
+                liveMode={liveMode}
+                disabled={disableOrders}
+                onSubmit={() => void ticket.submitOrder()}
+              />
+            </>
+          )}
         </div>
       </div>
+
+      {/* Bottom dock: Positions · Events · Decisions */}
+      <TerminalDock
+        positionsBySymbol={positionsBySymbol}
+        eventLog={eventLog}
+        selectedSymbol={session.selectedSymbol}
+        onSymbolSelect={session.setSelectedSymbol}
+        nowMs={nowMs}
+        className={mobileVis('activity')}
+      />
+
+      <FooterStatusBar
+        account={account}
+        market={market}
+        positionsBySymbol={positionsBySymbol}
+        selectedSymbol={session.selectedSymbol}
+        connection={session.connection}
+        onSymbolSelect={session.setSelectedSymbol}
+      />
     </div>
   )
 }

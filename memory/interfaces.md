@@ -1816,3 +1816,27 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 - `useManualIntents(symbol, refreshSnapshot) → {handlers: {close, closePartial(pct), stopBreakeven, adjustStop(px), adjustTarget(px)}, toast: IntentToast|null, pending, dismissToast}` — dispatch + ack-poll (8×500ms).
 - API fns (`api/hyperliquid.ts`): `closeHLPosition`, `closeHLPositionPartial`, `setHLStopBreakeven`, `adjustHLStop`, `adjustHLTarget`, `getHLIntentAck`.
 - Dumb comps: `ClosePctSelector` (25/50/75 + free % + size/$ preview → onClosePct(fraction)), `ActionRow` (Stop→BE + stop/target PriceEdit), `ToastAck`. `PositionCommandCenter` props now `{intents, intentPending, toast, onDismissToast}`; `useOrderTicket.closePosition` DELETED (fake-book close path removed).
+
+## frontend/components/hyperliquid — Terminal Phase 4 Shell  [2026-06-11 — Phase 4]
+- `SystemRibbon({systemStatus: HLSystemStatus|null, connection, resetState, onResetHalt})` — renders null when nominal; shows halt/paused/degraded ribbon with optional Reset button
+- `PositionPill({position: HLPositionState, isSelected: boolean, onClick()})` — symbol+side+rMultiple pill chip for footer + dock
+- `FooterStatusBar({account: HLAccountState|null, market: HLMarketState|null, positionsBySymbol: Record<string,HLPositionState>, selectedSymbol: string, connection, onSymbolSelect(symbol)})` — footer: connection·equity·dayPnL/cap·heatR/maxR·spread·pills
+- `EntryReadinessCard({signals: HLSignalSummary|null, className?: string})` — flat-state right rail: regime/setup/confidence/age/spread/lastRejectReason
+- `EventRow({event: HLEventLogEntry})` — event row with kind Badge (title=reasonCode) + title + detail
+- `DecisionRow({event: HLEventLogEntry})` — exit-decision row; reasonCode badge with _shortLabel() extraction
+- `PositionsRow({position: HLPositionState, isSelected: boolean, onSelect(symbol), nowMs: number})` — dock table row: SYM·SIDE·SIZE·ENTRY·MARK·uPnL(R)·STOP→·TP→·STATE·AGE; role="row", aria-selected
+- `TerminalDock({positionsBySymbol: Record<string,HLPositionState>, eventLog: HLEventLogEntry[], selectedSymbol: string, onSymbolSelect(symbol), nowMs: number, className?: string})` — PillTabs dock: Positions·Events·Decisions; Decisions filters kind==='exit'
+
+## frontend/stores/hyperliquid — Terminal Phase 4 additions  [2026-06-11 — Phase 4]
+- `AccountStore.positionsBySymbol: Record<string, HLPositionState>` — multi-symbol position map; populated by mergePosition on each snapshot
+- `AccountStore.mergePosition(symbol: string, position: HLPositionState | null): void` — sets or deletes symbol entry; called from applyHyperliquidSnapshot
+- `SessionStore.mobilePanel: 'chart' | 'position' | 'activity'` — updated from legacy 6-panel enum to 3 groups
+
+## src/dashboard_api/models/hl_terminal_models.py — Phase 4 M0 additions  [2026-06-11 — Phase 4]
+- `HLSystemStatus.paused: bool = False` — new field; reads `hl:executor:paused` in build_system_status()
+- `HLSignalSummary.lastRejectReason: str | None = None` — from hl:risk:feedback:{symbol}
+- `HLSignalSummary.lastRejectConfidence: float | None = None`
+- `HLSignalSummary.lastRejectTsMs: int | None = None`
+
+## src/dashboard_api/services/hl/snapshot_views.py — Phase 4 M0  [2026-06-11 — Phase 4]
+- `account(symbol, position, system_status, trades, realized_pnl: float = 0.0) → dict` — updated signature; equity = 10_000 + realized_pnl; realized passed from build_snapshot reading hl:executor:realized_pnl
