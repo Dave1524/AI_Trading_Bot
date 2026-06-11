@@ -82,6 +82,9 @@ class ClosedTrade:
     exit_reason: str
     regime: str | None
     setup_id: str | None
+    variant: str = "live"       # "live" | "shadow_trail"
+    n_exits: int = 1            # tranche fills + final close (shadow always 1)
+    intervened: bool = False    # operator override poisoned this pair
 
 
 def _excursion(side: Side, entry_px: float, mark_px: float) -> float:

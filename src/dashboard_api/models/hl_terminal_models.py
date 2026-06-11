@@ -73,6 +73,7 @@ class HLSignalSummary(BaseModel):
 class HLEventLogEntry(BaseModel):
     id: str
     timestamp: int
+    symbol: str
     kind: Literal[
         "signal", "entry", "exit", "protect", "reject", "suppress", "order", "system"
     ]

@@ -72,4 +72,8 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # off:    disabled. Fail-open: missing or stale regime key → gate does not fire.
     # Caveat: one −0.59R trade ≈ 70% of the VOLATILE bucket — confirm as trades accrue.
     "volatile_regime_mode": "veto",
+    # Shadow A/B exit experiment (hl-shadow-exit-ab-test.md). Default on — the
+    # experiment is passive bookkeeping only; it never places orders or affects
+    # live PnL.  Disable to opt out of the experiment entirely.
+    "shadow_exits_enabled": True,
 }

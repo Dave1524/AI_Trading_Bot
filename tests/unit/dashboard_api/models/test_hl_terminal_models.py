@@ -129,6 +129,7 @@ class TestHLEventLogEntry:
             {
                 "id": "signal-BTC-hl_trend",
                 "timestamp": 1710000000000,
+                "symbol": "BTC",
                 "kind": "signal",
                 "level": "info",
                 "title": "BUY signal",
@@ -138,6 +139,7 @@ class TestHLEventLogEntry:
         )
         assert entry.kind == "signal"
         assert entry.level == "info"
+        assert entry.symbol == "BTC"
 
 
 class TestHLEventLogResponse:

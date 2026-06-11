@@ -328,6 +328,15 @@ def hl_executor_session_baseline() -> str:
     return "hl:executor:session_baseline"
 
 
+def hl_executor_shadow_exits() -> str:
+    """String: JSON dict of open shadow-exit positions per symbol (written by HLExecutorAgent).
+
+    Serializes ShadowBookkeeper state for restart survival.  Same rehydrate_positions
+    knob gates both this key and hl:executor:positions.
+    """
+    return "hl:executor:shadow_exits"
+
+
 def hl_journal_summary() -> str:
     """String: cached per-setup/per-regime R-expectancy summary (SPEC-009 S7).
 
@@ -429,4 +438,5 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:active_trades:{symbol}": "hash",
     "hl:manual_intent:{symbol}": "stream",
     "hl:manual_intent_ack:{symbol}": "hash",
+    "hl:executor:shadow_exits": "string",
 }

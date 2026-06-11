@@ -246,7 +246,7 @@ HYPOTHESIS_OUTCOMES_INDEXES = [
 HL_TRADE_JOURNAL_TABLE = """
 CREATE TABLE IF NOT EXISTS hl_trade_journal (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    trade_id          TEXT UNIQUE NOT NULL,
+    trade_id          TEXT NOT NULL,
     symbol            TEXT NOT NULL,
     side              TEXT NOT NULL,
     entry_px          REAL NOT NULL,
@@ -263,7 +263,11 @@ CREATE TABLE IF NOT EXISTS hl_trade_journal (
     exit_reason       TEXT NOT NULL,
     regime            TEXT,
     setup_id          TEXT,
-    created_at        REAL NOT NULL
+    variant           TEXT NOT NULL DEFAULT 'live',
+    n_exits           INTEGER NOT NULL DEFAULT 1,
+    intervened        INTEGER NOT NULL DEFAULT 0,
+    created_at        REAL NOT NULL,
+    UNIQUE(trade_id, variant)
 );
 """
 
@@ -274,9 +278,15 @@ HL_TRADE_JOURNAL_INDEXES: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_hl_journal_regime ON hl_trade_journal(regime);",
 ]
 
-# Empty today — the DDL above is complete. Later stories append net-of-cost
-# columns here so existing journals migrate idempotently.
-HL_JOURNAL_MIGRATIONS: list[tuple[str, str]] = []
+# Migrations for existing hl_trade_journal tables.  The rebuild in
+# hl_fills_repo.initialize_journal handles the UNIQUE(trade_id) → UNIQUE(trade_id,
+# variant) constraint change; these ALTER TABLE statements add the new columns to
+# any table that already has the correct constraint but lacks the columns.
+HL_JOURNAL_MIGRATIONS: list[tuple[str, str]] = [
+    ("variant", "ALTER TABLE hl_trade_journal ADD COLUMN variant TEXT NOT NULL DEFAULT 'live'"),
+    ("n_exits", "ALTER TABLE hl_trade_journal ADD COLUMN n_exits INTEGER NOT NULL DEFAULT 1"),
+    ("intervened", "ALTER TABLE hl_trade_journal ADD COLUMN intervened INTEGER NOT NULL DEFAULT 0"),
+]
 
 ALL_TABLES = [
     TRADES_TABLE,

@@ -12,6 +12,7 @@ switch. Protective flattens are recorded via ``circuit_breaker.record_flatten``
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import time
@@ -33,8 +34,9 @@ from domain.types import Side
 from execution.lifecycle import LifecycleManager, TradeLifecycle
 from execution.paper_sim import Order, PaperSim
 from exits.chandelier import chandelier_level
+from exits.shadow_exit import ShadowBookkeeper, ShadowOutcome
 from exits.stop_styles import STOP_STYLE_RATCHET
-from exits.trade_journal import TradeJournal
+from exits.trade_journal import ClosedTrade, TradeJournal
 from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
 from redis_layer.client import RedisClient
@@ -43,6 +45,7 @@ from redis_layer.keys import (
     hl_executor_positions,
     hl_executor_realized_pnl,
     hl_executor_session_baseline,
+    hl_executor_shadow_exits,
     hl_features,
     hl_manual_intent,
     hl_manual_intent_ack,
@@ -65,6 +68,10 @@ if TYPE_CHECKING:
     from venues.hyperliquid.exchange_client import HLExchangeClient
 
 logger = logging.getLogger("polyscalper.agents.hl_executor")
+
+# Non-policy close reasons — both arms close at the same fill price for these.
+# Policy exits (stop/target/trail/time/ratchet) may diverge between arms.
+_NON_POLICY_EXITS = frozenset({"reversal_signal", "manual_close", "flatten"})
 
 
 @dataclass
@@ -157,7 +164,8 @@ class HLExecutorAgent(BaseAgent):
         )
         self._open_positions: dict[str, _OpenPosition] = {}
         self._open_trade_ids: dict[str, str] = {}
-        self._journal = TradeJournal(risk_pct=float(risk_config.get("risk_pct", 0.01)))
+        self._risk_pct = float(risk_config.get("risk_pct", 0.01))
+        self._journal = TradeJournal(risk_pct=self._risk_pct)
         self._realized_pnl_usd: float = 0.0
         # SPEC-009 S8/S9 protective-exit timings.
         self._stop_verify_timeout_sec = float(
@@ -181,6 +189,17 @@ class HLExecutorAgent(BaseAgent):
         self._min_hold_sec = float(risk_config.get("min_hold_sec", 0.0) or 0.0)
         self._entry_cooldown_sec = float(risk_config.get("entry_cooldown_sec", 0.0) or 0.0)
         self._last_exit_ts: dict[str, float] = {}
+        # Shadow A/B exit experiment (hl-shadow-exit-ab-test.md). Passive bookkeeping
+        # only — never places orders or mutates live PnL.
+        self._shadow: ShadowBookkeeper | None = (
+            ShadowBookkeeper(
+                breakeven_at_r=self._breakeven_at_r,
+                k_trail=self._k_trail,
+                time_stop_sec=self._time_stop_sec,
+            )
+            if bool(risk_config.get("shadow_exits_enabled", True))
+            else None
+        )
         # Story 221 — session-drawdown auto-pause state.
         self._session_drawdown_pause_pct = float(
             risk_config.get("session_drawdown_pause_pct", 0.02)
@@ -256,6 +275,7 @@ class HLExecutorAgent(BaseAgent):
                 # never replay against a fresh book.
                 self._intent_last_ids[symbol] = self._seed_intent_cursor(symbol)
             self._rehydrate_positions()
+            self._rehydrate_shadows()
             logger.info("[hl_executor] Initialized symbols=%s", self._hl_config.symbols)
         except Exception as e:
             self._safe_state.enter(f"init_failure: {e}")
@@ -424,6 +444,7 @@ class HLExecutorAgent(BaseAgent):
         # risk-reducing-only (close / partial / tighten) while halted.
         self._consume_manual_intents()
         self._manage_active_trades()
+        self._manage_shadow_exits()
         # Sample BEFORE publishing so the payload carries this cycle's excursions —
         # the M0.3 rehydrate seeds the reopened journal from the published state,
         # and publishing first would lose the final pre-restart sample.
@@ -617,6 +638,9 @@ class HLExecutorAgent(BaseAgent):
                 exc_info=True,
             )
             self._flatten_position(sym, "apply_fill_error")
+        # Open a shadow only when the live position survived _protect_position.
+        if sym in self._open_positions:
+            self._try_open_shadow(sym)
 
     def _close_existing_for_reversal(self, sym: str, fill_px: float) -> None:
         """A new entry for an open symbol reverses it: realize PnL + close the old trade.
@@ -1160,6 +1184,8 @@ class HLExecutorAgent(BaseAgent):
             pos.tp_targets_px.append(target_px)
             pos.tp_fractions.append(pos.size / pos.initial_size)
         pos.target_px = self._next_pending_target_px(pos)
+        if self._shadow is not None:
+            self._shadow.mark_intervened(pos.symbol)
 
     def _apply_stop_intent(
         self, pos: _OpenPosition, intent: ManualIntent, candidate_stop: float
@@ -1174,6 +1200,8 @@ class HLExecutorAgent(BaseAgent):
         ):
             self._lifecycle.transition(pos, TradeLifecycle.TRAILING)
         self._update_trade_log_lifecycle(pos)
+        if self._shadow is not None:
+            self._shadow.mark_intervened(pos.symbol)
 
     def partial_close(self, symbol: str, pct: float) -> bool:
         """Close ``pct`` of the open position at the current mark (Slice C primitive).
@@ -1197,6 +1225,8 @@ class HLExecutorAgent(BaseAgent):
         pos.closed_notional += closed_size * mark
         self._replace_stop(pos)
         self._write_partial_exit_fact(pos, mark, pct, closed_size)
+        if self._shadow is not None:
+            self._shadow.mark_intervened(symbol)
         return True
 
     def _write_partial_exit_fact(
@@ -1279,9 +1309,12 @@ class HLExecutorAgent(BaseAgent):
         # blended VWAP so a scaled-out trade reports its true blended R.
         vwap_px = self._blended_exit_px(pos, exit_px)
         realized_r = self._realized_r_str(pos, vwap_px)
+        n_exits = pos.tranches_filled + 1
         self._realize_pnl(pos, exit_px)
         self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
-        self._close_journal_entry(sym, exit_px=vwap_px, exit_reason=exit_reason)
+        self._close_journal_entry(sym, exit_px=vwap_px, exit_reason=exit_reason, n_exits=n_exits)
+        if exit_reason in _NON_POLICY_EXITS:
+            self._try_force_close_shadow(sym, exit_px, exit_reason)
         del self._open_positions[sym]
         self._last_exit_ts[sym] = time.time()
         if count_flatten and self._circuit_breaker is not None:
@@ -1459,7 +1492,11 @@ class HLExecutorAgent(BaseAgent):
             )
 
     def _close_journal_entry(
-        self, symbol: str, exit_px: float, exit_reason: str = "reversal_signal"
+        self,
+        symbol: str,
+        exit_px: float,
+        exit_reason: str = "reversal_signal",
+        n_exits: int = 1,
     ) -> None:
         """Finalize MAE/MFE for the closed position and persist it. Fail-safe."""
         trade_id = self._open_trade_ids.pop(symbol, None)
@@ -1473,6 +1510,8 @@ class HLExecutorAgent(BaseAgent):
                 exit_reason=exit_reason,
                 regime=self._read_regime(symbol),
             )
+            if n_exits != 1:
+                closed = dataclasses.replace(closed, n_exits=n_exits)
             if self._db is not None:
                 journal_repo.insert_journal_entry(self._db, closed)
                 self._db.commit()
@@ -1485,6 +1524,131 @@ class HLExecutorAgent(BaseAgent):
         """Update MAE/MFE for every open trade once per cycle using the latest mark."""
         for symbol, trade_id in list(self._open_trade_ids.items()):
             self._journal.sample(trade_id, self._read_mark_px(symbol))
+
+    # --- Shadow A/B exit bookkeeper (hl-shadow-exit-ab-test.md) ---
+
+    def _try_open_shadow(self, sym: str) -> None:
+        """Open a virtual control position for the live entry (fail-safe)."""
+        if self._shadow is None:
+            return
+        pos = self._open_positions.get(sym)
+        if pos is None:
+            return
+        # Control arm uses the plan's first rung as its single TP.
+        if pos.tp_targets_px:
+            tp_px = pos.tp_targets_px[0]
+        elif pos.target_px > 0:
+            tp_px = pos.target_px
+        else:
+            return  # no TP in plan — cannot open a meaningful shadow
+        try:
+            self._shadow.open(
+                symbol=sym,
+                trade_id=pos.trade_id,
+                side=pos.side,
+                entry_px=pos.entry_px,
+                entry_ts_ms=int(pos.filled_ts * 1000),
+                size=pos.initial_size if pos.initial_size > 0 else pos.size,
+                stop_px=pos.stop_loss_px,
+                tp_px=tp_px,
+                r_distance=pos.r_distance,
+                atr_at_entry=pos.atr_at_entry,
+                r_unit=pos.entry_px * self._risk_pct,
+                risk_pct=self._risk_pct,
+                capital_usd=self._capital_usd,
+                setup_id=pos.setup_id,
+            )
+        except Exception:
+            logger.error("[hl_executor] Failed to open shadow for %s", sym, exc_info=True)
+
+    def _try_force_close_shadow(self, sym: str, exit_px: float, exit_reason: str) -> None:
+        """Force-close the shadow at the non-policy exit price (fail-safe)."""
+        if self._shadow is None or not self._shadow.is_open(sym):
+            return
+        try:
+            outcome = self._shadow.force_close(sym, exit_px, int(time.time() * 1000), exit_reason)
+            if outcome is not None:
+                self._record_shadow_outcome(outcome)
+        except Exception:
+            logger.error("[hl_executor] shadow force-close failed for %s", sym, exc_info=True)
+
+    def _manage_shadow_exits(self) -> None:
+        """Advance every open shadow one price tick; persist completed outcomes."""
+        if self._shadow is None:
+            return
+        for sym in list(self._shadow.open_symbols()):
+            try:
+                mark = self._read_mark_px(sym)
+                if mark is None:
+                    continue
+                atr = self._read_atr_for_trail(sym)
+                outcome = self._shadow.feed(sym, mark, atr if atr is not None else 0.0, time.time())
+                if outcome is not None:
+                    self._record_shadow_outcome(outcome)
+            except Exception:
+                logger.error("[hl_executor] shadow tick failed for %s", sym, exc_info=True)
+
+    def _rehydrate_shadows(self) -> None:
+        """Rebuild shadow positions from the published Redis state (restart survival)."""
+        if self._shadow is None:
+            return
+        if not bool(self._risk_config.get("rehydrate_positions", True)):
+            return
+        try:
+            raw = self.redis_ops.string_get(hl_executor_shadow_exits())
+            payload = json.loads(raw) if raw else {}
+        except Exception:
+            logger.warning("[hl_executor] shadow rehydrate read failed", exc_info=True)
+            return
+        if not isinstance(payload, dict):
+            return
+        for sym, data in payload.items():
+            if sym not in self._hl_config.symbols or not isinstance(data, dict):
+                continue
+            self._shadow.load_state(sym, data)
+            logger.info(
+                "[hl_executor] Rehydrated shadow %s trade_id=%s trailing=%s",
+                sym, data.get("trade_id"), data.get("is_trailing"),
+            )
+
+    def _record_shadow_outcome(self, outcome: ShadowOutcome) -> None:
+        """Persist a completed shadow outcome to hl_trade_journal (fail-safe)."""
+        if self._db is None:
+            return
+        try:
+            closed = ClosedTrade(
+                trade_id=outcome.trade_id,
+                symbol=outcome.symbol,
+                side=outcome.side.value,
+                entry_px=outcome.entry_px,
+                exit_px=outcome.exit_px,
+                entry_ts_ms=outcome.entry_ts_ms,
+                exit_ts_ms=outcome.exit_ts_ms,
+                time_in_trade_sec=(outcome.exit_ts_ms - outcome.entry_ts_ms) / 1000.0,
+                capital_usd=outcome.capital_usd,
+                risk_pct=outcome.risk_pct,
+                r_unit=outcome.r_unit,
+                realized_R=outcome.realized_R,
+                mae_R=outcome.mae_R,
+                mfe_R=outcome.mfe_R,
+                exit_reason=outcome.exit_reason,
+                regime=self._read_regime(outcome.symbol),
+                setup_id=outcome.setup_id,
+                variant="shadow_trail",
+                n_exits=1,
+                intervened=outcome.intervened,
+            )
+            journal_repo.insert_journal_entry(self._db, closed)
+            self._db.commit()
+            logger.debug(
+                "[hl_executor] Shadow outcome %s %.2fR (%s) %s",
+                outcome.trade_id, outcome.realized_R, outcome.exit_reason, outcome.symbol,
+            )
+        except Exception:
+            logger.error(
+                "[hl_executor] Failed to record shadow outcome %s", outcome.trade_id,
+                exc_info=True,
+            )
 
     def _read_mark_px(self, symbol: str) -> float | None:
         """Latest mark for a symbol from hl:features; None when unavailable (fail-safe)."""
@@ -1515,6 +1679,10 @@ class HLExecutorAgent(BaseAgent):
             self.redis_ops.string_set(
                 hl_executor_realized_pnl(), str(self._realized_pnl_usd)
             )
+            if self._shadow is not None:
+                self.redis_ops.string_set(
+                    hl_executor_shadow_exits(), json.dumps(self._shadow.get_all_state())
+                )
         except Exception:
             logger.warning("[hl_executor] Failed to publish state", exc_info=True)
 

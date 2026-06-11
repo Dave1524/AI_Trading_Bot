@@ -42,14 +42,18 @@ def _attribution_where(
 
 
 def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
-    """INSERT OR IGNORE a closed trade into hl_trade_journal. Does NOT commit."""
+    """INSERT OR IGNORE a closed trade into hl_trade_journal. Does NOT commit.
+
+    The UNIQUE(trade_id, variant) constraint makes this idempotent: re-inserting
+    the same (trade_id, variant) pair is silently ignored.
+    """
     db.execute(
         """
         INSERT OR IGNORE INTO hl_trade_journal
             (trade_id, symbol, side, entry_px, exit_px, entry_ts_ms, exit_ts_ms,
              time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R, mae_R, mfe_R,
-             exit_reason, regime, setup_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             exit_reason, regime, setup_id, variant, n_exits, intervened, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             trade.trade_id,
@@ -69,6 +73,9 @@ def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
             trade.exit_reason,
             trade.regime,
             trade.setup_id,
+            trade.variant,
+            trade.n_exits,
+            1 if trade.intervened else 0,
             time.time(),
         ),
     )

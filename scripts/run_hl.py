@@ -69,6 +69,8 @@ _DEFAULT_RISK_CONFIG = {
     # VOLATILE-regime gate — see hl_default_risk_config.py for full commentary.
     # veto (default) | reduce (apply volatile_size_mult further halving) | off.
     "volatile_regime_mode": "veto",
+    # Shadow A/B exit experiment — passive bookkeeping only, never places orders.
+    "shadow_exits_enabled": True,
 }
 
 _DEFAULT_STRATEGY_CONFIG = {

@@ -35,10 +35,45 @@ def initialize(db: DatabaseManager) -> None:
 def initialize_journal(db: DatabaseManager) -> None:
     """Create hl_trade_journal table + indexes idempotently; runs migrations; commits."""
     db.execute(HL_TRADE_JOURNAL_TABLE)
+    _rebuild_hl_journal_if_needed(db)  # must precede index creation (rebuilds table)
     for idx in HL_TRADE_JOURNAL_INDEXES:
         db.execute(idx)
     _run_hl_journal_migrations(db)
     db.commit()
+
+
+def _rebuild_hl_journal_if_needed(db: DatabaseManager) -> None:
+    """Rebuild hl_trade_journal when it still has the legacy UNIQUE(trade_id) constraint.
+
+    The shadow A/B feature needs UNIQUE(trade_id, variant) to store both a live
+    and a shadow row per trade.  SQLite does not support ALTER TABLE to change
+    a column-level UNIQUE constraint, so the table is rebuilt here.  Pre-existing
+    live rows are preserved with variant='live', n_exits=1, intervened=0.
+    """
+    cursor = db.execute("PRAGMA table_info(hl_trade_journal)")
+    cols = {row[1] for row in cursor.fetchall()}
+    if not cols:
+        return  # table not yet created — DDL will create it with the new schema
+    if "variant" in cols:
+        return  # already has the new schema
+    logger.info("Migration: rebuilding hl_trade_journal with UNIQUE(trade_id, variant)")
+    db.execute(HL_TRADE_JOURNAL_TABLE.replace("hl_trade_journal", "hl_trade_journal_rebuild"))
+    db.execute(
+        """
+        INSERT INTO hl_trade_journal_rebuild
+            (trade_id, symbol, side, entry_px, exit_px, entry_ts_ms, exit_ts_ms,
+             time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R,
+             mae_R, mfe_R, exit_reason, regime, setup_id,
+             variant, n_exits, intervened, created_at)
+        SELECT trade_id, symbol, side, entry_px, exit_px, entry_ts_ms, exit_ts_ms,
+               time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R,
+               mae_R, mfe_R, exit_reason, regime, setup_id,
+               'live', 1, 0, created_at
+        FROM hl_trade_journal
+        """
+    )
+    db.execute("DROP TABLE hl_trade_journal")
+    db.execute("ALTER TABLE hl_trade_journal_rebuild RENAME TO hl_trade_journal")
 
 
 def _run_hl_fills_migrations(db: DatabaseManager) -> None:
