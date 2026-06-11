@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     # One-way dependency: stop_engine / target_planner import nothing from here
     # at runtime (they import these dataclasses under their own TYPE_CHECKING).
+    from exits.management_profile import ManagementProfile
     from exits.stop_engine import StopPlan
     from exits.target_planner import TargetPlan
 
@@ -183,6 +184,7 @@ def build_context_from_signal(
     features: dict[str, Any] | None = None,
     stop_plan: "StopPlan | None" = None,
     target_plan: "TargetPlan | None" = None,
+    management_profile: "ManagementProfile | None" = None,
 ) -> PreTradeContext:
     """Build a PreTradeContext from a Signal and optional features (Phase 1 defaults).
 
@@ -190,8 +192,10 @@ def build_context_from_signal(
     ``stop_loss`` and ``exit_rules.invalidation_price`` are set to
     ``stop_plan.stop_px``. When ``target_plan`` is provided (Story 04), populate
     ``exit_rules.targets`` (net target price) and ``exit_rules.partials`` (the
-    partial scale-out fraction as a single-element list). Each arg is additive:
-    when None, the existing behaviour is unchanged (backward-compatible).
+    partial scale-out fraction as a single-element list — or the full tranche
+    ladder, M0.1). When ``management_profile`` is provided (M0.5), stamp the
+    strategy's stop style onto the exit rules (M0.3 ratchet selector). Each arg
+    is additive: when None, the existing behaviour is unchanged.
     """
     features = features or {}
     # Bias from side: LONG -> bullish, SHORT -> bearish
@@ -236,6 +240,8 @@ def build_context_from_signal(
         ctx.exit_rules.invalidation_price = stop_plan.stop_px
     if target_plan is not None:
         _apply_target_plan(ctx.exit_rules, target_plan)
+    if management_profile is not None:
+        ctx.exit_rules.stop_style = management_profile.stop_style
     return ctx
 
 

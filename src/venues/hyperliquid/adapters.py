@@ -110,6 +110,7 @@ class HLSignalSource:
                         size=float(f.get("size", 0)),
                         setup_id=f.get("setup_id", ""),
                         timestamp_ms=int(f.get("exchange_ts", 0)),
+                        management_profile=f.get("management_profile", ""),
                     )
                 )
                 self._last_ids[symbol] = entry_id_str

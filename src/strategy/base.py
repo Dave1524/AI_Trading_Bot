@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
 from domain.types import Side
+from exits.management_profile import ManagementProfile, resolve_management_profile
 from redis_layer.keys import hl_signals
 from redis_layer.operations import RedisOperations
 
@@ -27,6 +28,8 @@ class Signal:
         metadata:    Diagnostic key/value pairs for logging
         exchange_ts: Snapshot timestamp in ms (from features["updated_ts_ms"])
         price:       Reference price (mark/oracle) at signal emission; None until enriched by the pipeline.
+        management_profile: The strategy's declared exit behaviour (M0.5) —
+                     stop style + TP split. None = legacy engine default.
     """
 
     symbol: str
@@ -37,6 +40,7 @@ class Signal:
     metadata: dict = field(default_factory=dict)
     exchange_ts: int = 0
     price: float | None = None
+    management_profile: ManagementProfile | None = None
 
 
 class BaseStrategy(ABC):
@@ -52,6 +56,11 @@ class BaseStrategy(ABC):
 
     def __init__(self, config: dict) -> None:
         self.config = config
+
+    def management_profile_for(self, setup_id: str) -> ManagementProfile | None:
+        """The strategy's declared exit profile (M0.5) from config's
+        ``management_profiles`` dict; None = legacy engine default."""
+        return resolve_management_profile(self.config, setup_id)
 
     @abstractmethod
     def on_bar(self, features: dict) -> Signal | None:
@@ -71,6 +80,7 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
 
     Fields written (all as str for Redis Stream compatibility):
       exchange_ts, setup_id, side, confidence, symbol, price
+      [+ management_profile as JSON, only when the strategy declared one (M0.5)]
     """
     fields = {
         "exchange_ts": str(signal.exchange_ts),
@@ -80,4 +90,6 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
         "symbol": signal.symbol,
         "price": str(signal.price or 0.0),
     }
+    if signal.management_profile is not None:
+        fields["management_profile"] = signal.management_profile.to_json()
     redis_ops.stream_add(hl_signals(signal.symbol), fields, maxlen=1000)

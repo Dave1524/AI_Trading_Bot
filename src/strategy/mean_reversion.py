@@ -105,6 +105,7 @@ class MeanReversionStrategy(BaseStrategy):
             size=self._default_size,
             confidence=self._confidence,
             setup_id=SETUP_ID,
+            management_profile=self.management_profile_for(SETUP_ID),
             metadata={
                 "oracle_px": current_px,
                 "vwap_1m": vwap_1m,
