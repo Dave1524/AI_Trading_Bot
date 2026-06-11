@@ -53,17 +53,27 @@ class EntryPlaybook:
 
 @dataclass
 class ExitPlaybook:
-    """Exit rules: targets, partials, invalidation (minimal for Phase 1)."""
+    """Exit rules: targets, partials, invalidation (minimal for Phase 1).
+
+    ``tranche_mode`` (M0.1): True ONLY when the target planner materialized a
+    TPSplitPolicy ladder — ``targets``/``partials`` are then a priced scale-out
+    ladder (fractions of initial size) the executor fills tranche by tranche.
+    False keeps the legacy semantics (full close at ``targets[0]``; ``partials``
+    historically carried a never-executed advisory fraction). The explicit flag
+    prevents a silent semantic flip for legacy signals.
+    """
 
     targets: list[float] = field(default_factory=list)
     partials: list[float] = field(default_factory=list)
     invalidation_price: float = 0.0
+    tranche_mode: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "targets": list(self.targets),
             "partials": list(self.partials),
             "invalidation_price": self.invalidation_price,
+            "tranche_mode": self.tranche_mode,
         }
 
     @classmethod
@@ -74,6 +84,7 @@ class ExitPlaybook:
             targets=[float(x) for x in d.get("targets") or []],
             partials=[float(x) for x in d.get("partials") or []],
             invalidation_price=float(d.get("invalidation_price", 0.0)),
+            tranche_mode=bool(d.get("tranche_mode", False)),
         )
 
 
@@ -224,7 +235,17 @@ def build_context_from_signal(
 
 
 def _apply_target_plan(exit_rules: ExitPlaybook, target_plan: "TargetPlan") -> None:
-    """Populate exit targets/partials from a TargetPlan (Story 04, additive)."""
+    """Populate exit targets/partials from a TargetPlan (Story 04, additive).
+
+    M0.1: a plan carrying a TP-split ladder writes the full rung list + per-rung
+    fractions and flips ``tranche_mode`` on. A legacy plan keeps the single net
+    target (and the historical advisory ``partials``) with ``tranche_mode`` off.
+    """
+    if target_plan.targets_px:
+        exit_rules.targets = list(target_plan.targets_px)
+        exit_rules.partials = list(target_plan.tranche_fractions)
+        exit_rules.tranche_mode = True
+        return
     exit_rules.targets = [target_plan.net_target_1_px]
     if target_plan.partial_size_pct > 0:
         exit_rules.partials = [target_plan.partial_size_pct]

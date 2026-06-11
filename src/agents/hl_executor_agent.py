@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -90,6 +90,18 @@ class _OpenPosition:
     # Market regime label at fill (captured once, published for the terminal). Read at
     # close today for the journal — Slice A captures it at entry too.
     regime_at_entry: str = ""
+    # M0.1 multi-tranche scale-out. tp_targets_px/tp_fractions are the priced ladder
+    # (fractions of initial_size; an empty ladder = legacy single-TP behavior).
+    # target_px above always mirrors the NEXT pending rung for legacy readers.
+    # closed_size/closed_notional accumulate every partial exit (tranche or manual)
+    # so the final close can journal at the volume-weighted average exit price.
+    initial_size: float = 0.0
+    tp_targets_px: list[float] = field(default_factory=list)
+    tp_fractions: list[float] = field(default_factory=list)
+    tranches_filled: int = 0
+    closed_size: float = 0.0
+    closed_notional: float = 0.0
+    setup_id: str = ""
 
 
 def _synthetic_l2_from_features(features: dict) -> tuple[dict, float, float]:
@@ -457,18 +469,12 @@ class HLExecutorAgent(BaseAgent):
             self._flatten_position(sym, "apply_fill_error")
 
     def _close_existing_for_reversal(self, sym: str, fill_px: float) -> None:
-        """A new entry for an open symbol reverses it: realize PnL + close the old trade."""
-        pos = self._open_positions.get(sym)
-        if pos is None:
-            return
-        self._realize_pnl(pos, fill_px)
-        self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
-        self._close_journal_entry(sym, exit_px=fill_px, exit_reason="reversal_signal")
-        self._update_trade_log_exit(
-            pos.trade_id, "reversal_signal", "", fill_px, self._realized_r_str(pos, fill_px)
-        )
-        del self._open_positions[sym]
-        self._last_exit_ts[sym] = time.time()
+        """A new entry for an open symbol reverses it: realize PnL + close the old trade.
+
+        Same close core as every other exit (blended VWAP accounting included) —
+        only the breaker's flatten counter is skipped: a reversal is a strategy
+        decision, not a protective flatten."""
+        self._close_position(sym, fill_px, "reversal_signal", "", count_flatten=False)
 
     def _build_open_position(
         self,
@@ -480,7 +486,8 @@ class HLExecutorAgent(BaseAgent):
         features: dict,
     ) -> _OpenPosition:
         stop_px = self._resolve_stop_px(signal.side, fill_px, pre_ctx, features)
-        target_px = self._resolve_target_px(pre_ctx)
+        tp_targets, tp_fractions = self._resolve_tranche_plan(pre_ctx)
+        target_px = tp_targets[0] if tp_targets else self._resolve_target_px(pre_ctx)
         atr = self._safe_float(features.get("atr_1m")) or 0.0
         r_distance = abs(fill_px - stop_px) if stop_px > 0 else 0.0
         return _OpenPosition(
@@ -496,7 +503,30 @@ class HLExecutorAgent(BaseAgent):
             r_distance=r_distance,
             peak_mark_px=fill_px,
             regime_at_entry=self._read_regime(sym) or "",
+            initial_size=filled_sz,
+            tp_targets_px=tp_targets,
+            tp_fractions=tp_fractions,
+            setup_id=signal.setup_id,
         )
+
+    @staticmethod
+    def _resolve_tranche_plan(pre_ctx: PreTradeContext | None) -> tuple[list[float], list[float]]:
+        """The priced TP ladder (targets, fractions-of-initial) — ([], []) = legacy.
+
+        Tranche behavior is entered ONLY when the planner explicitly flagged
+        ``tranche_mode`` (M0.1); malformed ladders degrade to legacy fail-safe.
+        """
+        if pre_ctx is None or not pre_ctx.exit_rules.tranche_mode:
+            return [], []
+        targets = [float(t) for t in pre_ctx.exit_rules.targets]
+        fractions = [float(p) for p in pre_ctx.exit_rules.partials]
+        if not targets or len(fractions) != len(targets):
+            return [], []
+        if any(t <= 0 for t in targets) or any(not 0.0 < f <= 1.0 for f in fractions):
+            return [], []
+        if sum(fractions) > 1.0 + 1e-9:
+            return [], []
+        return targets, fractions
 
     def _resolve_stop_px(
         self, side: Side, fill_px: float, pre_ctx: PreTradeContext | None, features: dict
@@ -550,8 +580,13 @@ class HLExecutorAgent(BaseAgent):
         return self._place_live_trigger(pos, pos.stop_loss_px, "sl")
 
     def _place_target(self, pos: _OpenPosition) -> None:
-        """Place the first take-profit target (non-fatal; SPEC-009 S1.9)."""
+        """Place the next pending take-profit (non-fatal; SPEC-009 S1.9).
+
+        Ladder mode places ONE resting TP at a time — the next rung, sized to its
+        tranche — and re-arms here after each fill. (Paper mode evaluates rungs
+        per-tick anyway; the sequential order is the live-client shape.)"""
         if pos.target_px <= 0:
+            pos.tp_order_id = None
             return
         pos.tp_order_id = self._place_tp_order(pos)
         if pos.tp_order_id:
@@ -561,17 +596,22 @@ class HLExecutorAgent(BaseAgent):
         if pos.target_px <= 0:
             return None
         if self._exchange_client is None:
-            return f"paper_tp_{pos.symbol}_{pos.trade_id}"
-        return self._place_live_trigger(pos, pos.target_px, "tp")
+            return f"paper_tp_{pos.symbol}_{pos.trade_id}_t{pos.tranches_filled}"
+        tp_size = self._next_tranche_size(pos) if pos.tp_targets_px else pos.size
+        if tp_size <= 0:
+            return None
+        return self._place_live_trigger(pos, pos.target_px, "tp", size=tp_size)
 
-    def _place_live_trigger(self, pos: _OpenPosition, trigger_px: float, tpsl: str) -> str | None:
+    def _place_live_trigger(
+        self, pos: _OpenPosition, trigger_px: float, tpsl: str, size: float | None = None
+    ) -> str | None:
         """Route a reduce-only trigger order through the live exchange client."""
         close_side = Side.SHORT if pos.side == Side.LONG else Side.LONG
         try:
             ack = self._exchange_client.place_order(
                 symbol=pos.symbol,
                 side=close_side,
-                size=pos.size,
+                size=size if size is not None else pos.size,
                 price=trigger_px,
                 order_type="Market",
                 reduce_only=True,
@@ -629,10 +669,89 @@ class HLExecutorAgent(BaseAgent):
         if pos.stop_loss_px > 0 and self._trigger_crossed(pos, pos.stop_loss_px, "sl", mark):
             self._on_stop_hit(pos, pos.stop_loss_px)
             return True
+        if pos.tp_targets_px:
+            return self._scale_out_crossed_tranches(pos, mark)
         if pos.target_px > 0 and self._trigger_crossed(pos, pos.target_px, "tp", mark):
             self._close_position(pos.symbol, pos.target_px, "target_hit", "")
             return True
         return False
+
+    # --- M0.1 multi-tranche scale-out -------------------------------------
+
+    def _scale_out_crossed_tranches(self, pos: _OpenPosition, mark: float) -> bool:
+        """Fill every crossed rung in order, each AT ITS OWN trigger price (a gap
+        through TP1+TP2 banks both tranches at their rungs, not at the gap mark).
+        Returns True when the position fully closed (no-runner ladder exhausted)."""
+        while pos.tranches_filled < len(pos.tp_targets_px):
+            rung_px = pos.tp_targets_px[pos.tranches_filled]
+            if not self._trigger_crossed(pos, rung_px, "tp", mark):
+                return False
+            if self._is_final_full_close_rung(pos):
+                self._close_position(pos.symbol, rung_px, "target_hit", "")
+                return True
+            self._fill_tranche(pos, rung_px)
+            if pos.size <= self._dust_threshold(pos):
+                self._close_position(pos.symbol, rung_px, "target_hit", "")
+                return True
+        return False
+
+    def _is_final_full_close_rung(self, pos: _OpenPosition) -> bool:
+        """Last priced rung with no runner fraction closes the WHOLE remainder —
+        exact close via _close_position, no float-dust position left behind."""
+        is_last = pos.tranches_filled == len(pos.tp_targets_px) - 1
+        has_runner = sum(pos.tp_fractions) < 1.0 - 1e-9
+        return is_last and not has_runner
+
+    def _fill_tranche(self, pos: _OpenPosition, fill_px: float) -> None:
+        """Bank one tranche at its rung: realize PnL on the tranche size (fraction
+        of INITIAL size, clamped to remaining), re-arm stop + next TP, record."""
+        idx = pos.tranches_filled
+        fraction = pos.tp_fractions[idx]
+        closed = min(pos.initial_size * fraction, pos.size)
+        self._realized_pnl_usd += self._signed_pnl(pos, fill_px, closed)
+        pos.size -= closed
+        pos.closed_size += closed
+        pos.closed_notional += closed * fill_px
+        pos.tranches_filled = idx + 1
+        pos.target_px = self._next_pending_target_px(pos)
+        self._replace_stop(pos)
+        self._place_target(pos)
+        self._on_tranche_filled(pos, fill_px)
+        self._write_partial_exit_fact(
+            pos, fill_px, fraction, closed, reason=f"tp{idx + 1}_fill"
+        )
+        if self._metrics is not None:
+            self._metrics.increment("tranche_fills_total")
+
+    def _on_tranche_filled(self, pos: _OpenPosition, fill_px: float) -> None:
+        """Post-tranche hook — the M0.3 stop ratchet attaches here."""
+
+    @staticmethod
+    def _next_pending_target_px(pos: _OpenPosition) -> float:
+        if pos.tranches_filled < len(pos.tp_targets_px):
+            return pos.tp_targets_px[pos.tranches_filled]
+        return 0.0
+
+    @staticmethod
+    def _next_tranche_size(pos: _OpenPosition) -> float:
+        if pos.tranches_filled >= len(pos.tp_fractions):
+            return 0.0
+        return min(pos.initial_size * pos.tp_fractions[pos.tranches_filled], pos.size)
+
+    @staticmethod
+    def _dust_threshold(pos: _OpenPosition) -> float:
+        return max(pos.initial_size, 1.0) * 1e-9
+
+    @staticmethod
+    def _blended_exit_px(pos: _OpenPosition, final_px: float) -> float:
+        """Volume-weighted average exit across all partials + the final close.
+
+        R is linear in price, so journaling the blended px yields the true
+        whole-trade realized_R with no journal schema change."""
+        total = pos.closed_size + pos.size
+        if pos.closed_size <= 0 or total <= 0:
+            return final_px
+        return (pos.closed_notional + pos.size * final_px) / total
 
     def _trigger_crossed(self, pos: _OpenPosition, trigger_px: float, tpsl: str, mark: float) -> bool:
         """Reuse PaperSim's trigger logic to decide whether a stop/TP has crossed."""
@@ -845,11 +964,25 @@ class HLExecutorAgent(BaseAgent):
         if intent.action is ManualIntentAction.PARTIAL_CLOSE:
             return self.partial_close(symbol, intent.pct)
         if intent.action is ManualIntentAction.ADJUST_TARGET:
-            pos.target_px = intent.target_px
+            self._adjust_target(pos, intent.target_px)
             self._update_trade_log_lifecycle(pos)
             return True
         self._apply_stop_intent(pos, intent, candidate_stop)
         return True
+
+    def _adjust_target(self, pos: _OpenPosition, target_px: float) -> None:
+        """Manual target adjust. Ladder mode edits the NEXT pending rung; with the
+        ladder exhausted (runner only) it APPENDS a rung for the whole remainder —
+        an explicit operator override of the runner's no-auto-close exemption."""
+        if not pos.tp_targets_px:
+            pos.target_px = target_px
+            return
+        if pos.tranches_filled < len(pos.tp_targets_px):
+            pos.tp_targets_px[pos.tranches_filled] = target_px
+        elif pos.initial_size > 0:
+            pos.tp_targets_px.append(target_px)
+            pos.tp_fractions.append(pos.size / pos.initial_size)
+        pos.target_px = self._next_pending_target_px(pos)
 
     def _apply_stop_intent(
         self, pos: _OpenPosition, intent: ManualIntent, candidate_stop: float
@@ -883,12 +1016,19 @@ class HLExecutorAgent(BaseAgent):
         closed_size = pos.size * pct
         self._realized_pnl_usd += self._signed_pnl(pos, mark, closed_size)
         pos.size -= closed_size
+        pos.closed_size += closed_size
+        pos.closed_notional += closed_size * mark
         self._replace_stop(pos)
         self._write_partial_exit_fact(pos, mark, pct, closed_size)
         return True
 
     def _write_partial_exit_fact(
-        self, pos: _OpenPosition, exit_px: float, pct: float, closed_size: float
+        self,
+        pos: _OpenPosition,
+        exit_px: float,
+        pct: float,
+        closed_size: float,
+        reason: str = "manual_close",
     ) -> None:
         """Merge a partial-exit fact onto the trade-log hash. Additive — the trade
         stays open (no exit_reason / terminal lifecycle); last partial wins."""
@@ -899,12 +1039,13 @@ class HLExecutorAgent(BaseAgent):
                 hl_trade_log(pos.trade_id),
                 {
                     "remaining_size": str(pos.size),
-                    "partial_exit_reason": "manual_close",
+                    "partial_exit_reason": reason,
                     "partial_exit_pct": str(pct),
                     "partial_exit_size": str(closed_size),
                     "partial_exit_px": str(exit_px),
                     "partial_exit_ts": str(int(time.time() * 1000)),
                     "partial_realized_r": self._realized_r_str(pos, exit_px),
+                    "tranches_filled": str(pos.tranches_filled),
                 },
             )
         except Exception:
@@ -945,21 +1086,32 @@ class HLExecutorAgent(BaseAgent):
     # --- Position close / flatten (protective; never counted as a reject) ---
 
     def _close_position(
-        self, sym: str, exit_px: float, exit_reason: str, flatten_reason: str
+        self,
+        sym: str,
+        exit_px: float,
+        exit_reason: str,
+        flatten_reason: str,
+        count_flatten: bool = True,
     ) -> None:
         pos = self._open_positions.get(sym)
         if pos is None:
             return
         trade_id = pos.trade_id
-        realized_r = self._realized_r_str(pos, exit_px)
+        # Whole-trade accounting: partial exits (tranches/manual) already realized
+        # their PnL at their own prices — the journal + realized_R close at the
+        # blended VWAP so a scaled-out trade reports its true blended R.
+        vwap_px = self._blended_exit_px(pos, exit_px)
+        realized_r = self._realized_r_str(pos, vwap_px)
         self._realize_pnl(pos, exit_px)
         self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
-        self._close_journal_entry(sym, exit_px=exit_px, exit_reason=exit_reason)
+        self._close_journal_entry(sym, exit_px=vwap_px, exit_reason=exit_reason)
         del self._open_positions[sym]
         self._last_exit_ts[sym] = time.time()
-        if self._circuit_breaker is not None:
+        if count_flatten and self._circuit_breaker is not None:
             self._circuit_breaker.record_flatten()
-        self._update_trade_log_exit(trade_id, exit_reason, flatten_reason, exit_px, realized_r)
+        self._update_trade_log_exit(
+            trade_id, exit_reason, flatten_reason, exit_px, realized_r, vwap_px
+        )
 
     def _flatten_position(self, sym: str, reason: str) -> None:
         """Market reduce-only flatten at the current mark. Fail-safe — never raises."""
@@ -1079,12 +1231,15 @@ class HLExecutorAgent(BaseAgent):
         flatten_reason: str,
         exit_px: float,
         realized_r: str,
+        exit_vwap_px: float | None = None,
     ) -> None:
         """Merge the terminal lifecycle + exit facts onto the trade-log hash.
 
         ``exit_ts`` (ms), ``exit_px`` and ``realized_r`` are additive and written at
         close — the event log projects them so a take-profit / stop / flatten shows up
-        as an exit row with its R outcome.
+        as an exit row with its R outcome. ``exit_px`` is the FINAL fill price;
+        ``exit_vwap_px`` blends every partial exit and is what ``realized_r`` is
+        computed from (identical to exit_px for an unscaled trade).
         """
         if not trade_id:
             return
@@ -1098,6 +1253,7 @@ class HLExecutorAgent(BaseAgent):
                     "exit_ts": str(int(time.time() * 1000)),
                     "exit_px": str(exit_px),
                     "realized_r": realized_r,
+                    "exit_vwap_px": str(exit_vwap_px if exit_vwap_px is not None else exit_px),
                 },
             )
         except Exception:
@@ -1210,7 +1366,22 @@ class HLExecutorAgent(BaseAgent):
             "mfe_r": mfe_r,
             "regime_at_entry": pos.regime_at_entry,
             "time_stop_sec": self._time_stop_sec,
+            # M0.1 tranche state (also the M0.3 restart-rehydrate source of truth).
+            "initial_size": pos.initial_size,
+            "tp_targets_px": list(pos.tp_targets_px),
+            "tp_fractions": list(pos.tp_fractions),
+            "tranches_filled": pos.tranches_filled,
+            "closed_size": pos.closed_size,
+            "closed_notional": pos.closed_notional,
+            "setup_id": pos.setup_id,
+            "runner_fraction": self._runner_fraction(pos),
         }
+
+    @staticmethod
+    def _runner_fraction(pos: _OpenPosition) -> float:
+        if not pos.tp_fractions:
+            return 0.0
+        return max(0.0, 1.0 - sum(pos.tp_fractions))
 
     def _excursions_r(self, pos: _OpenPosition) -> tuple[float, float]:
         """Live MAE/MFE in R, recomputed against the real stop distance (``r_distance``).

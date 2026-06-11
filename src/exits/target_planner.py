@@ -22,6 +22,8 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from exits.tp_split_policy import TPSplitPolicy
+
 if TYPE_CHECKING:
     from exits.stop_engine import StopPlan
 
@@ -65,6 +67,11 @@ class TargetPlan:
     time_stop_sec: int                     # 0 = disabled
     expected_net_r: float                  # net R at first target (must be > 0)
     cost_deduction_r: float                # total cost in R units (stored for MAE/MFE)
+    # M0.1 multi-tranche ladder (empty = legacy single target). Rung k sits at
+    # entry ± k·d₁ where d₁ = |net_target_1 − entry| (DoopieCash 1·1·2 spacing);
+    # fractions are of the INITIAL position size (runner fraction excluded).
+    targets_px: tuple[float, ...] = ()
+    tranche_fractions: tuple[float, ...] = ()
 
 
 def compute_target_plan(
@@ -73,8 +80,13 @@ def compute_target_plan(
     side: str,
     features: dict[str, Any],
     config: dict[str, Any],
+    tp_split: TPSplitPolicy | None = None,
 ) -> TargetPlan | None:
     """Compute the take-profit plan for an HL perps entry.
+
+    ``tp_split`` (M0.1) requests a multi-tranche ladder: ``targets_px`` gets one
+    rung per priced tranche and ``tranche_fractions`` the matching fractions of
+    initial size. None keeps the legacy single-target plan (empty ladder).
 
     Returns None (never raises) when:
       - ``stop_plan`` is None or its regime is VOLATILE (no trade in lockout),
@@ -83,7 +95,7 @@ def compute_target_plan(
       - the net target after costs fails the ``min_net_r`` expectancy gate.
     """
     try:
-        return _build_plan(stop_plan, entry_px, side, features, config)
+        return _build_plan(stop_plan, entry_px, side, features, config, tp_split)
     except Exception:  # never raise into the trading path (SPEC-009 S9)
         logger.exception("compute_target_plan failed; returning None (failure-safe)")
         return None
@@ -95,6 +107,7 @@ def _build_plan(
     side: str,
     features: dict[str, Any],
     config: dict[str, Any],
+    tp_split: TPSplitPolicy | None,
 ) -> TargetPlan | None:
     if not _inputs_valid(stop_plan, entry_px):
         return None
@@ -112,7 +125,7 @@ def _build_plan(
     if net_r < _min_net_r(config):
         return None
 
-    return _assemble(regime, entry_px, side, r_dist, gross_r, net_r, cost_r, config)
+    return _assemble(regime, entry_px, side, r_dist, gross_r, net_r, cost_r, config, tp_split)
 
 
 def _assemble(
@@ -124,11 +137,13 @@ def _assemble(
     net_r: float,
     cost_r: float,
     config: dict[str, Any],
+    tp_split: TPSplitPolicy | None,
 ) -> TargetPlan:
+    net_target_1_px = _target_px(entry_px, side, r_dist, net_r)
     return TargetPlan(
         regime=regime,
         gross_target_1_px=_target_px(entry_px, side, r_dist, gross_r),
-        net_target_1_px=_target_px(entry_px, side, r_dist, net_r),
+        net_target_1_px=net_target_1_px,
         trailing_atr_multiplier=_trailing_multiplier(regime, config),
         partial_size_pct=_partial_size_pct(regime, config),
         breakeven_at_r=float(config.get("breakeven_at_r", _DEFAULT_BREAKEVEN_AT_R)),
@@ -136,7 +151,20 @@ def _assemble(
         time_stop_sec=_time_stop_sec(regime, config),
         expected_net_r=net_r,
         cost_deduction_r=cost_r,
+        targets_px=_ladder_px(entry_px, side, net_target_1_px, tp_split),
+        tranche_fractions=tp_split.priced_fractions if tp_split else (),
     )
+
+
+def _ladder_px(
+    entry_px: float, side: str, net_target_1_px: float, tp_split: TPSplitPolicy | None
+) -> tuple[float, ...]:
+    """Priced TP rungs at entry ± k·d₁ (k = 1..n_priced); rung 1 == net target 1."""
+    if tp_split is None:
+        return ()
+    d1 = abs(net_target_1_px - entry_px)
+    sign = 1.0 if _is_long(side) else -1.0
+    return tuple(entry_px + sign * k * d1 for k in range(1, tp_split.n_priced + 1))
 
 
 def _inputs_valid(stop_plan: "StopPlan | None", entry_px: float) -> bool:
