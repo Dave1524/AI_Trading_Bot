@@ -67,6 +67,9 @@ class ExitPlaybook:
     partials: list[float] = field(default_factory=list)
     invalidation_price: float = 0.0
     tranche_mode: bool = False
+    # M0.3: "" = legacy trail behavior; "ratchet" = DoopieCash manual ratchet
+    # (stop moves only on tranche fills). Routed from the management profile (M0.5).
+    stop_style: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +77,7 @@ class ExitPlaybook:
             "partials": list(self.partials),
             "invalidation_price": self.invalidation_price,
             "tranche_mode": self.tranche_mode,
+            "stop_style": self.stop_style,
         }
 
     @classmethod
@@ -85,6 +89,7 @@ class ExitPlaybook:
             partials=[float(x) for x in d.get("partials") or []],
             invalidation_price=float(d.get("invalidation_price", 0.0)),
             tranche_mode=bool(d.get("tranche_mode", False)),
+            stop_style=str(d.get("stop_style", "")),
         )
 
 

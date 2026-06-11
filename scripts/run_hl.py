@@ -49,6 +49,10 @@ _DEFAULT_RISK_CONFIG = {
     "breakeven_at_r": 1.0,
     "max_consecutive_stop_hits": 5,
     "stop_hit_window_sec": 300,
+    # M0.3 restart survival — see hl_default_risk_config. The executor rebuilds
+    # open paper positions (tranche ladder + ratchet state) from
+    # hl:executor:positions on startup instead of orphaning them.
+    "rehydrate_positions": True,
     # Anti-churn whipsaw guards (mean-reversion churn fix) — see hl_default_risk_config.
     # Same-side re-fires are always suppressed; min_hold_sec blocks too-soon reversals;
     # entry_cooldown_sec (0 = off) optionally rate-caps re-entry after an exit.

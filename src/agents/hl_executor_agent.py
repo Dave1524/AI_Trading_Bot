@@ -33,6 +33,7 @@ from domain.types import Side
 from execution.lifecycle import LifecycleManager, TradeLifecycle
 from execution.paper_sim import Order, PaperSim
 from exits.chandelier import chandelier_level
+from exits.stop_styles import STOP_STYLE_RATCHET
 from exits.trade_journal import TradeJournal
 from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
@@ -102,6 +103,9 @@ class _OpenPosition:
     closed_size: float = 0.0
     closed_notional: float = 0.0
     setup_id: str = ""
+    # M0.3 stop style: "" = legacy MFE-breakeven + Chandelier trail; "ratchet" =
+    # stop moves only on tranche fills (entry after TP1, TP(k-1) after TPk).
+    stop_style: str = ""
 
 
 def _synthetic_l2_from_features(features: dict) -> tuple[dict, float, float]:
@@ -251,11 +255,131 @@ class HLExecutorAgent(BaseAgent):
                 # Same backlog-skip for manual intents: a pre-restart intent must
                 # never replay against a fresh book.
                 self._intent_last_ids[symbol] = self._seed_intent_cursor(symbol)
+            self._rehydrate_positions()
             logger.info("[hl_executor] Initialized symbols=%s", self._hl_config.symbols)
         except Exception as e:
             self._safe_state.enter(f"init_failure: {e}")
             raise
         self._heartbeat.start()
+
+    # --- M0.3 restart survival: rebuild the book from hl:executor:positions ---
+
+    def _rehydrate_positions(self) -> None:
+        """Rebuild the in-memory position book from the published payload (M0.3).
+
+        SPEC-009 S9.1 restart-recovery row: paper positions are virtual, so the
+        published ``hl:executor:positions`` payload IS the position — including
+        the tranche ladder and ratchet state. Fail-safe at every level: a
+        malformed entry is skipped, an unreadable key leaves the book empty.
+        Opt-out knob: ``rehydrate_positions`` (risk config, default True).
+        """
+        if not bool(self._risk_config.get("rehydrate_positions", True)):
+            return
+        for sym, data in self._read_published_positions().items():
+            if sym not in self._hl_config.symbols or not isinstance(data, dict):
+                continue
+            pos = self._position_from_payload(sym, data)
+            if pos is None:
+                continue
+            if not self._restore_protective_stop(pos):
+                continue
+            self._open_positions[sym] = pos
+            self._reopen_journal_entry(pos)
+            logger.info(
+                "[hl_executor] Rehydrated %s %s size=%s stop=%.2f tranches=%d/%d trade_id=%s",
+                sym, pos.side.value, pos.size, pos.stop_loss_px,
+                pos.tranches_filled, len(pos.tp_targets_px), pos.trade_id,
+            )
+
+    def _read_published_positions(self) -> dict:
+        try:
+            raw = self.redis_ops.string_get(hl_executor_positions())
+            payload = json.loads(raw) if raw else {}
+        except Exception:
+            logger.warning("[hl_executor] positions rehydrate read failed", exc_info=True)
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    def _position_from_payload(self, sym: str, data: dict) -> _OpenPosition | None:
+        """Map one published position back to an _OpenPosition; None = skip (fail-safe)."""
+        try:
+            side = Side(str(data.get("side", "")))
+            size = float(data.get("size", 0) or 0)
+            entry_px = float(data.get("entry_px", 0) or 0)
+            lifecycle = TradeLifecycle(str(data.get("lifecycle", TradeLifecycle.ACTIVE.value)))
+            if size <= 0 or entry_px <= 0 or self._lifecycle.is_terminal(lifecycle):
+                return None
+            opened_ms = int(float(data.get("opened_at_ms", 0) or 0))
+            return _OpenPosition(
+                symbol=sym,
+                side=side,
+                size=size,
+                entry_px=entry_px,
+                stop_loss_px=float(data.get("stop_px", 0) or 0),
+                target_px=float(data.get("target_px", 0) or 0),
+                lifecycle=lifecycle,
+                filled_ts=opened_ms / 1000.0 if opened_ms > 0 else time.time(),
+                stop_verified_ts=time.time(),
+                atr_at_entry=float(data.get("atr_at_entry", 0) or 0),
+                r_distance=float(data.get("r_distance", 0) or 0),
+                trade_id=str(data.get("trade_id", "")),
+                peak_mark_px=float(data.get("peak_mark_px", 0) or entry_px),
+                regime_at_entry=str(data.get("regime_at_entry", "")),
+                initial_size=float(data.get("initial_size", 0) or size),
+                tp_targets_px=[float(t) for t in data.get("tp_targets_px") or []],
+                tp_fractions=[float(f) for f in data.get("tp_fractions") or []],
+                tranches_filled=int(data.get("tranches_filled", 0) or 0),
+                closed_size=float(data.get("closed_size", 0) or 0),
+                closed_notional=float(data.get("closed_notional", 0) or 0),
+                setup_id=str(data.get("setup_id", "")),
+                stop_style=str(data.get("stop_style", "")),
+            )
+        except (TypeError, ValueError):
+            logger.warning("[hl_executor] Skipping malformed rehydrate entry for %s", sym)
+            return None
+
+    def _restore_protective_stop(self, pos: _OpenPosition) -> bool:
+        """Re-arm the stop on a rehydrated position; no stop, no position (S9.1).
+
+        Paper mode is synchronous/virtual — a synthetic id suffices (stop checks
+        are mark-vs-px per tick). A live client must re-place the real trigger;
+        on failure the position is flattened immediately.
+        """
+        if pos.stop_loss_px <= 0:
+            self._open_positions[pos.symbol] = pos
+            self._flatten_position(pos.symbol, "rehydrate_no_stop")
+            return False
+        if self._exchange_client is None:
+            pos.stop_order_id = f"paper_stop_{pos.symbol}_{pos.trade_id}_rehydrated"
+            return True
+        stop_id = self._place_live_trigger(pos, pos.stop_loss_px, "sl")
+        if not stop_id:
+            self._open_positions[pos.symbol] = pos
+            self._flatten_position(pos.symbol, "rehydrate_stop_place_error")
+            return False
+        pos.stop_order_id = stop_id
+        return True
+
+    def _reopen_journal_entry(self, pos: _OpenPosition) -> None:
+        """Resume MAE/MFE tracking for a rehydrated trade (sampling restarts now —
+        pre-restart excursions lived only in process memory; accepted M0 limit)."""
+        if not pos.trade_id:
+            return
+        try:
+            self._journal.open(
+                pos.trade_id,
+                pos.symbol,
+                pos.side,
+                entry_px=pos.entry_px,
+                entry_ts_ms=int(pos.filled_ts * 1000),
+                capital_usd=self._capital_usd,
+                setup_id=pos.setup_id,
+            )
+            self._open_trade_ids[pos.symbol] = pos.trade_id
+        except Exception:
+            logger.error(
+                "[hl_executor] Failed to reopen journal for %s", pos.trade_id, exc_info=True
+            )
 
     def run_cycle(self) -> None:
         assert self._kill_switch is not None
@@ -507,6 +631,7 @@ class HLExecutorAgent(BaseAgent):
             tp_targets_px=tp_targets,
             tp_fractions=tp_fractions,
             setup_id=signal.setup_id,
+            stop_style=pre_ctx.exit_rules.stop_style if pre_ctx is not None else "",
         )
 
     @staticmethod
@@ -589,7 +714,9 @@ class HLExecutorAgent(BaseAgent):
             pos.tp_order_id = None
             return
         pos.tp_order_id = self._place_tp_order(pos)
-        if pos.tp_order_id:
+        # TARGET_VERIFIED is an initial-protect milestone (S1.9). A mid-trade
+        # re-arm after a tranche fill must NOT regress an ACTIVE/TRAILING trade.
+        if pos.tp_order_id and pos.lifecycle == TradeLifecycle.STOP_VERIFIED:
             self._lifecycle.transition(pos, TradeLifecycle.TARGET_VERIFIED)
 
     def _place_tp_order(self, pos: _OpenPosition) -> str | None:
@@ -662,6 +789,8 @@ class HLExecutorAgent(BaseAgent):
         if self._time_stop_elapsed(pos):
             self._close_position(sym, mark, "time_stop", "time_stop")
             return
+        if pos.stop_style == STOP_STYLE_RATCHET:
+            return  # manual ratchet only — no MFE-breakeven, no Chandelier (M0.3)
         self._maybe_move_breakeven(pos, mark)
         self._maybe_advance_trail(pos)
 
@@ -704,7 +833,8 @@ class HLExecutorAgent(BaseAgent):
 
     def _fill_tranche(self, pos: _OpenPosition, fill_px: float) -> None:
         """Bank one tranche at its rung: realize PnL on the tranche size (fraction
-        of INITIAL size, clamped to remaining), re-arm stop + next TP, record."""
+        of INITIAL size, clamped to remaining), ratchet (M0.3) + re-arm the stop in
+        ONE replace (new px + reduced size), place the next TP, record."""
         idx = pos.tranches_filled
         fraction = pos.tp_fractions[idx]
         closed = min(pos.initial_size * fraction, pos.size)
@@ -714,17 +844,31 @@ class HLExecutorAgent(BaseAgent):
         pos.closed_notional += closed * fill_px
         pos.tranches_filled = idx + 1
         pos.target_px = self._next_pending_target_px(pos)
+        self._maybe_ratchet_stop(pos)
         self._replace_stop(pos)
         self._place_target(pos)
-        self._on_tranche_filled(pos, fill_px)
         self._write_partial_exit_fact(
             pos, fill_px, fraction, closed, reason=f"tp{idx + 1}_fill"
         )
+        self._update_trade_log_lifecycle(pos)
         if self._metrics is not None:
             self._metrics.increment("tranche_fills_total")
 
-    def _on_tranche_filled(self, pos: _OpenPosition, fill_px: float) -> None:
-        """Post-tranche hook — the M0.3 stop ratchet attaches here."""
+    def _maybe_ratchet_stop(self, pos: _OpenPosition) -> None:
+        """M0.3 manual ratchet: stop → entry after TP1, → TP(k−1) after TPk.
+
+        Mutates the stop px only (the caller owns the order replace). Tighten-only:
+        an operator stop tighter than the rung is never loosened back to it. The
+        rung after TP1 is EXACTLY entry (the 0.1·ATR buffer belongs to the
+        MFE-breakeven path, which the ratchet style disables)."""
+        if pos.stop_style != STOP_STYLE_RATCHET or pos.tranches_filled < 1:
+            return
+        if pos.tranches_filled == 1:
+            rung = pos.entry_px
+        else:
+            rung = pos.tp_targets_px[pos.tranches_filled - 2]
+        if self._is_more_favorable_stop(pos, rung):
+            pos.stop_loss_px = rung
 
     @staticmethod
     def _next_pending_target_px(pos: _OpenPosition) -> float:
@@ -765,21 +909,28 @@ class HLExecutorAgent(BaseAgent):
 
     def _on_stop_hit(self, pos: _OpenPosition, exit_px: float) -> None:
         sym = pos.symbol
-        # A stop hit in the TRAILING state is the breakeven stop (moved by
-        # _maybe_move_breakeven), not the original protective stop — i.e. a
-        # profit-protective exit, not a loss. Label it distinctly so the trade
-        # log / journal don't read a flat-to-green exit as a stop-out.
-        is_breakeven = pos.lifecycle == TradeLifecycle.TRAILING
-        self._close_position(sym, exit_px, "breakeven_stop" if is_breakeven else "stop_hit", "")
+        exit_reason = self._stop_exit_reason(pos)
+        self._close_position(sym, exit_px, exit_reason, "")
         # Only genuine protective stop-outs feed the anomalous-stop-hit breaker
-        # (SPEC-009 S9.3). A run of breakeven exits is not a regime failure and
-        # must never halt trading.
-        if is_breakeven:
+        # (SPEC-009 S9.3). A run of breakeven/ratchet exits is profit protection,
+        # not a regime failure, and must never halt trading.
+        if exit_reason != "stop_hit":
             return
         if self._stop_hit_monitor is not None and self._stop_hit_monitor.record_stop_hit(sym):
             # Anomalous stop-hit burst (SPEC-009 S9.3) — halt all trading.
             if self._kill_switch is not None:
                 self._kill_switch.activate("anomalous_stop_hits")
+
+    @staticmethod
+    def _stop_exit_reason(pos: _OpenPosition) -> str:
+        """Attribute a stop-fill exit: a TRAILING stop is the breakeven/trail stop;
+        a ratcheted stop after >= 1 banked tranche is the manual ratchet (M0.3) —
+        both are profit-protective, only rung-0 hits are genuine stop-outs."""
+        if pos.lifecycle == TradeLifecycle.TRAILING:
+            return "breakeven_stop"
+        if pos.stop_style == STOP_STYLE_RATCHET and pos.tranches_filled >= 1:
+            return "ratchet_stop"
+        return "stop_hit"
 
     def _time_stop_elapsed(self, pos: _OpenPosition) -> bool:
         if self._time_stop_sec <= 0 or pos.filled_ts <= 0:
@@ -1375,6 +1526,7 @@ class HLExecutorAgent(BaseAgent):
             "closed_notional": pos.closed_notional,
             "setup_id": pos.setup_id,
             "runner_fraction": self._runner_fraction(pos),
+            "stop_style": pos.stop_style,
         }
 
     @staticmethod
