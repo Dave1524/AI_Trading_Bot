@@ -200,8 +200,15 @@ export function TradingViewTerminalChart({
 
     candleSeriesRef.current.setData(candlesToLW(candles))
     volumeSeriesRef.current.setData(candlesToVolume(candles))
-    chartRef.current?.timeScale().fitContent()
   }, [candles, chartReady])
+
+  // Fit content only on initial load
+  useEffect(() => {
+    if (!chartReady || !candleSeriesRef.current) return
+    if (candles.length === 0) return
+
+    chartRef.current?.timeScale().fitContent()
+  }, [chartReady])
 
   // Update markers
   useEffect(() => {

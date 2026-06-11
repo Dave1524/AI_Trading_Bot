@@ -7,6 +7,7 @@ import type { HLEventLogEntry } from '../../schemas/hyperliquid'
 const exitDecision: HLEventLogEntry = {
   id: 'd1',
   timestamp: 1700001000000,
+  symbol: 'ETH',
   kind: 'exit',
   level: 'success',
   title: 'LONG Take profit',
@@ -18,6 +19,7 @@ const exitDecision: HLEventLogEntry = {
 const manualExit: HLEventLogEntry = {
   id: 'd2',
   timestamp: 1700002000000,
+  symbol: 'ETH',
   kind: 'exit',
   level: 'info',
   title: 'LONG Manual close',

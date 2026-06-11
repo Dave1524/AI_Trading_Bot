@@ -230,6 +230,7 @@ const atomicCases: AtomicCase[] = [
     validFixture: {
       id: 'e1',
       timestamp: 1,
+      symbol: 'BTC',
       kind: 'signal',
       level: 'info',
       title: 'sig',
@@ -240,6 +241,7 @@ const atomicCases: AtomicCase[] = [
     invalidFixture: {
       id: 'e1',
       timestamp: 1,
+      symbol: 'BTC',
       kind: 'gibberish',
       level: 'info',
       title: 'sig',

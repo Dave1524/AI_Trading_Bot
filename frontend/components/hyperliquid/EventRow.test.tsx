@@ -7,6 +7,7 @@ import type { HLEventLogEntry } from '../../schemas/hyperliquid'
 const entryEvent: HLEventLogEntry = {
   id: 'e1',
   timestamp: 1700000000000,
+  symbol: 'BTC',
   kind: 'entry',
   level: 'success',
   title: 'LONG Entry',
@@ -18,6 +19,7 @@ const entryEvent: HLEventLogEntry = {
 const exitEvent: HLEventLogEntry = {
   id: 'e2',
   timestamp: 1700001000000,
+  symbol: 'BTC',
   kind: 'exit',
   level: 'success',
   title: 'LONG Exit',

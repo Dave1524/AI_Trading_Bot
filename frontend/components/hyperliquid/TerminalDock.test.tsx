@@ -21,6 +21,7 @@ const position: HLPositionState = {
 const exitEvent: HLEventLogEntry = {
   id: 'e1',
   timestamp: 1700001000000,
+  symbol: 'BTC',
   kind: 'exit',
   level: 'success',
   title: 'LONG Take profit',
@@ -32,6 +33,7 @@ const exitEvent: HLEventLogEntry = {
 const entryEvent: HLEventLogEntry = {
   id: 'e2',
   timestamp: 1700000000000,
+  symbol: 'BTC',
   kind: 'entry',
   level: 'success',
   title: 'LONG Entry',

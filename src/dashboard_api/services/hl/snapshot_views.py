@@ -110,12 +110,13 @@ def top_bar(
     }
 
 
-def _entry_event(trade: dict[str, Any]) -> dict[str, Any]:
+def _entry_event(trade: dict[str, Any], symbol: str) -> dict[str, Any]:
     """One entry-fill event per scanned trade (replaces the old ``fill`` kind)."""
     meta = REASONS[ReasonCode.ENTRY_SIGNAL_FILL]
     return {
         "id": trade["tradeId"],
         "timestamp": trade["timestamp"],
+        "symbol": symbol,
         "kind": meta.kind.value,
         "level": meta.level.value,
         "title": f"{trade['side'].upper()} {meta.title}",
@@ -125,7 +126,7 @@ def _entry_event(trade: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _exit_event(trade: dict[str, Any]) -> dict[str, Any] | None:
+def _exit_event(trade: dict[str, Any], symbol: str) -> dict[str, Any] | None:
     """One exit event per closed trade — omitted for open trades / unknown reasons."""
     code = reason_code_for_exit(trade.get("exitReason") or "")
     if code is None:
@@ -134,6 +135,7 @@ def _exit_event(trade: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "id": f"exit-{trade['tradeId']}",
         "timestamp": trade.get("exitTs") or trade["timestamp"],
+        "symbol": symbol,
         "kind": meta.kind.value,
         "level": meta.level.value,
         "title": f"{trade['side'].upper()} {meta.title}",
@@ -158,7 +160,7 @@ def _exit_detail(trade: dict[str, Any]) -> str:
     return detail
 
 
-def _partial_exit_event(trade: dict[str, Any]) -> dict[str, Any] | None:
+def _partial_exit_event(trade: dict[str, Any], symbol: str) -> dict[str, Any] | None:
     """One partial-close event when the trade carries a manual partial-exit fact.
 
     The trade-log hash stores only the LAST partial (last-wins fields), so at most
@@ -171,6 +173,7 @@ def _partial_exit_event(trade: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "id": f"pexit-{trade['tradeId']}-{ts}",
         "timestamp": ts,
+        "symbol": symbol,
         "kind": meta.kind.value,
         "level": meta.level.value,
         "title": f"{trade['side'].upper()} partial close",
@@ -207,6 +210,7 @@ def event_log(
             {
                 "id": f"signal-{symbol}-{signals['setupId']}",
                 "timestamp": int(time.time() * 1000) - int((signals.get("signalAgeSec") or 0) * 1000),
+                "symbol": symbol,
                 "kind": "signal",
                 "level": "info",
                 "title": f"{signals.get('side', 'neutral').upper()} signal",
@@ -215,8 +219,8 @@ def event_log(
             }
         )
     for trade in trades[:8]:
-        events.append(_entry_event(trade))
-        for trade_event in (_exit_event(trade), _partial_exit_event(trade)):
+        events.append(_entry_event(trade, symbol))
+        for trade_event in (_exit_event(trade, symbol), _partial_exit_event(trade, symbol)):
             if trade_event is not None:
                 events.append(trade_event)
     for order in manual_orders[:8]:
@@ -224,6 +228,7 @@ def event_log(
             {
                 "id": order["orderId"],
                 "timestamp": order["updatedAt"],
+                "symbol": symbol,
                 "kind": "order",
                 "level": "warn" if order["status"] == "rejected" else "info",
                 "title": f"{order['side'].upper()} {order['orderType']}",
@@ -236,6 +241,7 @@ def event_log(
             {
                 "id": f"system-{symbol}",
                 "timestamp": int(time.time() * 1000),
+                "symbol": symbol,
                 "kind": "system",
                 "level": "error",
                 "title": "System halt",

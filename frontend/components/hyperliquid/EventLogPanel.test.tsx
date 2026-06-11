@@ -7,6 +7,7 @@ import { EventLogPanel } from './EventLogPanel'
 const _baseEvent: HLEventLogEntry = {
   id: 'e1',
   timestamp: 1710000000000,
+  symbol: 'BTC',
   kind: 'system',
   level: 'info',
   title: 'Heartbeat',

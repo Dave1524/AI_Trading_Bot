@@ -21,6 +21,7 @@ export function EventRow({ event }: EventRowProps) {
             {humanizeEnum(event.kind)}
           </Badge>
           <span className="text-xs font-semibold text-[var(--color-text)]">{event.title}</span>
+          <span className="text-xs font-mono text-[var(--color-text-muted)]">{event.symbol}</span>
           {event.status && (
             <span className="text-[10px] text-[var(--color-text-faint)]">{event.status}</span>
           )}

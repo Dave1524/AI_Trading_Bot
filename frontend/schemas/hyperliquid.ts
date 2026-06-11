@@ -164,6 +164,7 @@ export const hlOpenOrderSchema = z.object({
 export const hlEventLogEntrySchema = z.object({
   id: z.string(),
   timestamp: z.number(),
+  symbol: z.string(),
   kind: z.union([
     z.literal('signal'),
     z.literal('entry'),
