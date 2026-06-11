@@ -16,6 +16,7 @@ Dependencies (RedisOperations | None, HLRemoteInfo) are injected as parameters.
 
 from __future__ import annotations
 
+import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -26,7 +27,7 @@ from dashboard_api.services.hl import fills, order_book, positions, snapshot_vie
 from dashboard_api.services.hl._safe import safe_float, safe_int
 from dashboard_api.services.hl.manual_orders import list_orders
 from dashboard_api.services.hl.status import HL_FEATURE_STALE_MS, HL_STALE_SIGNAL_AGE_SEC
-from redis_layer.keys import hl_executor_realized_pnl, hl_risk_feedback, hl_signals
+from redis_layer.keys import hl_risk_feedback, hl_signals
 from redis_layer.operations import RedisOperations
 
 DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h"]
@@ -169,14 +170,11 @@ def build_snapshot(
         symbol, display_price or mark_px, open_position, now_ms,
         setup_id=position_meta.get("setupId"), confidence=position_meta.get("confidence"),
     )
-    realized_pnl = 0.0
-    if ops is not None:
-        try:
-            raw = ops.string_get(hl_executor_realized_pnl())
-            if raw is not None:
-                realized_pnl = float(raw)
-        except Exception:
-            pass
+    today = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    day_start_ms = int(today.timestamp() * 1000)
+    realized_pnl = fills.day_realized_pnl_usd(day_start_ms)
     signals = _latest_signal(ops, symbol, feature_snapshot, now_ms)
     metrics = status.load_monitoring_metrics(ops)
     terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)

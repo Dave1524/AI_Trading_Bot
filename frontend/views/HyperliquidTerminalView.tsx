@@ -56,7 +56,7 @@ export function HyperliquidTerminalView() {
 
   return (
     // D1: force dark for the terminal route — comps are dark-only, trading terminal context
-    <div data-theme="dark" className="flex min-h-screen flex-col gap-3 bg-[var(--color-bg)] px-4 py-3 md:px-5">
+    <div data-theme="dark" className="flex h-screen flex-col gap-3 overflow-hidden bg-[var(--color-bg)] px-4 py-3 md:px-5">
       <h1 className="sr-only">Hyperliquid Terminal — {session.selectedSymbol}</h1>
 
       <TerminalHeader
@@ -85,7 +85,7 @@ export function HyperliquidTerminalView() {
       />
 
       {/* Main area: chart (dominant) + right rail state machine */}
-      <div className={`grid flex-1 gap-3 ${mobileVis('chart')} lg:grid-cols-[minmax(0,7fr)_minmax(280px,3fr)]`}>
+      <div className={`grid min-h-0 flex-1 gap-3 ${mobileVis('chart')} lg:grid-cols-[minmax(0,7fr)_minmax(280px,3fr)]`}>
         <ChartPanel
           selectedSymbol={session.selectedSymbol}
           selectedTimeframe={session.selectedTimeframe}
@@ -98,7 +98,7 @@ export function HyperliquidTerminalView() {
         />
 
         {/* Right rail: in-position → PositionCommandCenter; flat → EntryReadiness + Ticket */}
-        <div className={`space-y-3 ${mobileVis('position')}`}>
+        <div className={`min-h-0 overflow-y-auto space-y-3 ${mobileVis('position')}`}>
           {position ? (
             /* Manage actions stay ENABLED while halted — the executor gate enforces risk-reducing-only */
             <PositionCommandCenter

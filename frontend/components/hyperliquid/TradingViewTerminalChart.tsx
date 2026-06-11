@@ -85,13 +85,16 @@ function markersToLW(markers: HLChartMarker[]): SeriesMarker<Time>[] {
   return markers
     .filter((m) => m.time > 0)
     .sort((a, b) => a.time - b.time)
-    .map((m) => ({
-      time: (m.time / 1000) as Time,
-      position: 'aboveBar' as const,
-      color: m.color || '#f59e0b',
-      shape: 'arrowDown' as const,
-      text: m.text,
-    }))
+    .map((m) => {
+      const isEntry = m.label === 'LONG' || m.label === 'SHORT'
+      return {
+        time: (m.time / 1000) as Time,
+        position: isEntry ? ('belowBar' as const) : ('aboveBar' as const),
+        color: m.color || '#f59e0b',
+        shape: isEntry ? ('arrowUp' as const) : ('arrowDown' as const),
+        text: m.text,
+      }
+    })
 }
 
 export function TradingViewTerminalChart({
@@ -206,6 +209,12 @@ export function TradingViewTerminalChart({
     markersRef.current.setMarkers(markersToLW(markers))
   }, [markers, chartReady])
 
+  // Re-enable price-axis auto-scale when switching symbols so Y axis fits the new asset's price range
+  useEffect(() => {
+    if (!chartReady || !candleSeriesRef.current) return
+    candleSeriesRef.current.priceScale().applyOptions({ autoScale: true })
+  }, [symbol, chartReady])
+
   // Update watermark with symbol/timeframe
   useEffect(() => {
     if (!chartReady || !chartRef.current) return
@@ -259,7 +268,7 @@ export function TradingViewTerminalChart({
   }
 
   return (
-    <div className="flex h-full min-h-[320px] flex-col gap-3">
+    <div className="flex h-full min-h-[200px] flex-col gap-3">
       <div className="flex items-center justify-between">
         <Badge variant={error ? 'danger' : 'accent'}>
           {error ? 'Error' : `${symbol} Perp`}
@@ -270,7 +279,7 @@ export function TradingViewTerminalChart({
           </span>
         )}
       </div>
-      <div className="relative h-[420px] w-full overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[#08111e]">
+      <div className="relative flex-1 min-h-[200px] w-full overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[#08111e]">
         {/* Always-mounted chart container */}
         <div
           ref={containerRef}

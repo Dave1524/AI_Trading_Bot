@@ -224,3 +224,17 @@ def get_fills_summary(
             "by_setup": [],
         }
     return HLFillsSummary.model_validate(summary)
+
+
+def day_realized_pnl_usd(day_start_ms: int) -> float:
+    """Realized USD PnL for trades fully closed today (since day_start_ms).
+
+    Returns 0.0 when the DB is unavailable or no matching trades exist.
+    """
+    db = get_hl_db()
+    if db is None:
+        return 0.0
+    try:
+        return hl_fills_repo.get_day_realized_pnl_usd(db, day_start_ms)
+    except Exception:
+        return 0.0

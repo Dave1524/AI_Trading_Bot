@@ -14,12 +14,12 @@ export function PositionRiskFrame({ position, nowMs }: PositionRiskFrameProps) {
   const timeStopRemainingSec =
     position.timeStopSec && elapsedSec != null ? Math.max(0, position.timeStopSec - elapsedSec) : null
   return (
-    <div className="space-y-3">
+    <div className="space-y-2">
       <div className="flex items-center justify-between">
         <span className="text-[10px] uppercase tracking-[0.2em] text-[var(--color-text-faint)]">Engine</span>
         <EngineStateChip lifecycle={position.lifecycle} />
       </div>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-3">
         <StatTile label="1R" value={position.initialRiskUsd != null ? `$${formatNumber(position.initialRiskUsd)}` : '—'} />
         <StatTile label="MAE" value={formatSignedR(position.maeR)} tone={_excursionTone(position.maeR)} />
         <StatTile label="MFE" value={formatSignedR(position.mfeR)} tone={_excursionTone(position.mfeR)} />

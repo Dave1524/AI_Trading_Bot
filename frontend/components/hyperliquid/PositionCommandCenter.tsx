@@ -65,7 +65,7 @@ export function PositionCommandCenter({
           Close
         </Button>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3">
         <ToastAck toast={toast} onDismiss={onDismissToast} />
         <PositionHero
           rMultiple={position.rMultiple}

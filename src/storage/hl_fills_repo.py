@@ -225,6 +225,29 @@ def get_hl_performance_summary(
     }
 
 
+def get_day_realized_pnl_usd(db: DatabaseManager, day_start_ms: int) -> float:
+    """Sum realized USD PnL for all trades fully closed on or after day_start_ms.
+
+    JOINs hl_trade_journal (has exit_px + side) with hl_fills (has size).
+    Partial closes are not included — they have no journal row until the position
+    fully exits. Returns 0.0 when the DB is empty or no trades match.
+    """
+    cursor = db.execute(
+        """
+        SELECT COALESCE(SUM(
+            (j.exit_px - f.fill_px) * f.size *
+            CASE WHEN j.side = 'long' THEN 1.0 ELSE -1.0 END
+        ), 0.0)
+        FROM hl_trade_journal j
+        JOIN hl_fills f ON j.trade_id = f.trade_id
+        WHERE j.exit_ts_ms >= ?
+        """,
+        (day_start_ms,),
+    )
+    row = cursor.fetchone()
+    return float(row[0]) if row else 0.0
+
+
 def clear_all_hl_fills(db: DatabaseManager) -> int:
     """DELETE all rows from hl_fills. Safe if table is empty. Returns rowcount."""
     cur = db.execute("DELETE FROM hl_fills")

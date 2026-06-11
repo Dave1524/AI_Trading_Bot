@@ -1,11 +1,18 @@
-import { Layers3 } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 
 import { Badge } from '../ui/badge'
-import { Card, CardContent } from '../ui/card'
-import { StatTile } from './StatTile'
 import { formatCompact, formatNumber } from './formatters'
 import type { HLTopBarState } from '../../schemas/hyperliquid'
 import type { ConnectionState } from '../../stores/hyperliquid'
+
+type Tone = 'neutral' | 'success' | 'danger' | 'accent'
+
+const _TONE_CLASS: Record<Tone, string> = {
+  neutral: 'text-[var(--color-text)]',
+  success: 'text-[var(--color-success)]',
+  danger: 'text-[var(--color-danger)]',
+  accent: 'text-[var(--color-accent)]',
+}
 
 type TerminalHeaderProps = {
   topBar: HLTopBarState | null
@@ -29,56 +36,16 @@ export function TerminalHeader({
   fundingCountdown,
 }: TerminalHeaderProps) {
   return (
-    <Card className="overflow-hidden">
-      <CardContent className="space-y-4 px-4 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <_Identity
-            displaySymbol={topBar?.symbol ?? selectedSymbol}
-            liveMode={liveMode}
-            automationStatus={automationStatus}
-            connection={connection}
-          />
-          <_SymbolSelect
-            selectedSymbol={selectedSymbol}
-            symbols={symbols}
-            onSymbolChange={onSymbolChange}
-          />
-        </div>
-        <_StatsRow topBar={topBar} fundingCountdown={fundingCountdown} />
-      </CardContent>
-    </Card>
-  )
-}
-
-function _Identity({
-  displaySymbol,
-  liveMode,
-  automationStatus,
-  connection,
-}: {
-  displaySymbol: string
-  liveMode: boolean
-  automationStatus: 'active' | 'halted' | 'loading'
-  connection: ConnectionState
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-3">
-      <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[linear-gradient(135deg,var(--color-accent),var(--color-accent-2))] text-white shadow-lg shadow-[var(--color-accent)]/30">
-        <Layers3 size={20} />
-      </div>
-      <div>
-        <div className="text-xs uppercase tracking-[0.28em] text-[var(--color-text-faint)]">
-          Hyperliquid Terminal
-        </div>
-        <div className="font-mono text-2xl font-semibold">{displaySymbol}</div>
-      </div>
-      <Badge variant={liveMode ? 'live' : 'accent'}>{liveMode ? 'Live' : 'Paper'}</Badge>
-      <Badge variant={automationStatus === 'active' ? 'success' : 'danger'}>
-        {automationStatus}
-      </Badge>
-      <Badge variant={connection === 'live' ? 'success' : 'warning'}>
-        {connection === 'live' ? 'Realtime' : connection}
-      </Badge>
+    <div className="flex h-14 items-center gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4">
+      <_SymbolSelect
+        selectedSymbol={selectedSymbol}
+        symbols={symbols}
+        onSymbolChange={onSymbolChange}
+      />
+      <div className="h-5 w-px shrink-0 bg-[var(--color-border)]" />
+      <_Stats topBar={topBar} fundingCountdown={fundingCountdown} />
+      <div className="flex-1" />
+      <_Badges liveMode={liveMode} automationStatus={automationStatus} connection={connection} />
     </div>
   )
 }
@@ -93,11 +60,10 @@ function _SymbolSelect({
   onSymbolChange: (symbol: string) => void
 }) {
   return (
-    <label className="text-xs uppercase tracking-[0.18em] text-[var(--color-text-faint)]">
-      Symbol
+    <div className="relative inline-flex items-center">
       <select
         aria-label="Symbol"
-        className="ml-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none"
+        className="appearance-none cursor-pointer bg-transparent pr-5 font-mono text-xl font-semibold text-[var(--color-text)] outline-none"
         value={selectedSymbol}
         onChange={(event) => onSymbolChange(event.target.value)}
       >
@@ -107,52 +73,91 @@ function _SymbolSelect({
           </option>
         ))}
       </select>
-    </label>
+      <ChevronDown
+        size={12}
+        className="pointer-events-none absolute right-0 text-[var(--color-text-faint)]"
+      />
+    </div>
   )
 }
 
-function _StatsRow({
+function _Stats({
   topBar,
   fundingCountdown,
 }: {
   topBar: HLTopBarState | null
   fundingCountdown: string
 }) {
+  const change24hPct = topBar?.change24hPct
   const change24hValue =
-    topBar?.change24hPct != null
-      ? `${topBar.change24hPct >= 0 ? '+' : ''}${formatNumber(topBar.change24hUsd ?? 0, 0)} / ${
-          topBar.change24hPct >= 0 ? '+' : ''
-        }${formatNumber(topBar.change24hPct)}%`
+    change24hPct != null
+      ? `${change24hPct >= 0 ? '+' : ''}${formatNumber(change24hPct)}%`
       : '—'
   const fundingValue =
     topBar?.fundingRate == null ? '—' : `${(topBar.fundingRate * 100).toFixed(4)}%`
 
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-      <StatTile label="Mark" value={`$${formatNumber(topBar?.price)}`} tone="accent" />
-      <StatTile
+    <div className="flex items-center gap-6">
+      <_InlineStat label="Mark" value={`$${formatNumber(topBar?.price)}`} tone="accent" />
+      <_InlineStat
         label="Oracle"
         value={topBar?.oraclePrice != null ? `$${formatNumber(topBar.oraclePrice)}` : '—'}
       />
-      <StatTile
-        label="24h Change"
+      <_InlineStat
+        label="24h"
         value={change24hValue}
-        tone={(topBar?.change24hPct ?? 0) >= 0 ? 'success' : 'danger'}
+        tone={(change24hPct ?? 0) >= 0 ? 'success' : 'danger'}
       />
-      <StatTile
-        label="24h Volume"
+      <_InlineStat
+        label="Vol"
         value={topBar?.volume24h != null ? `$${formatCompact(topBar.volume24h)}` : '—'}
       />
-      <StatTile
-        label="Open Interest"
-        value={topBar?.openInterest != null ? `$${formatCompact(topBar.openInterest)}` : '—'}
-      />
-      <StatTile
-        label="Funding"
+      <_InlineStat
+        label={`Funding ${fundingCountdown}`}
         value={fundingValue}
-        sublabel={`Next ${fundingCountdown}`}
         tone={topBar?.fundingRate != null && topBar.fundingRate < 0 ? 'success' : 'neutral'}
       />
+    </div>
+  )
+}
+
+function _InlineStat({
+  label,
+  value,
+  tone = 'neutral',
+}: {
+  label: string
+  value: string
+  tone?: Tone
+}) {
+  return (
+    <div>
+      <div className="text-[10px] uppercase tracking-[0.18em] text-[var(--color-text-faint)]">
+        {label}
+      </div>
+      <div className={`font-mono text-sm font-semibold ${_TONE_CLASS[tone]}`}>{value}</div>
+    </div>
+  )
+}
+
+function _Badges({
+  liveMode,
+  automationStatus,
+  connection,
+}: {
+  liveMode: boolean
+  automationStatus: 'active' | 'halted' | 'loading'
+  connection: ConnectionState
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <Badge variant={liveMode ? 'live' : 'accent'}>{liveMode ? 'Live' : 'Paper'}</Badge>
+      <Badge variant={automationStatus === 'active' ? 'success' : 'danger'}>
+        {automationStatus}
+      </Badge>
+      <Badge variant={connection === 'live' ? 'success' : 'warning'}>
+        {connection === 'live' ? 'Realtime' : connection}
+      </Badge>
     </div>
   )
 }

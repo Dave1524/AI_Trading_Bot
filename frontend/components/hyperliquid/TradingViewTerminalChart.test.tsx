@@ -4,27 +4,26 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HLCandle, HLChartMarker } from '../../schemas/hyperliquid'
 import { TradingViewTerminalChart } from './TradingViewTerminalChart'
 
-// Mock lightweight-charts since jsdom has no canvas
+// Mock lightweight-charts since jsdom has no canvas.
+// Expose applyOptions spy via vi.hoisted so tests can assert price-scale resets.
+const { mockPriceScaleApplyOptions } = vi.hoisted(() => {
+  const mockPriceScaleApplyOptions = vi.fn()
+  return { mockPriceScaleApplyOptions }
+})
+
 vi.mock('lightweight-charts', () => {
   const mockSeries = {
     setData: vi.fn(),
-    priceScale: () => ({ applyOptions: vi.fn() }),
+    priceScale: () => ({ applyOptions: mockPriceScaleApplyOptions }),
   }
-  const mockSeriesMarkers = {
-    setMarkers: vi.fn(),
-  }
-  const mockWatermark = {
-    detach: vi.fn(),
-  }
-  const mockPane = {}
-  const mockTimeScale = {
-    fitContent: vi.fn(),
-  }
+  const mockSeriesMarkers = { setMarkers: vi.fn() }
+  const mockWatermark = { detach: vi.fn() }
+  const mockTimeScale = { fitContent: vi.fn() }
   const mockChart = {
     addSeries: vi.fn(() => mockSeries),
     applyOptions: vi.fn(),
     timeScale: () => mockTimeScale,
-    panes: () => [mockPane],
+    panes: () => [{}],
     remove: vi.fn(),
   }
   return {
@@ -129,5 +128,24 @@ describe('TradingViewTerminalChart', () => {
     )
     expect(container.innerHTML).not.toContain('/tradingview/charting_library/')
     expect(container.innerHTML).not.toContain('charting_library.js')
+  })
+
+  it('resets price-scale auto-fit when switching symbols so ETH Y axis does not stay at BTC range', () => {
+    const { rerender } = render(
+      <TradingViewTerminalChart symbol="BTC" timeframe="5m" candles={sampleCandles} markers={[]} />,
+    )
+    const callsBefore = mockPriceScaleApplyOptions.mock.calls.length
+
+    const ethCandles: HLCandle[] = [
+      { time: 1710000000000, open: 3000, high: 3100, low: 2950, close: 3050, volume: 200 },
+    ]
+    rerender(
+      <TradingViewTerminalChart symbol="ETH" timeframe="5m" candles={ethCandles} markers={[]} />,
+    )
+
+    const autoScaleCalls = mockPriceScaleApplyOptions.mock.calls
+      .slice(callsBefore)
+      .filter((args) => args[0]?.autoScale === true)
+    expect(autoScaleCalls.length).toBeGreaterThan(0)
   })
 })

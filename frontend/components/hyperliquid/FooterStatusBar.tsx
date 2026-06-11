@@ -26,7 +26,14 @@ export function FooterStatusBar({
   const positions = Object.values(positionsBySymbol)
   const heatR = _portfolioHeatR(positions)
   const dayPnl = account?.realizedPnlUsd ?? null
-  const equity = account?.equityUsd ?? null
+  // Sum unrealized across ALL open symbols, not just the selected one.
+  // account.equityUsd only includes the selected symbol's unrealized PnL, so we
+  // subtract it and replace with the full portfolio total from positionsBySymbol.
+  const totalUnrealized = positions.reduce((sum, p) => sum + p.unrealizedPnlUsd, 0)
+  const equity =
+    account != null
+      ? account.equityUsd - account.unrealizedPnlUsd + totalUnrealized
+      : null
   const lossCap = equity != null ? -(equity * LOSS_CAP_PCT) : null
   const spreadBps = market?.spreadBps ?? null
 

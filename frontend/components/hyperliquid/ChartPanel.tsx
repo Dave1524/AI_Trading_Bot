@@ -36,7 +36,7 @@ export function ChartPanel({
   className,
 }: ChartPanelProps) {
   return (
-    <Card className={`min-h-[520px] ${className ?? ''}`}>
+    <Card className={`flex min-h-0 flex-col ${className ?? ''}`}>
       <CardHeader>
         <CardTitle>Chart Context</CardTitle>
         <div className="flex flex-wrap gap-2">
@@ -52,15 +52,17 @@ export function ChartPanel({
           ))}
         </div>
       </CardHeader>
-      <CardContent className="space-y-4">
-        <TradingViewTerminalChart
-          symbol={selectedSymbol}
-          timeframe={selectedTimeframe}
-          candles={candles}
-          markers={chartMarkers}
-          loading={candlesLoading}
-          error={candlesError}
-        />
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-4">
+        <div className="min-h-0 flex-1">
+          <TradingViewTerminalChart
+            symbol={selectedSymbol}
+            timeframe={selectedTimeframe}
+            candles={candles}
+            markers={chartMarkers}
+            loading={candlesLoading}
+            error={candlesError}
+          />
+        </div>
         <div className="grid gap-3 md:grid-cols-4">
           <StatTile
             label="Spread"

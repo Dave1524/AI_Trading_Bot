@@ -275,7 +275,7 @@ def chart_markers(
     trades: list[dict[str, Any]], manual_orders: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     markers: list[dict[str, Any]] = []
-    for trade in trades[:20]:
+    for trade in trades[:10]:
         markers.append(
             {
                 "id": trade["tradeId"],

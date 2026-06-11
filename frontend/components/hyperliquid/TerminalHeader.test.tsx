@@ -68,8 +68,8 @@ describe('TerminalHeader', () => {
     expect(screen.getByText('reconnecting')).toBeInTheDocument()
   })
 
-  it('shows the funding countdown sublabel', () => {
+  it('shows the funding countdown in the Funding label', () => {
     _renderHeader({ fundingCountdown: '03:42' })
-    expect(screen.getByText('Next 03:42')).toBeInTheDocument()
+    expect(screen.getByText('Funding 03:42')).toBeInTheDocument()
   })
 })

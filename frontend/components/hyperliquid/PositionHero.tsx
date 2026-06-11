@@ -22,10 +22,10 @@ export function PositionHero({ rMultiple, unrealizedPnlUsd, unrealizedPnlPct }: 
       <div className="text-[10px] uppercase tracking-[0.2em] text-[var(--color-text-faint)]">
         Unrealized
       </div>
-      <div className={`font-mono text-3xl font-semibold ${_TONE_CLASS[tone]}`}>
+      <div className={`font-mono text-2xl font-semibold ${_TONE_CLASS[tone]}`}>
         {rMultiple == null ? '—' : formatSignedR(rMultiple)}
       </div>
-      <div className="font-mono text-sm text-[var(--color-text-muted)]">
+      <div className="font-mono text-xs text-[var(--color-text-muted)]">
         {formatSignedUsd(unrealizedPnlUsd)} · {formatSignedPct(unrealizedPnlPct)}
       </div>
     </div>

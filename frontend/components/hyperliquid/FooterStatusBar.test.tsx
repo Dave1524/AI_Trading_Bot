@@ -35,7 +35,7 @@ const position: HLPositionState = {
   size: 0.1,
   entryPrice: 64000,
   markPrice: 65000,
-  unrealizedPnlUsd: 100,
+  unrealizedPnlUsd: 150,
   unrealizedPnlPct: 1.56,
   marginUsedUsd: 450,
   leverage: 1,
@@ -115,7 +115,7 @@ describe('FooterStatusBar', () => {
         onSymbolSelect={vi.fn()}
       />,
     )
-    expect(screen.getByText(/100/)).toBeInTheDocument()
+    expect(screen.getByText('+$100')).toBeInTheDocument()
   })
 
   it('shows portfolio heat derived from positions', () => {
