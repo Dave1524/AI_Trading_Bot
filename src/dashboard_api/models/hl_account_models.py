@@ -28,6 +28,30 @@ class HLPositionState(BaseModel):
     leverage: float
     lastUpdated: int
     source: str
+    # Slice A managed read path — all optional so a flat/legacy snapshot still validates.
+    stopPx: float | None = None
+    targetPx: float | None = None
+    rDistance: float | None = None
+    lifecycle: str | None = None
+    openedAtMs: int | None = None
+    peakMarkPx: float | None = None
+    tradeId: str | None = None
+    atrAtEntry: float | None = None
+    maeR: float | None = None
+    mfeR: float | None = None
+    regimeAtEntry: str | None = None
+    timeStopSec: float | None = None
+    setupId: str | None = None
+    confidence: float | None = None
+    # Derived display (distances only — never the engine's decisions).
+    initialRiskUsd: float | None = None
+    rMultiple: float | None = None
+    stopDistancePct: float | None = None
+    stopDistanceR: float | None = None
+    targetDistancePct: float | None = None
+    targetDistanceR: float | None = None
+    trailActive: bool | None = None
+    liqPx: float | None = None
 
 
 class HLOpenOrder(BaseModel):

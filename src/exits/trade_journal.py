@@ -192,6 +192,14 @@ class TradeJournal:
     def is_open(self, trade_id: str) -> bool:
         return trade_id in self._open
 
+    def peek(self, trade_id: str) -> JournalEntry | None:
+        """Read-only view of a live open entry (raw ``mae_px``/``mfe_px`` + R props).
+
+        Returns None for an unknown or already-closed trade so callers (the
+        executor's per-cycle publish) stay fail-safe. SPEC-009 S2.
+        """
+        return self._open.get(trade_id)
+
     @staticmethod
     def _realized_R(entry: JournalEntry, exit_px: float) -> float:
         """(exit - entry) / r_unit, sign-adjusted by side. SPEC-009 S2 (gross)."""

@@ -5,7 +5,7 @@ import { MobilePanelNav } from '../components/hyperliquid/MobilePanelNav'
 import { OpenOrdersPanel } from '../components/hyperliquid/OpenOrdersPanel'
 import { OrderBookPanel } from '../components/hyperliquid/OrderBookPanel'
 import { OrderTicketPanel } from '../components/hyperliquid/OrderTicketPanel'
-import { PositionCard } from '../components/hyperliquid/PositionCard'
+import { PositionCommandCenter } from '../components/hyperliquid/PositionCommandCenter'
 import { RecentTradesPane } from '../components/hyperliquid/RecentTradesPane'
 import { SafetyBanner } from '../components/hyperliquid/SafetyBanner'
 import { SignalsMetricsPanel } from '../components/hyperliquid/SignalsMetricsPanel'
@@ -88,8 +88,7 @@ export function HyperliquidTerminalView() {
         onChange={session.setMobilePanel}
         className="lg:hidden"
       />
-      <PositionCard
-        position={position}
+      <PositionCommandCenter
         closeDisabled={halted || ticket.ticketStatus.kind === 'pending'}
         onClosePosition={(side, size) => void ticket.closePosition(side, size, position?.leverage ?? 1)}
         className={mobileVis('position')}

@@ -173,3 +173,24 @@ def test_risk_pct_override_at_open() -> None:
     )
     assert entry.risk_pct == pytest.approx(0.02)
     assert entry.r_unit == pytest.approx(1_000.0)  # 50_000 * 0.02
+
+
+def test_peek_returns_live_open_entry() -> None:
+    journal = _journal()
+    journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    journal.sample("t1", 49_000.0)  # 1000 adverse
+    entry = journal.peek("t1")
+    assert entry is not None
+    assert entry.trade_id == "t1"
+    assert entry.mae_px == pytest.approx(-1_000.0)  # raw excursion, not R
+
+
+def test_peek_unknown_trade_returns_none() -> None:
+    assert _journal().peek("missing") is None
+
+
+def test_peek_after_close_returns_none() -> None:
+    journal = _journal()
+    journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
+    journal.close("t1", exit_px=_ENTRY, exit_ts_ms=1, exit_reason="reversal_signal")
+    assert journal.peek("t1") is None

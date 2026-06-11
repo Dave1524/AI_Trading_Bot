@@ -155,7 +155,11 @@ def build_snapshot(
     trades, fill_counts = fills.scan_trade_logs(ops, symbol, limit=25)
     recent_trades = order_book.load_recent_trades(ops, symbol)
     open_position = positions.load_open_position(ops, symbol)
-    position = snapshot_views.current_position(symbol, display_price or mark_px, open_position, now_ms)
+    position_meta = positions.load_position_meta(ops, open_position)
+    position = snapshot_views.current_position(
+        symbol, display_price or mark_px, open_position, now_ms,
+        setup_id=position_meta.get("setupId"), confidence=position_meta.get("confidence"),
+    )
     signals = _latest_signal(ops, symbol, feature_snapshot, now_ms)
     metrics = status.load_monitoring_metrics(ops)
     terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)

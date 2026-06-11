@@ -221,6 +221,43 @@ def test_hl_bootstrap_event_log_includes_exit_event_and_marker(redis_ops):
     assert any(m["id"] == "exit-hl_BTC_closed" for m in data["chartMarkers"])
 
 
+def test_hl_bootstrap_position_carries_managed_read_path(redis_ops):
+    """Slice A: the executor's managed per-position record + trade-log JOIN reach the
+    position view through build_snapshot (shared by /hl/bootstrap and /hl/stream SSE)."""
+    _seed_hl_data(redis_ops)
+    # Managed record: stop 64,800 below entry 65,000 (r_distance 200), TP 65,600, TRAILING,
+    # joined to hl_BTC_1 (setup hl_trend_continuation, confidence 0.77).
+    redis_ops.string_set(
+        "hl:executor:positions",
+        json.dumps(
+            {
+                "BTC": {
+                    "side": "LONG", "size": 0.5, "entry_px": 65_000.0, "stop_px": 64_800.0,
+                    "target_px": 65_600.0, "r_distance": 200.0, "lifecycle": "TRAILING",
+                    "opened_at_ms": 1_710_000_001_000, "peak_mark_px": 65_300.0,
+                    "trade_id": "hl_BTC_1", "atr_at_entry": 90.0, "mae_r": -0.25,
+                    "mfe_r": 1.4, "regime_at_entry": "trending_up", "time_stop_sec": 3600.0,
+                }
+            }
+        ),
+    )
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
+
+    data = TestClient(app).get("/api/hl/bootstrap?symbol=BTC").json()
+    pos = data["position"]
+    assert pos["stopPx"] == 64_800.0
+    assert pos["targetPx"] == 65_600.0
+    assert pos["rDistance"] == 200.0
+    assert pos["lifecycle"] == "TRAILING"
+    assert pos["trailActive"] is True
+    assert pos["regimeAtEntry"] == "trending_up"
+    assert pos["stopDistanceR"] == pytest.approx(-1.0)
+    assert pos["liqPx"] is None
+    # JOIN via trade_id → trade-log hash.
+    assert pos["setupId"] == "hl_trend_continuation"
+    assert pos["confidence"] == pytest.approx(0.77)
+
+
 def test_hl_market_candles_returns_filtered_timeframe(redis_ops):
     _seed_hl_data(redis_ops)
     _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo(candles=[]))

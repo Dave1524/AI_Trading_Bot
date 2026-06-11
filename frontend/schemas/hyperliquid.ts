@@ -110,6 +110,30 @@ export const hlPositionStateSchema = z.object({
   leverage: z.number(),
   lastUpdated: z.number(),
   source: z.string(),
+  // Slice A managed read path — all nullish so a flat/legacy snapshot still validates.
+  stopPx: z.number().nullish(),
+  targetPx: z.number().nullish(),
+  rDistance: z.number().nullish(),
+  lifecycle: z.string().nullish(),
+  openedAtMs: z.number().nullish(),
+  peakMarkPx: z.number().nullish(),
+  tradeId: z.string().nullish(),
+  atrAtEntry: z.number().nullish(),
+  maeR: z.number().nullish(),
+  mfeR: z.number().nullish(),
+  regimeAtEntry: z.string().nullish(),
+  timeStopSec: z.number().nullish(),
+  setupId: z.string().nullish(),
+  confidence: z.number().nullish(),
+  // Derived display (distances only — never the engine's decisions).
+  initialRiskUsd: z.number().nullish(),
+  rMultiple: z.number().nullish(),
+  stopDistancePct: z.number().nullish(),
+  stopDistanceR: z.number().nullish(),
+  targetDistancePct: z.number().nullish(),
+  targetDistanceR: z.number().nullish(),
+  trailActive: z.boolean().nullish(),
+  liqPx: z.number().nullish(),
 })
 
 export const hlOpenOrderSchema = z.object({

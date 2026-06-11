@@ -90,7 +90,21 @@ class TestHLPositionState:
         assert position.unrealizedPnlUsd == 5.0
 
     def test_round_trip(self) -> None:
-        assert HLPositionState.model_validate(_VALID_POSITION).model_dump() == _VALID_POSITION
+        # A legacy 11-field snapshot still validates; its fields round-trip unchanged
+        # and the additive Slice-A managed fields default to None.
+        dumped = HLPositionState.model_validate(_VALID_POSITION).model_dump()
+        assert {key: dumped[key] for key in _VALID_POSITION} == _VALID_POSITION
+        assert dumped["stopPx"] is None
+        assert dumped["rMultiple"] is None
+        assert dumped["trailActive"] is None
+
+    def test_managed_fields_round_trip(self) -> None:
+        full = {
+            **_VALID_POSITION, "stopPx": 64_800.0, "rDistance": 200.0,
+            "lifecycle": "TRAILING", "rMultiple": 0.8, "trailActive": True,
+        }
+        dumped = HLPositionState.model_validate(full).model_dump()
+        assert {key: dumped[key] for key in full} == full
 
     def test_rejects_missing_required(self) -> None:
         bad = dict(_VALID_POSITION)

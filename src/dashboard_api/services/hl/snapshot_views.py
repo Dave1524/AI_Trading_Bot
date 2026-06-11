@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from dashboard_api.services.hl import position_metrics
 from dashboard_api.services.hl._safe import safe_float
 from domain.decision_vocabulary import (
     EventLevel,
@@ -27,11 +28,16 @@ def current_position(
     mark_price: float | None,
     position_record: dict[str, Any] | None,
     now_ms: int,
+    setup_id: str | None = None,
+    confidence: float | None = None,
 ) -> dict[str, Any] | None:
-    """Shape the executor's open-position record into the wire position view.
+    """Shape the executor's managed open-position record into the wire position view.
 
-    ``position_record`` is the authoritative entry from ``hl:executor:positions``
-    (``{"side", "size", "entry_px"}``); None / missing fields ⇒ flat (no position).
+    ``position_record`` is the authoritative entry from ``hl:executor:positions``;
+    None / missing core fields ⇒ flat (no position). ``setup_id`` / ``confidence`` are
+    joined from the trade-log hash by the orchestrator (the builder stays pure). The
+    managed fields the executor now publishes (stop/target/r_distance/lifecycle/…) are
+    read + turned into display distances; a legacy record without them still validates.
     """
     if not position_record:
         return None
@@ -59,6 +65,16 @@ def current_position(
         "leverage": leverage,
         "lastUpdated": now_ms,
         "source": "hl_executor_positions",
+        **position_metrics.managed_fields(
+            position_record,
+            direction=direction,
+            size=size,
+            entry_price=entry_price,
+            mark=mark,
+            unrealized_pnl_usd=unrealized,
+            setup_id=setup_id,
+            confidence=confidence,
+        ),
     }
 
 

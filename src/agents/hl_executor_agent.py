@@ -82,6 +82,9 @@ class _OpenPosition:
     # Most favorable mark reached since entry (LONG: highest, SHORT: lowest); seeds at
     # entry_px and drives the Chandelier trail once TRAILING (SPEC-009 S3.3).
     peak_mark_px: float = 0.0
+    # Market regime label at fill (captured once, published for the terminal). Read at
+    # close today for the journal — Slice A captures it at entry too.
+    regime_at_entry: str = ""
 
 
 def _synthetic_l2_from_features(features: dict) -> tuple[dict, float, float]:
@@ -472,6 +475,7 @@ class HLExecutorAgent(BaseAgent):
             atr_at_entry=atr,
             r_distance=r_distance,
             peak_mark_px=fill_px,
+            regime_at_entry=self._read_regime(sym) or "",
         )
 
     def _resolve_stop_px(
@@ -952,15 +956,7 @@ class HLExecutorAgent(BaseAgent):
             return None
 
     def _publish_state(self) -> None:
-        payload: dict[str, dict] = {}
-        for sym, pos in self._open_positions.items():
-            payload[sym] = {
-                "side": pos.side.value,
-                "size": pos.size,
-                "entry_px": pos.entry_px,
-                # stop_px lets the risk agent's heat engine compute real open-R (S10).
-                "stop_px": pos.stop_loss_px,
-            }
+        payload = {sym: self._position_payload(pos) for sym, pos in self._open_positions.items()}
         try:
             self.redis_ops.string_set(
                 hl_executor_positions(), json.dumps(payload)
@@ -970,6 +966,48 @@ class HLExecutorAgent(BaseAgent):
             )
         except Exception:
             logger.warning("[hl_executor] Failed to publish state", exc_info=True)
+
+    def _position_payload(self, pos: _OpenPosition) -> dict:
+        """The full managed per-position record the terminal reads (publish, don't re-derive).
+
+        Additive to the original ``{side, size, entry_px, stop_px}`` the risk heat
+        engine consumes — the rest lets the view builder render the ladder / R-hero /
+        engine-state chip without recomputing the engine's decisions.
+        """
+        mae_r, mfe_r = self._excursions_r(pos)
+        return {
+            "side": pos.side.value,
+            "size": pos.size,
+            "entry_px": pos.entry_px,
+            # stop_px lets the risk agent's heat engine compute real open-R (S10).
+            "stop_px": pos.stop_loss_px,
+            "target_px": pos.target_px,
+            "r_distance": pos.r_distance,
+            "lifecycle": pos.lifecycle.value,
+            "opened_at_ms": int(pos.filled_ts * 1000),
+            "peak_mark_px": pos.peak_mark_px,
+            "trade_id": pos.trade_id,
+            "atr_at_entry": pos.atr_at_entry,
+            "mae_r": mae_r,
+            "mfe_r": mfe_r,
+            "regime_at_entry": pos.regime_at_entry,
+            "time_stop_sec": self._time_stop_sec,
+        }
+
+    def _excursions_r(self, pos: _OpenPosition) -> tuple[float, float]:
+        """Live MAE/MFE in R, recomputed against the real stop distance (``r_distance``).
+
+        The journal's own R-unit (``entry × risk%``) differs from ``r_distance``
+        (``|entry − stop|``); recomputing here makes the whole card speak one R. Falls
+        back to the journal's R when ``r_distance`` is unknown, and (0, 0) when the
+        journal has no live entry (fail-safe — publish never raises).
+        """
+        entry = self._journal.peek(pos.trade_id)
+        if entry is None:
+            return 0.0, 0.0
+        if pos.r_distance > 0:
+            return entry.mae_px / pos.r_distance, entry.mfe_px / pos.r_distance
+        return entry.mae_R, entry.mfe_R
 
     # --- Story 221: session-drawdown auto-pause ---
 
