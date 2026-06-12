@@ -82,12 +82,18 @@ def _load_closed_candles(
         )
     except Exception:
         return []
+    seen_ts: set[int] = set()
     candles: list[dict[str, Any]] = []
     for raw in members:
         try:
-            candles.append(json.loads(raw))
+            candle = json.loads(raw)
         except (json.JSONDecodeError, TypeError):
             continue
+        ts = candle.get("time")
+        if ts is None or ts in seen_ts:
+            continue
+        seen_ts.add(ts)
+        candles.append(candle)
     candles.sort(key=lambda c: c["time"])
     return candles
 

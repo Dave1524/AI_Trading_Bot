@@ -231,7 +231,13 @@ class OnlineFeatureEngine:
         return self._ta[key]
 
     def _write_closed_candle(self, symbol: str, bar: ClosedBar) -> None:
-        """Persist a closed bar to the per-timeframe sorted set (score = exchange_ts_ms)."""
+        """Persist a bar to the per-timeframe sorted set (score = exchange_ts_ms).
+
+        The WS feed delivers in-progress updates for the current bar, so the same
+        timestamp is written repeatedly with evolving OHLCV. Each JSON payload is a
+        distinct ZADD member, so we remove existing members at this score first —
+        one member per bar, last write wins (the close-time write is the final bar).
+        """
         candle = json.dumps({
             "time": bar.open_ts_ms,
             "open": bar.open,
@@ -241,7 +247,9 @@ class OnlineFeatureEngine:
             "volume": bar.volume,
         })
         key = hl_closed_candles(symbol, bar.timeframe)
-        self._redis_ops.sorted_set_add(key, {candle: float(bar.open_ts_ms)})
+        ts = float(bar.open_ts_ms)
+        self._redis_ops.sorted_set_remove_range_by_score(key, ts, ts)
+        self._redis_ops.sorted_set_add(key, {candle: ts})
         self._redis_ops.sorted_set_trim(key, _CLOSED_CANDLES_MAXLEN)
 
     def _write_snapshot(self, symbol: str) -> None:

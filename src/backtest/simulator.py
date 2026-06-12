@@ -52,6 +52,11 @@ class _NullRedisOps:
     def sorted_set_trim(self, key: str, max_count: int) -> None:
         del key, max_count
 
+    def sorted_set_remove_range_by_score(
+        self, key: str, min_score: float, max_score: float
+    ) -> None:
+        del key, min_score, max_score
+
 
 class BacktestSimulator:
     """Replay historical events through a strategy and simulate IOC fills."""

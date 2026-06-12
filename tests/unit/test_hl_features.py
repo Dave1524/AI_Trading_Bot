@@ -623,3 +623,45 @@ def test_15m_features_populate_with_continuous_1m_feed(redis_ops):
     assert snap["ema9_15m"] is not None
     assert snap["ema20_15m"] is not None, "ema20_15m must populate after 20+ 15m bars"
     assert snap["ema21_15m"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Closed-candle sorted set (candle API source)
+# ---------------------------------------------------------------------------
+
+def test_closed_candle_written_to_sorted_set(redis_ops):
+    engine = OnlineFeatureEngine(redis_ops)
+    engine.on_event(make_candle("BTC", 60_000, close=100.0))
+
+    members = redis_ops.sorted_set_rev_range_by_rank("hl:closed_candles:BTC:1m", 0, -1)
+    assert len(members) == 1
+    candle = json.loads(members[0])
+    assert candle["time"] == 60_000
+    assert candle["close"] == 100.0
+
+
+def test_in_progress_updates_keep_one_member_per_bar(redis_ops):
+    """WS delivers in-progress updates for the current bar — same ts, evolving OHLCV.
+
+    Each update must replace the previous member, never accumulate; otherwise the
+    candle API returns duplicate timestamps and the chart crashes.
+    """
+    engine = OnlineFeatureEngine(redis_ops)
+    engine.on_event(make_candle("BTC", 60_000, close=100.0, volume=10.0))
+    engine.on_event(make_candle("BTC", 60_000, close=101.0, volume=12.0))
+    engine.on_event(make_candle("BTC", 60_000, close=102.0, volume=15.0))
+
+    members = redis_ops.sorted_set_rev_range_by_rank("hl:closed_candles:BTC:1m", 0, -1)
+    assert len(members) == 1, "in-progress updates must not accumulate members"
+    candle = json.loads(members[0])
+    assert candle["close"] == 102.0
+    assert candle["volume"] == 15.0
+
+
+def test_closed_candles_distinct_bars_accumulate(redis_ops):
+    engine = OnlineFeatureEngine(redis_ops)
+    for i in range(5):
+        engine.on_event(make_candle("BTC", 60_000 * (i + 1), close=100.0 + i))
+
+    members = redis_ops.sorted_set_rev_range_by_rank("hl:closed_candles:BTC:1m", 0, -1)
+    assert len(members) == 5

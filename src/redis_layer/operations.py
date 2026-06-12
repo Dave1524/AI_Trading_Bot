@@ -105,6 +105,16 @@ class RedisOperations:
             logger.error("sorted_set_trim failed for %s: %s", key, e)
             raise
 
+    def sorted_set_remove_range_by_score(
+        self, key: str, min_score: float, max_score: float
+    ) -> None:
+        """Remove all members with scores in [min_score, max_score]."""
+        try:
+            self._r.zremrangebyscore(key, min_score, max_score)
+        except redis.RedisError as e:
+            logger.error("sorted_set_remove_range_by_score failed for %s: %s", key, e)
+            raise
+
     def sorted_set_rev_range_by_rank(
         self, key: str, start: int, end: int, withscores: bool = False
     ) -> list:
