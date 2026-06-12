@@ -15,11 +15,18 @@ export function LadderRung({ rung }: { rung: LadderRungModel }) {
     <div
       className={`flex items-baseline justify-between gap-3 rounded-lg px-2 py-1.5 ${
         rung.isMark ? 'border border-[var(--color-border-strong)] bg-[var(--color-surface-2)]/60' : ''
-      }`}
+      } ${rung.isFilled ? 'opacity-50' : ''}`}
       data-rung={rung.kind}
+      data-filled={rung.isFilled ? 'true' : undefined}
     >
       <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-[0.16em] text-[var(--color-text-faint)]">
         {rung.isMark && <span aria-hidden className="text-[var(--color-accent)]">▸</span>}
+        {rung.isFilled && <span aria-hidden className="text-[var(--color-success)] opacity-70">✓</span>}
+        {rung.isRunner && (
+          <span className="rounded bg-[var(--color-accent)]/20 px-1 py-0.5 text-[9px] font-semibold tracking-widest text-[var(--color-accent)]">
+            RUNNER
+          </span>
+        )}
         {rung.label}
       </span>
       <span className="flex items-baseline gap-3">

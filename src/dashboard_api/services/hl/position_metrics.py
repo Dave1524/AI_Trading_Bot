@@ -37,6 +37,10 @@ def managed_fields(
     target_px = _positive_or_none(safe_float(record.get("target_px")))
     r_distance = safe_float(record.get("r_distance"))
     initial_risk_usd = (r_distance * size) if r_distance else None
+    tp_targets_px = record.get("tp_targets_px") or []
+    tp_fractions = record.get("tp_fractions") or []
+    tranches_filled = int(record.get("tranches_filled") or 0)
+    runner_fraction = safe_float(record.get("runner_fraction"))
     return {
         # Read straight off the published record.
         "stopPx": stop_px,
@@ -51,6 +55,10 @@ def managed_fields(
         "mfeR": safe_float(record.get("mfe_r")),
         "regimeAtEntry": record.get("regime_at_entry") or None,
         "timeStopSec": safe_float(record.get("time_stop_sec")),
+        "tpTargetsPx": [float(t) for t in tp_targets_px],
+        "tpFractions": [float(f) for f in tp_fractions],
+        "tranchesFilled": tranches_filled,
+        "runnerFraction": runner_fraction,
         # Joined from the trade-log hash via trade_id.
         "setupId": setup_id,
         "confidence": confidence,

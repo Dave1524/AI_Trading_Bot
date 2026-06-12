@@ -12,6 +12,8 @@ export type LadderRungModel = {
   distanceR: number | null
   tone: RungTone
   isMark: boolean
+  isFilled?: boolean
+  isRunner?: boolean
 }
 
 /**
@@ -21,10 +23,36 @@ export type LadderRungModel = {
  */
 export function buildLadderRungs(position: HLPositionState): LadderRungModel[] {
   const priced: LadderRungModel[] = []
-  if (position.targetPx != null) {
-    priced.push(_rung('target', 'Target', position.targetPx, position.targetDistancePct, position.targetDistanceR, 'success'))
-  }
-  priced.push({ ..._rung('mark', 'Mark', position.markPrice, null, null, pnlTone(position.unrealizedPnlUsd)), isMark: true })
+  const targets = position.tpTargetsPx ?? (position.targetPx != null ? [position.targetPx] : [])
+  const filled = position.tranchesFilled ?? 0
+  const isRunnerMode = targets.length > 0 && filled >= targets.length && (position.runnerFraction ?? 0) > 0
+
+  targets.forEach((px, i) => {
+    const label = targets.length === 1 ? 'Target' : `TP${i + 1}`
+    const isFilled = i < filled
+    const isNext = i === filled
+    priced.push({
+      kind: 'target',
+      label,
+      price: px,
+      distancePct: isNext ? (position.targetDistancePct ?? null) : null,
+      distanceR: isNext ? (position.targetDistanceR ?? null) : null,
+      tone: isFilled ? 'neutral' : 'success',
+      isMark: false,
+      isFilled,
+    })
+  })
+
+  priced.push({
+    kind: 'mark',
+    label: 'Mark',
+    price: position.markPrice,
+    distancePct: null,
+    distanceR: null,
+    tone: pnlTone(position.unrealizedPnlUsd),
+    isMark: true,
+    isRunner: isRunnerMode || undefined,
+  })
   priced.push(_rung('entry', 'Entry', position.entryPrice, null, null, 'accent'))
   if (position.stopPx != null) {
     priced.push(_rung('stop', 'Stop', position.stopPx, position.stopDistancePct, position.stopDistanceR, 'danger'))

@@ -68,4 +68,38 @@ describe('buildLadderRungs', () => {
     const mark = buildLadderRungs(longPosition).find((r) => r.kind === 'mark')!
     expect(mark.isMark).toBe(true)
   })
+
+  it('renders_tp_ladder_with_filled_state: one filled + one pending TP rung', () => {
+    const pos: HLPositionState = {
+      ...longPosition,
+      targetPx: null,
+      tpTargetsPx: [50_500, 50_800],
+      tpFractions: [0.3, 0.3],
+      tranchesFilled: 1,
+      runnerFraction: 0.4,
+    }
+    const rungs = buildLadderRungs(pos)
+    const tp1 = rungs.find((r) => r.label === 'TP1')!
+    const tp2 = rungs.find((r) => r.label === 'TP2')!
+    expect(tp1).toBeDefined()
+    expect(tp2).toBeDefined()
+    expect(tp1.isFilled).toBe(true)
+    expect(tp1.price).toBe(50_500)
+    expect(tp2.isFilled).toBeFalsy()
+    expect(tp2.price).toBe(50_800)
+  })
+
+  it('renders_runner_chip_when_all_tranches_filled: mark rung gets isRunner=true', () => {
+    const pos: HLPositionState = {
+      ...longPosition,
+      targetPx: null,
+      tpTargetsPx: [50_500, 50_800],
+      tpFractions: [0.3, 0.3],
+      tranchesFilled: 2,
+      runnerFraction: 0.4,
+    }
+    const rungs = buildLadderRungs(pos)
+    const mark = rungs.find((r) => r.isMark)!
+    expect(mark.isRunner).toBe(true)
+  })
 })

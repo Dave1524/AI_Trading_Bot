@@ -218,11 +218,18 @@ def event_log(
                 "status": signals.get("riskState"),
             }
         )
+    seen_partial_exits: set[tuple] = set()
     for trade in trades[:8]:
         events.append(_entry_event(trade, symbol))
-        for trade_event in (_exit_event(trade, symbol), _partial_exit_event(trade, symbol)):
-            if trade_event is not None:
-                events.append(trade_event)
+        exit_event = _exit_event(trade, symbol)
+        if exit_event is not None:
+            events.append(exit_event)
+        partial_event = _partial_exit_event(trade, symbol)
+        if partial_event is not None:
+            dedup_key = (partial_event["timestamp"], trade.get("partialExitPx"), trade.get("partialExitPct"))
+            if dedup_key not in seen_partial_exits:
+                seen_partial_exits.add(dedup_key)
+                events.append(partial_event)
     for order in manual_orders[:8]:
         events.append(
             {

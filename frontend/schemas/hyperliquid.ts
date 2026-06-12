@@ -137,6 +137,11 @@ export const hlPositionStateSchema = z.object({
   targetDistanceR: z.number().nullish(),
   trailActive: z.boolean().nullish(),
   liqPx: z.number().nullish(),
+  // TP ladder — all nullish so a flat/legacy snapshot still validates.
+  tpTargetsPx: z.array(z.number()).nullish(),
+  tpFractions: z.array(z.number()).nullish(),
+  tranchesFilled: z.number().nullish(),
+  runnerFraction: z.number().nullish(),
 })
 
 export const hlOpenOrderSchema = z.object({

@@ -1843,3 +1843,13 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## src/dashboard_api/models/hl_terminal_models.py — fix: HLEventLogEntry.symbol  [2026-06-11]
 - `HLEventLogEntry.symbol: str` — added (was missing; Pydantic was silently stripping the field that all builder functions already wrote into their raw dicts, causing Zod to reject every snapshot tick)
+
+## src/dashboard_api/services/hl/position_metrics.py — TP ladder forwarding  [2026-06-12 — Fix: TP ladder visibility]
+- `managed_fields(...) → dict` — now includes 4 new keys: `tpTargetsPx: list[float]`, `tpFractions: list[float]`, `tranchesFilled: int`, `runnerFraction: float|None`; reads from executor record fields `tp_targets_px`, `tp_fractions`, `tranches_filled`, `runner_fraction`. `targetPx` remains null when `target_px=0.0` (runner mode); the ladder fields carry the full plan independently.
+
+## frontend/schemas/hyperliquid.ts — hlPositionStateSchema TP fields  [2026-06-12 — Fix: TP ladder visibility]
+- `hlPositionStateSchema` += `tpTargetsPx: z.array(z.number()).nullish()`, `tpFractions: z.array(z.number()).nullish()`, `tranchesFilled: z.number().nullish()`, `runnerFraction: z.number().nullish()` — all nullish for flat/legacy snapshot compatibility.
+
+## frontend/components/hyperliquid/positionLadder.ts — LadderRungModel additions  [2026-06-12 — Fix: TP ladder visibility]
+- `LadderRungModel` += `isFilled?: boolean` (TP tranche that has already fired — rendered greyed/checkedmark), `isRunner?: boolean` (all TPs exhausted, runner mode active — rendered as RUNNER chip on mark rung)
+- `buildLadderRungs(position)` — now renders per-tranche rungs from `tpTargetsPx` (labels `TP1`/`TP2`/… or `Target` for single TP); sets `isRunner: true` on mark when `tranchesFilled >= targets.length && runnerFraction > 0`

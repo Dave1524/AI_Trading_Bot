@@ -866,3 +866,10 @@ Updated after each session.
 - Files created: `tests/unit/test_hl_terminal_models.py` (regression test `test_fix_event_log_entry_includes_symbol`)
 - New interfaces: none — model field restoration only
 - Tests added: `tests/unit/test_hl_terminal_models.py::test_fix_event_log_entry_includes_symbol`
+
+### [2026-06-12] — Fix: TP Ladder Not Visible in UI — Runner Mode Opaque After All Tranches Fill
+- Spec: N/A (diagnosis brief `current.md`, archived as `2026-06-12-fix-tp-ladder-visibility.md`)
+- Files modified: `src/dashboard_api/services/hl/position_metrics.py` (forward 4 TP ladder fields), `src/dashboard_api/services/hl/snapshot_views.py` (deduplicate partial exit events by ts+px+pct), `frontend/schemas/hyperliquid.ts` (add 4 TP fields to hlPositionStateSchema), `frontend/components/hyperliquid/positionLadder.ts` (multi-tranche ladder rendering + runner chip + isFilled/isRunner on LadderRungModel), `frontend/components/hyperliquid/PriceLadder.tsx` (React key rung.kind → rung.label), `frontend/components/hyperliquid/LadderRung.tsx` (opacity-50 + checkmark for filled TPs; RUNNER badge on mark)
+- Files created: `tests/unit/test_position_metrics.py`
+- New interfaces: `managed_fields()` now emits `tpTargetsPx`/`tpFractions`/`tranchesFilled`/`runnerFraction`; `hlPositionStateSchema` +4 TP fields; `LadderRungModel` +`isFilled?`/`isRunner?`
+- Tests added: `tests/unit/test_position_metrics.py::test_fix_managed_fields_includes_tp_ladder`, `::test_fix_managed_fields_runner_mode_target_px_zero`; `frontend/.../positionLadder.test.ts::renders_tp_ladder_with_filled_state`, `::renders_runner_chip_when_all_tranches_filled`

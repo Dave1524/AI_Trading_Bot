@@ -14,7 +14,7 @@ export function PriceLadder({ position }: { position: HLPositionState }) {
         Ladder
       </div>
       {rungs.map((rung) => (
-        <div key={rung.kind} role="listitem">
+        <div key={rung.label} role="listitem">
           <LadderRung rung={rung} />
         </div>
       ))}
