@@ -260,7 +260,8 @@ def test_hl_market_candles_returns_filtered_timeframe(redis_ops):
     assert data["candles"][0]["close"] == 65250.0
 
 
-def test_hl_market_candles_falls_back_to_remote_snapshot(redis_ops):
+def test_hl_market_candles_merges_remote_history_under_local_bars(redis_ops):
+    """Shallow sorted set (1 bar) + REST history → merged, ascending, local freshest."""
     _seed_hl_data(redis_ops)
     remote = _FakeHLRemoteInfo(
         candles=[
@@ -290,8 +291,38 @@ def test_hl_market_candles_falls_back_to_remote_snapshot(redis_ops):
     assert response.status_code == 200
     data = response.json()
     assert data["timeframe"] == "1m"
-    assert data["count"] == 2
+    # seeded local bar (ts 1710000300000) + 2 REST history bars, ascending
+    assert data["count"] == 3
+    times = [c["time"] for c in data["candles"]]
+    assert times == sorted(times)
     assert data["candles"][-1]["close"] == 65360.0
+
+
+def test_hl_market_candles_local_bar_wins_timestamp_conflict(redis_ops):
+    """The sorted-set bar is fresher than REST for the same timestamp — it wins."""
+    _seed_hl_data(redis_ops)
+    remote = _FakeHLRemoteInfo(
+        candles=[
+            {
+                # same ts as the seeded local 1m bar, stale close
+                "time": 1710000300000,
+                "open": 65200.0,
+                "high": 65280.0,
+                "low": 65190.0,
+                "close": 60000.0,
+                "volume": 1.0,
+            },
+        ],
+    )
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=remote)
+
+    client = TestClient(app)
+    response = client.get("/api/hl/market/BTC/candles?timeframe=1m")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["count"] == 1
+    assert data["candles"][0]["close"] == 65250.0  # local value, not REST's 60000
 
 
 def test_hl_status_returns_200(redis_ops):

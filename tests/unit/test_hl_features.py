@@ -665,3 +665,24 @@ def test_closed_candles_distinct_bars_accumulate(redis_ops):
 
     members = redis_ops.sorted_set_rev_range_by_rank("hl:closed_candles:BTC:1m", 0, -1)
     assert len(members) == 5
+
+
+def test_candle_agg_in_progress_updates_do_not_double_count_volume():
+    """In-progress re-deliveries of the same 1m bar replace in the 5m bucket.
+
+    Three snapshots of minute 0 (volume growing 10→30) then minutes 1-5 close
+    the first 5m bucket: its volume must use the LAST snapshot of minute 0,
+    not the sum of all three.
+    """
+    agg = CandleAggregator()
+    agg.on_1m_close(make_candle("BTC", 0, close=100.0, volume=10.0))
+    agg.on_1m_close(make_candle("BTC", 0, close=101.0, volume=20.0))
+    agg.on_1m_close(make_candle("BTC", 0, close=102.0, volume=30.0))
+    for i in range(1, 5):
+        agg.on_1m_close(make_candle("BTC", 60_000 * i, close=100.0, volume=5.0))
+    bars = agg.on_1m_close(make_candle("BTC", 300_000, close=100.0, volume=5.0))
+
+    five_m = [b for b in bars if b.timeframe == "5m"]
+    assert len(five_m) == 1
+    assert five_m[0].volume == 30.0 + 4 * 5.0
+    assert five_m[0].bar_count == 5

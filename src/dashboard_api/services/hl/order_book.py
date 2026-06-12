@@ -107,21 +107,27 @@ def load_candles(
 ) -> list[dict[str, Any]]:
     """OHLCV candles for a timeframe.
 
-    Priority: closed-bar sorted set → REST cache → REST API (cached on write).
-    The event stream is not used — it is flooded with real-time in-progress bar
-    updates and does not reliably hold historical closed bars.
+    The closed-bar sorted set holds the freshest bars (including the live-updating
+    current bar) but is shallow for slow timeframes — 15m grows one bar per 15min.
+    When it can't fill `limit`, REST history (cached one bar-interval) is merged
+    underneath; local bars win on timestamp conflicts. The event stream is not
+    used — it is flooded with in-progress updates and unreliable for history.
     """
     candles = _load_closed_candles(ops, symbol, timeframe, limit)
-    if len(candles) >= min(limit, 20):
+    if len(candles) >= limit:
         return candles
 
-    cached = _read_candles_cache(ops, symbol, timeframe)
-    if cached:
-        return cached
+    history = _read_candles_cache(ops, symbol, timeframe)
+    if history is None:
+        history = remote.fetch_candles(symbol, timeframe, limit)
+        _write_candles_cache(ops, symbol, timeframe, history)
+    if not history:
+        return candles
 
-    remote_candles = remote.fetch_candles(symbol, timeframe, limit)
-    _write_candles_cache(ops, symbol, timeframe, remote_candles)
-    return remote_candles or candles
+    by_ts = {c["time"]: c for c in history}
+    by_ts.update({c["time"]: c for c in candles})
+    merged = sorted(by_ts.values(), key=lambda c: c["time"])
+    return merged[-limit:]
 
 
 def _normalize_book_side(levels: list[Any]) -> list[dict[str, float]]:

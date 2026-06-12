@@ -33,6 +33,19 @@ class ClosedBar:
     bar_count: int      # number of 1m bars aggregated (always 1 for 1m bars)
 
 
+def _append_or_replace(bars: list[Candle], bar: Candle) -> None:
+    """Accumulate a 1m bar; in-progress WS re-deliveries of the same bar replace it.
+
+    The feed sends multiple snapshots per minute for the open bar (same exchange_ts,
+    evolving OHLCV). Appending each would double-count volume/trades in the
+    aggregated 5m/15m bars.
+    """
+    if bars and bars[-1].exchange_ts == bar.exchange_ts:
+        bars[-1] = bar
+    else:
+        bars.append(bar)
+
+
 def _aggregate_bars(bars: list[Candle], timeframe: str) -> ClosedBar:
     """Aggregate a list of 1m Candle objects into a single ClosedBar."""
     first = bars[0]
@@ -103,7 +116,7 @@ class CandleAggregator:
             self._5m_bars = []
             self._5m_bucket = bucket_5m
 
-        self._5m_bars.append(bar)
+        _append_or_replace(self._5m_bars, bar)
 
         # --- 15m aggregation ---
         if self._15m_bucket is None:
@@ -114,6 +127,6 @@ class CandleAggregator:
             self._15m_bars = []
             self._15m_bucket = bucket_15m
 
-        self._15m_bars.append(bar)
+        _append_or_replace(self._15m_bars, bar)
 
         return result
