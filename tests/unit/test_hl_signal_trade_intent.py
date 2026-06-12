@@ -6,8 +6,10 @@ added ``management_profile``; M1 adds ``stop_px``, ``targets``, ``rationale``.
 
 All new fields are optional with safe defaults. ``publish_signal`` writes them to
 the hl:signals stream ONLY when set, so a Signal that does not populate them puts
-exactly today's fields on the wire — the risk agent's ``HLSignalSource`` parser
-keeps behaving identically.
+exactly today's fields on the wire and ``HLSignalSource`` yields the same
+UnifiedSignal as before M1. When the fields ARE present the parser surfaces them
+(seam completed post-M1) so the risk agent can prefer the strategy's hint over
+its own ATR/regime planners — see ``exits.trade_intent_hints``.
 """
 
 from __future__ import annotations
@@ -110,12 +112,12 @@ def test_empty_targets_list_is_not_written():
 
 
 # ---------------------------------------------------------------------------
-# Backward compatibility — the existing risk-agent parser is untouched
+# Parser — absent fields keep legacy behavior; present fields are surfaced
 # ---------------------------------------------------------------------------
 
 def test_signal_source_parses_signal_without_new_fields():
     """A Signal with no trade-intent enrichment round-trips through HLSignalSource
-    exactly as before M1 (the risk agent keeps working untouched)."""
+    exactly as before M1: identical legacy fields, safe defaults for the new ones."""
     _, ops = _redis()
     s = Signal(
         symbol="BTC", side=Side.SHORT, size=2.0, confidence=0.7, setup_id="hl_trend",
@@ -131,11 +133,14 @@ def test_signal_source_parses_signal_without_new_fields():
     assert u.confidence == 0.7
     assert u.setup_id == "hl_trend"
     assert u.timestamp_ms == 1_700_000_000_000
+    assert u.stop_px is None
+    assert u.targets == ()
+    assert u.rationale == ""
 
 
-def test_signal_source_ignores_unknown_new_fields():
-    """Even WITH the new stream fields present, the existing parser ignores them
-    and yields the same UnifiedSignal — additive enrichment is non-breaking."""
+def test_signal_source_surfaces_trade_intent_fields():
+    """The M1 seam completed: stop_px/targets/rationale on the wire now reach
+    UnifiedSignal so the risk agent can prefer them over its own planners."""
     _, ops = _redis()
     s = Signal(
         symbol="ETH", side=Side.LONG, size=1.0, confidence=0.61, setup_id="hl_v_vorm",
@@ -151,3 +156,54 @@ def test_signal_source_ignores_unknown_new_fields():
     assert u.direction == "LONG"
     assert u.setup_id == "hl_v_vorm"
     assert u.price == 3_000.0
+    assert u.stop_px == 2_985.0
+    assert u.targets == (3_007.5, 3_015.0)
+    assert u.rationale == "apa"
+
+
+def test_signal_source_malformed_intent_fields_fail_safe():
+    """Garbage stop_px/targets on the wire must never raise in the trading path —
+    they degrade to the absent-field defaults and the planners take over."""
+    _, ops = _redis()
+    ops.stream_add(
+        hl_signals("BTC"),
+        {
+            "exchange_ts": "1700000000002",
+            "setup_id": "x",
+            "side": "LONG",
+            "confidence": "0.6",
+            "symbol": "BTC",
+            "price": "50000.0",
+            "stop_px": "not-a-float",
+            "targets": "{not json",
+            "rationale": "ok",
+        },
+        maxlen=1000,
+    )
+    src = HLSignalSource(ops, ["BTC"])
+    out = src.get_signals()
+    assert len(out) == 1
+    u = out[0]
+    assert u.stop_px is None
+    assert u.targets == ()
+    assert u.rationale == "ok"
+
+
+def test_signal_source_non_numeric_targets_json_fails_safe():
+    _, ops = _redis()
+    ops.stream_add(
+        hl_signals("BTC"),
+        {
+            "exchange_ts": "1700000000003",
+            "setup_id": "x",
+            "side": "LONG",
+            "confidence": "0.6",
+            "symbol": "BTC",
+            "price": "50000.0",
+            "targets": '["a", "b"]',
+        },
+        maxlen=1000,
+    )
+    out = HLSignalSource(ops, ["BTC"]).get_signals()
+    assert len(out) == 1
+    assert out[0].targets == ()

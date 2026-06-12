@@ -21,6 +21,7 @@ from domain.types import Side
 from exits.management_profile import management_profile_from
 from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
+from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from exits.tp_split_policy import TPSplitPolicy
 from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
@@ -251,6 +252,11 @@ class HLRiskAgent(BaseAgent):
             confidence=float(unified.confidence),
             setup_id=unified.setup_id or "",
             exchange_ts=int(unified.timestamp_ms),
+            # M1 trade intent: carried so the stop/target planners can prefer a
+            # validated strategy hint (exits.trade_intent_hints) over their own.
+            stop_px=unified.stop_px,
+            targets=list(unified.targets),
+            rationale=unified.rationale,
         )
         signal.price = ref_px
 
@@ -523,7 +529,7 @@ class HLRiskAgent(BaseAgent):
         """
         if stop_plan is None:
             return None
-        return compute_target_plan(
+        plan = compute_target_plan(
             stop_plan=stop_plan,
             entry_px=signal.price,
             side=signal.side.value,
@@ -531,6 +537,9 @@ class HLRiskAgent(BaseAgent):
             config=self.config.hyperliquid.target_planner_config(),
             tp_split=tp_split,
         )
+        # M1: prefer the strategy's target hints when they pass the same floors
+        # the planner enforces; a None plan stays None (hints never create one).
+        return apply_targets_hint(plan, signal.targets, signal.price, signal.side.value)
 
     def _compute_stop_plan(
         self, symbol: str, signal: Signal, features: dict
@@ -540,14 +549,20 @@ class HLRiskAgent(BaseAgent):
         Reads hl:regime:current:{symbol} for the regime-adaptive multiplier.
         compute_stop_plan is itself failure-safe (returns None, never raises), so a
         missing/stale regime key or warmup ATR yields None and the caller falls back
-        to the legacy ATR-proxy sizer.
+        to the legacy ATR-proxy sizer. A signal's stop_px hint (M1) replaces the
+        planner stop only when it passes validation (correct side + min_atr_pct
+        floor); a None plan stays None — a hint never creates a plan.
         """
-        return compute_stop_plan(
+        stop_config = self.config.hyperliquid.stop_engine_config()
+        plan = compute_stop_plan(
             entry_px=signal.price,
             side=signal.side.value,
             features=features,
             regime_json=self._read_regime(symbol),
-            config=self.config.hyperliquid.stop_engine_config(),
+            config=stop_config,
+        )
+        return apply_stop_hint(
+            plan, signal.stop_px, signal.price, signal.side.value, stop_config
         )
 
     def _read_regime(self, symbol: str) -> dict | None:
