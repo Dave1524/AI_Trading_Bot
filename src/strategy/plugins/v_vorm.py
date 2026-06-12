@@ -32,6 +32,7 @@ from domain.types import Side
 from strategy.base import BaseStrategy, Signal
 from strategy.conditions import Condition, ConditionOp, consecutive_in_direction
 from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_TRENDING, REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
 
@@ -44,7 +45,7 @@ _META = StrategyMeta(
     # APA is a counter-trend snap-back; it works in trending and volatile tape,
     # not dead ranges. (Regime gating is advisory metadata for the allocator;
     # the strategy's own guard is the volatility lockout + the V structure.)
-    valid_regimes=("trending", "volatile"),
+    valid_regimes=(REGIME_TRENDING, REGIME_VOLATILE),
     capital_pct=0.30,
     management_profile_key=SETUP_ID,
 )

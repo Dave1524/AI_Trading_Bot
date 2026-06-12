@@ -15,6 +15,7 @@ from __future__ import annotations
 from domain.types import Side
 from strategy.base import BaseStrategy, Signal
 from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_RANGE
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
 
@@ -24,7 +25,7 @@ _META = StrategyMeta(
     setup_id=SETUP_ID,
     display_name="Mean Reversion",
     family="meanrev",
-    valid_regimes=("ranging",),
+    valid_regimes=(REGIME_RANGE,),
     capital_pct=0.30,
     management_profile_key=SETUP_ID,
 )

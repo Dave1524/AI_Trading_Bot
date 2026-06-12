@@ -20,6 +20,7 @@ from strategy.breakout import BreakoutStrategy
 from strategy.mean_reversion import SETUP_ID as MR_SETUP_ID
 from strategy.mean_reversion import MeanReversionStrategy
 from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_RANGE, REGIME_TRENDING, REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
 from strategy.registry import get, get_meta
 from strategy.trend import SETUP_ID as TREND_SETUP_ID
@@ -240,7 +241,7 @@ class TestTrendContinuationStrategyM1:
     def test_trend_meta_valid_regimes_contains_trending(self):
         import strategy.plugins  # noqa: F401
 
-        assert "trending" in get_meta(TREND_SETUP_ID).valid_regimes
+        assert REGIME_TRENDING in get_meta(TREND_SETUP_ID).valid_regimes
 
     def test_trend_meta_capital_pct_in_range(self):
         import strategy.plugins  # noqa: F401
@@ -446,7 +447,7 @@ class TestMeanReversionStrategyMeta:
         assert get_meta(MR_SETUP_ID).setup_id == MR_SETUP_ID
 
     def test_meta_valid_regimes_contains_ranging(self):
-        assert "ranging" in get_meta(MR_SETUP_ID).valid_regimes
+        assert REGIME_RANGE in get_meta(MR_SETUP_ID).valid_regimes
 
     def test_meta_management_profile_key_matches_setup_id(self):
         assert get_meta(MR_SETUP_ID).management_profile_key == MR_SETUP_ID
@@ -698,7 +699,7 @@ class TestBreakoutStrategyMeta:
         import strategy.plugins  # noqa: F401
         from strategy.registry import get_meta
         from strategy.breakout import SETUP_ID
-        assert "volatile" in get_meta(SETUP_ID).valid_regimes
+        assert REGIME_VOLATILE in get_meta(SETUP_ID).valid_regimes
 
     def test_meta_management_profile_key_matches_setup_id(self):
         import strategy.plugins  # noqa: F401

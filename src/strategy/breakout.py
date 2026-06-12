@@ -17,6 +17,7 @@ from collections import deque
 from domain.types import Side
 from strategy.base import BaseStrategy, Signal
 from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
 
@@ -29,7 +30,7 @@ _META = StrategyMeta(
     # Breakout / volatility expansion works best in volatile regimes where price
     # coils then expands; also eligible when the regime is unknown (None filtering
     # is the caller's responsibility).
-    valid_regimes=("volatile",),
+    valid_regimes=(REGIME_VOLATILE,),
     capital_pct=0.30,
     management_profile_key=SETUP_ID,
 )

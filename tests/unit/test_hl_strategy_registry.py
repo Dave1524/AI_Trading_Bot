@@ -172,3 +172,5 @@ def test_build_enabled_accepts_overrides_without_error():
         {"strategies_enabled": ["hl_a"]}, capital_overrides={"hl_a": 0.05}
     )
     assert len(built) == 1
+
+

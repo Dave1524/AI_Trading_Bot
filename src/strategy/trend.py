@@ -11,6 +11,7 @@ from __future__ import annotations
 from domain.types import Side
 from strategy.base import BaseStrategy, Signal
 from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_TRENDING
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
 
@@ -20,7 +21,7 @@ _META = StrategyMeta(
     setup_id=SETUP_ID,
     display_name="Trend Continuation",
     family="trend",
-    valid_regimes=("trending",),
+    valid_regimes=(REGIME_TRENDING,),
     capital_pct=0.30,
     management_profile_key=SETUP_ID,
 )
