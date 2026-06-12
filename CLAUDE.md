@@ -77,6 +77,7 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `hl:kill_switch` — "1" = halt trading, "0" = inactive
 - `hl:kill_switch:reason` — human-readable reason for kill switch activation
 - `hl:circuit_breaker:state` — circuit breaker state (consecutive_rejects, slippage_history, ws_disconnect_times, tripped_at, trip_reason)
+- `hl:engine:lock` — singleton engine lock (JSON hostname/pid/started_at/token; TTL 30s + heartbeat refresh). A second engine instance refuses to start; `--steal-lock` recovers from a crashed holder
 - `hl:latency:{stage}` — sorted set of per-stage latency samples (score=latency_ms, cap 1000)
 - `hl:monitoring:metrics` — HL monitoring counters (fills_total, rejects_total, signals_total, etc.)
 
@@ -129,7 +130,7 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 ## Hyperliquid Stack Operator Notes
 
 - `python scripts/run_hl.py` (no flags) is the decomposed HL stack: `HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent` as daemon threads. There is no other mode; the legacy monolith was retired (Audit #14).
-- **Before starting, `pgrep -f run_hl.py`** — a second concurrent stack double-consumes the signal streams and the two executors clobber each other's `hl:executor:positions` publishes. Use `.venv/bin/python` (bare `python3` is the Homebrew interpreter without project deps). Startup clock-skew warnings are the candle backfill replaying historical timestamps — transient, self-clearing.
+- **Before starting, check `pgrep -f run_hl.py` AND `docker ps` for `hl_engine`** — pgrep alone is insufficient: the compose `hl_engine` service runs the same engine against the same Redis, and on 2026-06-12 the pair double-executed every signal (twin trades <1s apart) while clobbering each other's `hl:executor:positions` publishes. Startup now takes `hl:engine:lock` (TTL 30s + heartbeat) and a second instance exits with the holder's hostname/pid; `--steal-lock` is the escape hatch for a crashed holder — never use it against a live engine. Use `.venv/bin/python` (bare `python3` is the Homebrew interpreter without project deps). Startup clock-skew warnings are the candle backfill replaying historical timestamps — transient, self-clearing.
 - `python scripts/run_hl.py --pipeline-only` runs only `HLDataPipelineAgent` — keeps `hl:features:*:latest` fresh without trading; useful for a quiet terminal between sessions.
 - `scripts/reset_hl_trading_halt.py` clears `hl:kill_switch` + `hl:circuit_breaker:state`; `start.sh --stop` runs it automatically so the next start does not see a latched halt.
 - `scripts/clean_hl_paper_state.py` wipes paper Redis state + `hl_fills` rows (dry-run default; `--yes` to mutate, `--redis-only` / `--sqlite-only` to scope).

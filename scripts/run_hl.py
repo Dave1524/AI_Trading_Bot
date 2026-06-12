@@ -21,6 +21,7 @@ from storage import hl_fills_repo
 from storage.database import DatabaseManager
 from utils.logging import setup_logging
 from venues.hyperliquid.config import load_hl_config
+from venues.hyperliquid.engine_lock import EngineLockHeldError, HLEngineLock
 from venues.hyperliquid.meta import load_meta
 
 _DEFAULT_RISK_CONFIG = {
@@ -238,7 +239,7 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     _block_until_interrupt(logger)
 
 
-def main() -> None:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Hyperliquid decomposed stack")
     parser.add_argument("--testnet", action="store_true", default=False, help="Force testnet endpoints (overrides YAML)")
     parser.add_argument("--symbols", nargs="+", default=None, help="Override tracked symbols")
@@ -250,7 +251,28 @@ def main() -> None:
         default=False,
         help="Only HLDataPipelineAgent (WS → Redis streams/features). No TA, risk, or executor.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--steal-lock",
+        action="store_true",
+        default=False,
+        help="Take over hl:engine:lock from a crashed engine. Never use while another engine (local or Docker hl_engine) is actually running.",
+    )
+    return parser
+
+
+def _acquire_engine_lock(redis_client: RedisClient, *, steal: bool, logger: logging.Logger) -> HLEngineLock:
+    lock = HLEngineLock(redis_client.client)
+    try:
+        lock.acquire(steal=steal)
+    except EngineLockHeldError as exc:
+        logger.error("%s", exc)
+        sys.exit(1)
+    lock.start_heartbeat()
+    return lock
+
+
+def main() -> None:
+    args = _build_parser().parse_args()
 
     setup_logging()
     logger = logging.getLogger("polyscalper.run_hl")
@@ -270,11 +292,16 @@ def main() -> None:
     redis_client = _create_redis_client_from_loaded_config()
     redis_client.connect()
 
-    if args.pipeline_only:
-        _run_pipeline_only(cfg, meta, redis_client, logger)
-        return
-
-    _run_decomposed_stack(cfg, meta, redis_client, args, logger)
+    # One engine per Redis: a second instance (local or Docker hl_engine) would
+    # double-consume hl:signals:* and execute every signal twice (2026-06-12).
+    lock = _acquire_engine_lock(redis_client, steal=args.steal_lock, logger=logger)
+    try:
+        if args.pipeline_only:
+            _run_pipeline_only(cfg, meta, redis_client, logger)
+            return
+        _run_decomposed_stack(cfg, meta, redis_client, args, logger)
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

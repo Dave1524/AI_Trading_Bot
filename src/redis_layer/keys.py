@@ -274,6 +274,16 @@ def hl_circuit_breaker_state() -> str:
     return "hl:circuit_breaker:state"
 
 
+def hl_engine_lock() -> str:
+    """String: singleton engine lock — JSON {hostname, pid, started_at}, TTL + heartbeat.
+
+    Writer: run_hl.py (HLEngineLock) at startup. A second engine instance —
+    local process or Docker hl_engine container — must refuse to start while
+    this key is live; both consuming hl:signals:* double-executes every signal.
+    """
+    return "hl:engine:lock"
+
+
 def hl_signals(symbol: str) -> str:
     """Redis Stream for HL trading signals. Published by strategy layer."""
     return f"hl:signals:{symbol}"
@@ -433,6 +443,7 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:kill_switch": "string",
     "hl:kill_switch:reason": "string",
     "hl:circuit_breaker:state": "hash",
+    "hl:engine:lock": "string",
     "hl:signals:{symbol}": "stream",
     "hl:regime:current:{symbol}": "string",
     "hl:risk_approved:{symbol}": "stream",
