@@ -27,7 +27,9 @@ class HLPerformanceTrade(BaseModel):
     tradeId: str
     symbol: str
     side: Literal["long", "short"]
-    status: Literal["open", "closed"]
+    # "incomplete" = the log claims an exit (exit_reason) but lacks exit_ts/exit_px,
+    # so its PnL is unknowable — bucketed apart from real open positions.
+    status: Literal["open", "closed", "incomplete"]
     entryTs: int
     entryPx: float
     size: float
@@ -46,6 +48,10 @@ class HLPerformanceTrade(BaseModel):
 
 
 class HLPerformanceSummary(BaseModel):
+    """Money sums and win/loss counts cover CLOSED trades only; open and
+    data-incomplete rows are surfaced as counts so an entry fee on a live
+    position can never read as a day loss (2026-06-12 counting fix)."""
+
     netPnlUsd: float
     grossPnlUsd: float
     totalFeesUsd: float
@@ -54,6 +60,12 @@ class HLPerformanceSummary(BaseModel):
     trades: int
     wins: int
     losses: int
+    # Gross (pre-fee) outcome counts — a grossWins > wins gap shows how many
+    # scratch winners the estimated fees flipped to net losses.
+    grossWins: int = 0
+    grossLosses: int = 0
+    openTrades: int = 0
+    incompleteTrades: int = 0
     source: HLAccountingSource
 
 

@@ -181,14 +181,14 @@ def _trade_from_row(row: dict[str, Any]) -> dict[str, Any]:
         gross = _optional_float(row.get("pnl_usd")) or 0.0
     fee = _optional_float(row.get("fee_usd"))
     if fee is None:
-        fee = _estimated_round_trip_fee(entry_px, exit_px, size)
+        fee = _estimated_fees(entry_px, exit_px, size)
     builder_fee = _optional_float(row.get("builder_fee_usd")) or 0.0
     funding = _optional_float(row.get("funding_usd")) or 0.0
     net = _optional_float(row.get("net_pnl_usd"))
     if net is None:
         net = gross - fee + funding
     source = _source(row, estimated_fallback=row.get("fee_usd") is None)
-    status = "closed" if exit_ts is not None or row.get("exit_reason") else "open"
+    status = _status(exit_ts, exit_px, row)
     legs = _legs(source, entry_ts, entry_px, exit_ts, exit_px, size, gross, fee, funding, net)
     return {
         "tradeId": trade_id,
@@ -259,18 +259,35 @@ def _legs(
     return legs
 
 
+def _status(exit_ts: int | None, exit_px: float | None, row: dict[str, Any]) -> str:
+    """closed = full exit data; incomplete = claims an exit (exit_reason) but
+    lacks exit_ts/exit_px so its PnL is unknowable; open = no exit at all."""
+    if exit_ts is not None and exit_px is not None:
+        return "closed"
+    if row.get("exit_reason"):
+        return "incomplete"
+    return "open"
+
+
 def _summary(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """Money and W/L cover CLOSED trades only; open/incomplete rows surface as
+    counts so an entry fee on a live position never reads as a day loss."""
+    closed = [t for t in trades if t["status"] == "closed"]
     sources = {trade["source"] for trade in trades}
     source = "mixed" if len(sources) > 1 else (next(iter(sources)) if sources else "estimated")
     return {
-        "netPnlUsd": sum(float(t["netPnlUsd"]) for t in trades),
-        "grossPnlUsd": sum(float(t["grossPnlUsd"]) for t in trades),
-        "totalFeesUsd": sum(float(t["feeUsd"]) for t in trades),
-        "builderFeesUsd": sum(float(t["builderFeeUsd"]) for t in trades),
-        "fundingUsd": sum(float(t["fundingUsd"]) for t in trades),
-        "trades": len(trades),
-        "wins": sum(1 for t in trades if float(t["netPnlUsd"]) > 0),
-        "losses": sum(1 for t in trades if float(t["netPnlUsd"]) < 0),
+        "netPnlUsd": sum(float(t["netPnlUsd"]) for t in closed),
+        "grossPnlUsd": sum(float(t["grossPnlUsd"]) for t in closed),
+        "totalFeesUsd": sum(float(t["feeUsd"]) for t in closed),
+        "builderFeesUsd": sum(float(t["builderFeeUsd"]) for t in closed),
+        "fundingUsd": sum(float(t["fundingUsd"]) for t in closed),
+        "trades": len(closed),
+        "wins": sum(1 for t in closed if float(t["netPnlUsd"]) > 0),
+        "losses": sum(1 for t in closed if float(t["netPnlUsd"]) < 0),
+        "grossWins": sum(1 for t in closed if float(t["grossPnlUsd"]) > 0),
+        "grossLosses": sum(1 for t in closed if float(t["grossPnlUsd"]) < 0),
+        "openTrades": sum(1 for t in trades if t["status"] == "open"),
+        "incompleteTrades": sum(1 for t in trades if t["status"] == "incomplete"),
         "source": source,
     }
 
@@ -304,10 +321,13 @@ def _row_entry_ts(row: dict[str, Any]) -> int:
     return int(value * 1000) if value < 1e12 else int(value)
 
 
-def _estimated_round_trip_fee(entry_px: float, exit_px: float | None, size: float) -> float:
+def _estimated_fees(entry_px: float, exit_px: float | None, size: float) -> float:
+    """Entry-side estimate, plus the exit side only once an exit price exists —
+    an open position has not paid its exit fee yet."""
     entry_fee = abs(entry_px * size) * _DEFAULT_ENTRY_FEE_BPS / _BPS
-    exit_fee = abs((exit_px if exit_px is not None else entry_px) * size) * _DEFAULT_EXIT_FEE_BPS / _BPS
-    return entry_fee + exit_fee
+    if exit_px is None:
+        return entry_fee
+    return entry_fee + abs(exit_px * size) * _DEFAULT_EXIT_FEE_BPS / _BPS
 
 
 def _signed_pnl(side: str, entry_px: float, exit_px: float, size: float) -> float:

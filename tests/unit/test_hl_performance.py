@@ -135,3 +135,103 @@ def test_hl_daily_performance_uses_amsterdam_day_and_redis_fallback(redis_ops, m
     assert data["summary"]["netPnlUsd"] == pytest.approx(8.60)
     assert data["trades"][0]["tradeId"] == "hl_BTC_inside"
     assert [leg["kind"] for leg in data["trades"][0]["legs"]] == ["entry", "exit"]
+
+
+def test_hl_daily_performance_buckets_open_and_incomplete_rows(redis_ops, monkeypatch):
+    """Open positions and data-incomplete logs must not count as wins/losses or
+    drag the money sums (2026-06-12: 9 of 64 screen 'losses' were open rows)."""
+    monkeypatch.setattr("dashboard_api.services.hl.performance.get_hl_db", lambda: None)
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+
+    ts = _ams_ms(2026, 6, 12, 9)
+    redis_ops.hash_set(
+        "hl:trade_log:hl_BTC_closed",
+        {
+            "trade_id": "hl_BTC_closed",
+            "symbol": "BTC",
+            "side": "LONG",
+            "size": "0.1",
+            "fill_px": "65000",
+            "filled_ts": str(ts / 1000.0),
+            "exit_ts": str(ts + 300_000),
+            "exit_px": "65100",
+            "exit_reason": "target_hit",
+            "fee_usd": "1.0",
+        },
+    )
+    redis_ops.hash_set(
+        "hl:trade_log:hl_BTC_open",
+        {
+            "trade_id": "hl_BTC_open",
+            "symbol": "BTC",
+            "side": "LONG",
+            "size": "0.1",
+            "fill_px": "65000",
+            "filled_ts": str((ts + 60_000) / 1000.0),
+        },
+    )
+    redis_ops.hash_set(
+        "hl:trade_log:hl_BTC_orphan",
+        {
+            "trade_id": "hl_BTC_orphan",
+            "symbol": "BTC",
+            "side": "LONG",
+            "size": "0.1",
+            "fill_px": "65000",
+            "filled_ts": str((ts + 120_000) / 1000.0),
+            "exit_reason": "manual_close",
+        },
+    )
+
+    data = TestClient(app).get("/api/hl/performance/day?date=2026-06-12").json()
+
+    summary = data["summary"]
+    assert summary["trades"] == 1
+    assert summary["wins"] == 1
+    assert summary["losses"] == 0
+    assert summary["openTrades"] == 1
+    assert summary["incompleteTrades"] == 1
+    assert summary["grossPnlUsd"] == pytest.approx(10.0)
+    assert summary["netPnlUsd"] == pytest.approx(9.0)
+
+    statuses = {t["tradeId"]: t["status"] for t in data["trades"]}
+    assert statuses == {
+        "hl_BTC_closed": "closed",
+        "hl_BTC_open": "open",
+        "hl_BTC_orphan": "incomplete",
+    }
+    open_row = next(t for t in data["trades"] if t["status"] == "open")
+    # An open row estimates the ENTRY fee only — no round trip charged pre-exit.
+    assert open_row["feeUsd"] == pytest.approx(1.625)  # $6500 notional * 2.5 bps
+    assert open_row["netPnlUsd"] == pytest.approx(-1.625)
+
+
+def test_hl_daily_performance_surfaces_fee_flipped_wins(redis_ops, monkeypatch):
+    """A gross-positive scratch flipped negative by estimated fees is a net loss
+    but a gross win — the summary shows both counts."""
+    monkeypatch.setattr("dashboard_api.services.hl.performance.get_hl_db", lambda: None)
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+
+    ts = _ams_ms(2026, 6, 12, 10)
+    redis_ops.hash_set(
+        "hl:trade_log:hl_BTC_scratch",
+        {
+            "trade_id": "hl_BTC_scratch",
+            "symbol": "BTC",
+            "side": "LONG",
+            "size": "0.1",
+            "fill_px": "65000",
+            "filled_ts": str(ts / 1000.0),
+            "exit_ts": str(ts + 60_000),
+            "exit_px": "65005",
+            "exit_reason": "reversal_signal",
+        },
+    )
+
+    summary = TestClient(app).get("/api/hl/performance/day?date=2026-06-12").json()["summary"]
+
+    assert summary["trades"] == 1
+    assert summary["wins"] == 0
+    assert summary["losses"] == 1
+    assert summary["grossWins"] == 1
+    assert summary["grossLosses"] == 0

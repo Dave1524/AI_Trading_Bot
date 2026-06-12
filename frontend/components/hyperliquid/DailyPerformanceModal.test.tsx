@@ -19,6 +19,10 @@ const performance: HLDailyPerformanceResponse = {
     trades: 1,
     wins: 1,
     losses: 0,
+    grossWins: 1,
+    grossLosses: 0,
+    openTrades: 0,
+    incompleteTrades: 0,
     source: 'estimated',
   },
   trades: [
@@ -89,10 +93,53 @@ describe('DailyPerformanceModal', () => {
 
     expect(screen.getByRole('dialog', { name: /daily performance/i })).toBeInTheDocument()
     expect(screen.getByText('+$8.60')).toBeInTheDocument()
+    expect(screen.getByText('gross +$10.00 after costs')).toBeInTheDocument()
+    expect(screen.getByText('trade -$1.30 · builder -$0.05')).toBeInTheDocument()
+    expect(screen.getByText('1 / 1')).toBeInTheDocument()
+    expect(screen.getByText('1W / 0L net · 1W / 0L gross')).toBeInTheDocument()
     expect(screen.getAllByText('Estimated').length).toBeGreaterThan(0)
     expect(screen.getByText('hl_BTC_inside')).toBeInTheDocument()
     expect(screen.getByText('Entry')).toBeInTheDocument()
     expect(screen.getByText('Exit')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Gross' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Fee' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Net' })).toBeInTheDocument()
+    expect(screen.getByText('+$10.00')).toBeInTheDocument()
+  })
+
+  it('flags open and incomplete rows in the trades card instead of counting them as losses', () => {
+    render(
+      <DailyPerformanceModal
+        open
+        loading={false}
+        error={null}
+        data={{
+          ...performance,
+          summary: { ...performance.summary, openTrades: 2, incompleteTrades: 1 },
+        }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      screen.getByText('1W / 0L net · 1W / 0L gross · 2 open · 1 no exit data'),
+    ).toBeInTheDocument()
+  })
+
+  it('uses a wide fixed table layout so all columns fit without side scrolling', () => {
+    render(
+      <DailyPerformanceModal
+        open
+        loading={false}
+        error={null}
+        data={performance}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('dialog', { name: /daily performance/i })).toHaveClass('lg:max-w-[1180px]')
+    expect(screen.getByRole('table')).toHaveClass('w-full', 'table-fixed')
+    expect(screen.getByTestId('daily-performance-table-wrap')).toHaveClass('overflow-x-hidden')
   })
 
   it('renders empty, loading, and error states', () => {

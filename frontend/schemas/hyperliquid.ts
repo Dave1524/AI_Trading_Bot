@@ -325,7 +325,8 @@ export const hlPerformanceTradeSchema = z.object({
   tradeId: z.string(),
   symbol: z.string(),
   side: z.union([z.literal('long'), z.literal('short')]),
-  status: z.union([z.literal('open'), z.literal('closed')]),
+  // 'incomplete' = the log claims an exit but lacks exit data (orphaned/stale log)
+  status: z.union([z.literal('open'), z.literal('closed'), z.literal('incomplete')]),
   entryTs: z.number(),
   entryPx: z.number(),
   size: z.number(),
@@ -348,6 +349,8 @@ export const hlDailyPerformanceResponseSchema = z.object({
   timezone: z.string(),
   dayStartMs: z.number(),
   dayEndMs: z.number(),
+  // Money sums and W/L cover CLOSED trades only; open/incomplete are counts
+  // (lockstep with hl_performance_models.HLPerformanceSummary).
   summary: z.object({
     netPnlUsd: z.number(),
     grossPnlUsd: z.number(),
@@ -357,6 +360,10 @@ export const hlDailyPerformanceResponseSchema = z.object({
     trades: z.number(),
     wins: z.number(),
     losses: z.number(),
+    grossWins: z.number().default(0),
+    grossLosses: z.number().default(0),
+    openTrades: z.number().default(0),
+    incompleteTrades: z.number().default(0),
     source: hlAccountingSourceSchema,
   }),
   trades: z.array(hlPerformanceTradeSchema),
