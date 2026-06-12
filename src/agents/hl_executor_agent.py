@@ -400,6 +400,7 @@ class HLExecutorAgent(BaseAgent):
                 entry_px=pos.entry_px,
                 entry_ts_ms=int(pos.filled_ts * 1000),
                 capital_usd=self._capital_usd,
+                r_unit=self._journal_r_unit(pos),
                 setup_id=pos.setup_id,
                 mae_px=mae_px,
                 mfe_px=mfe_px,
@@ -1526,6 +1527,7 @@ class HLExecutorAgent(BaseAgent):
     def _open_journal_entry(self, trade_id: str, signal: Signal, fill_px: float) -> None:
         """Start MAE/MFE tracking for a freshly opened position. Fail-safe."""
         try:
+            pos = self._open_positions.get(signal.symbol)
             self._journal.open(
                 trade_id,
                 signal.symbol,
@@ -1533,6 +1535,7 @@ class HLExecutorAgent(BaseAgent):
                 entry_px=fill_px,
                 entry_ts_ms=int(time.time() * 1000),
                 capital_usd=self._capital_usd,
+                r_unit=self._journal_r_unit(pos),
                 setup_id=signal.setup_id,
             )
             self._open_trade_ids[signal.symbol] = trade_id
@@ -1540,6 +1543,14 @@ class HLExecutorAgent(BaseAgent):
             logger.error(
                 "[hl_executor] Failed to open journal entry %s", trade_id, exc_info=True
             )
+
+    @staticmethod
+    def _journal_r_unit(pos: _OpenPosition | None) -> float | None:
+        """Actual stop distance for R accounting; None lets the journal fall back
+        to its entry_px * risk_pct approximation (no stop known)."""
+        if pos is None or pos.r_distance <= 0:
+            return None
+        return pos.r_distance
 
     def _close_journal_entry(
         self,
@@ -1603,7 +1614,9 @@ class HLExecutorAgent(BaseAgent):
                 tp_px=tp_px,
                 r_distance=pos.r_distance,
                 atr_at_entry=pos.atr_at_entry,
-                r_unit=pos.entry_px * self._risk_pct,
+                # Same unit as the live journal entry: actual stop distance, so
+                # live vs shadow_trail R deltas compare 1:1 (R-scale fix 2026-06-12).
+                r_unit=pos.r_distance if pos.r_distance > 0 else pos.entry_px * self._risk_pct,
                 risk_pct=self._risk_pct,
                 capital_usd=self._capital_usd,
                 setup_id=pos.setup_id,

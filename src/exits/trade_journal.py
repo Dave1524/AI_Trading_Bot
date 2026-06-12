@@ -6,10 +6,14 @@ the position is open, then emitting an immutable `ClosedTrade` at close. The cal
 persists that record (see `storage.journal_repo`); this module touches no Redis and
 no database so it stays a pure unit.
 
-R-unit (SPEC-009 S2): until a true entry-to-stop distance exists (Story 03), R is
-approximated as `entry_px * risk_pct` — the dollar move equal to risking `risk_pct`
-of price from entry. MAE/MFE are tracked as sign-adjusted excursions from entry so
-that `mae_R <= 0` (adverse) and `mfe_R >= 0` (favorable) regardless of side.
+R-unit (SPEC-009 S2): the caller passes the ACTUAL entry-to-stop distance
+(`abs(entry_px - stop_px)`, the executor's `r_distance`) so a stop_hit realizes
+-1R. `entry_px * risk_pct` remains only as the fallback when no stop exists.
+Cutover 2026-06-12: rows written before this date used the approximation (1% of
+price vs the real ~0.1% stops) and are ~10x understated — do not mix them with
+post-cutover rows in R aggregates. MAE/MFE are tracked as sign-adjusted
+excursions from entry so that `mae_R <= 0` (adverse) and `mfe_R >= 0`
+(favorable) regardless of side.
 """
 
 from __future__ import annotations
@@ -118,17 +122,22 @@ class TradeJournal:
         entry_ts_ms: int,
         capital_usd: float,
         risk_pct: float | None = None,
+        r_unit: float | None = None,
         setup_id: str | None = None,
         mae_px: float = 0.0,
         mfe_px: float = 0.0,
         sample_count: int = 0,
     ) -> JournalEntry:
-        """Start tracking a trade. ``mae_px``/``mfe_px``/``sample_count`` seed the
-        excursion state when a restarted executor rehydrates an already-open trade
-        (M0.3) — clamped so the MAE stays adverse-or-zero and the MFE
-        favorable-or-zero regardless of what the seed claims."""
+        """Start tracking a trade. ``r_unit`` is the actual entry-to-stop distance
+        (the executor's ``r_distance``); when absent or non-positive it degrades to
+        the legacy ``entry_px * risk_pct`` approximation. ``mae_px``/``mfe_px``/
+        ``sample_count`` seed the excursion state when a restarted executor
+        rehydrates an already-open trade (M0.3) — clamped so the MAE stays
+        adverse-or-zero and the MFE favorable-or-zero regardless of what the seed
+        claims."""
         risk = self._risk_pct if risk_pct is None else risk_pct
-        r_unit = entry_px * risk
+        if r_unit is None or r_unit <= 0:
+            r_unit = entry_px * risk
         if r_unit == 0:
             logger.warning(
                 "TradeJournal.open: r_unit=0 (entry_px=%s risk_pct=%s) for %s — R values will be 0",

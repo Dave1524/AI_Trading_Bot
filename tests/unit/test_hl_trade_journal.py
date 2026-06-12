@@ -242,3 +242,53 @@ def test_peek_after_close_returns_none() -> None:
     journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0)
     journal.close("t1", exit_px=_ENTRY, exit_ts_ms=1, exit_reason="reversal_signal")
     assert journal.peek("t1") is None
+
+
+# --- r_unit = actual stop distance (2026-06-12 R-scale fix) -----------------
+#
+# The journal divided by entry_px * risk_pct (1% of price) while real stops
+# were ~0.1% wide, so every stop_hit journaled at ~-0.1R instead of -1R and
+# all realized_R/mae_R/mfe_R were ~10x understated.
+
+
+def test_open_with_explicit_r_unit_uses_stop_distance() -> None:
+    journal = _journal()
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, entry_px=_ENTRY, entry_ts_ms=0,
+        capital_usd=10_000.0, r_unit=50.0,  # 0.1% stop, not 1% of price
+    )
+    assert entry.r_unit == pytest.approx(50.0)
+
+
+def test_stop_hit_at_actual_stop_realizes_minus_one_r() -> None:
+    journal = _journal()
+    stop_px = _ENTRY - 50.0
+    journal.open(
+        "t1", "BTC", Side.LONG, entry_px=_ENTRY, entry_ts_ms=0,
+        capital_usd=10_000.0, r_unit=_ENTRY - stop_px,
+    )
+    closed = journal.close("t1", exit_px=stop_px, exit_ts_ms=1_000, exit_reason="stop_hit")
+    assert closed.realized_R == pytest.approx(-1.0)
+    assert closed.r_unit == pytest.approx(50.0)
+
+
+def test_mae_mfe_divide_by_explicit_r_unit() -> None:
+    journal = _journal()
+    entry = journal.open(
+        "t1", "BTC", Side.LONG, entry_px=_ENTRY, entry_ts_ms=0,
+        capital_usd=10_000.0, r_unit=50.0,
+    )
+    journal.sample("t1", _ENTRY - 100.0)
+    assert entry.mae_R == pytest.approx(-2.0)
+
+
+def test_open_falls_back_to_risk_pct_approximation_without_r_unit() -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0, r_unit=None)
+    assert entry.r_unit == pytest.approx(_R_UNIT)
+
+
+def test_open_ignores_nonpositive_r_unit() -> None:
+    journal = _journal()
+    entry = journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0, r_unit=0.0)
+    assert entry.r_unit == pytest.approx(_R_UNIT)

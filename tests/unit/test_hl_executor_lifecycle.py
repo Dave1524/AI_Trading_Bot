@@ -193,6 +193,23 @@ class TestExecutorStopPlacement:
         assert pos.stop_order_id is not None
         assert pos.lifecycle in (TradeLifecycle.ACTIVE, TradeLifecycle.STOP_VERIFIED)
 
+    def test_journal_r_unit_is_actual_stop_distance(self, global_config):
+        """2026-06-12 R-scale fix: the journal must divide by the placed stop
+        distance (pos.r_distance), not the entry_px * risk_pct approximation,
+        so a stop_hit journals at -1R."""
+        client, ops = _redis()
+        agent = _agent(client)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(), maxlen=1000)
+        agent.run_cycle()
+        pos = agent._open_positions["BTC"]
+        assert pos.r_distance == pytest.approx(abs(pos.entry_px - pos.stop_loss_px))
+        entry = agent._journal.peek(pos.trade_id)
+        assert entry is not None
+        assert entry.r_unit == pytest.approx(pos.r_distance)
+        assert entry.r_unit != pytest.approx(pos.entry_px * 0.01)
+
     def test_trade_log_carries_stop_fields(self, global_config):
         client, ops = _redis()
         agent = _agent(client)
