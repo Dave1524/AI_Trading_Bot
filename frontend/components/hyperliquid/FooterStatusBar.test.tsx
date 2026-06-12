@@ -55,6 +55,8 @@ describe('FooterStatusBar', () => {
         selectedSymbol="BTC"
         connection="live"
         onSymbolSelect={vi.fn()}
+        dayPnlUsd={100}
+        onDayPnlClick={vi.fn()}
       />,
     )
     expect(screen.getByText(/10,250/)).toBeInTheDocument()
@@ -69,6 +71,8 @@ describe('FooterStatusBar', () => {
         selectedSymbol="BTC"
         connection="live"
         onSymbolSelect={vi.fn()}
+        dayPnlUsd={100}
+        onDayPnlClick={vi.fn()}
       />,
     )
     expect(screen.getByText(/3\.5/)).toBeInTheDocument()
@@ -83,6 +87,8 @@ describe('FooterStatusBar', () => {
         selectedSymbol="BTC"
         connection="live"
         onSymbolSelect={vi.fn()}
+        dayPnlUsd={100}
+        onDayPnlClick={vi.fn()}
       />,
     )
     expect(screen.getByRole('button', { name: /switch to BTC/i })).toBeInTheDocument()
@@ -98,6 +104,8 @@ describe('FooterStatusBar', () => {
         selectedSymbol="ETH"
         connection="live"
         onSymbolSelect={onSelect}
+        dayPnlUsd={100}
+        onDayPnlClick={vi.fn()}
       />,
     )
     fireEvent.click(screen.getByRole('button', { name: /switch to BTC/i }))
@@ -113,9 +121,29 @@ describe('FooterStatusBar', () => {
         selectedSymbol="BTC"
         connection="live"
         onSymbolSelect={vi.fn()}
+        dayPnlUsd={100}
+        onDayPnlClick={vi.fn()}
       />,
     )
     expect(screen.getByText('+$100')).toBeInTheDocument()
+  })
+
+  it('opens daily performance when day pnl is clicked', () => {
+    const onDayPnlClick = vi.fn()
+    render(
+      <FooterStatusBar
+        account={account}
+        market={market}
+        positionsBySymbol={{}}
+        selectedSymbol="BTC"
+        connection="live"
+        onSymbolSelect={vi.fn()}
+        dayPnlUsd={100}
+        onDayPnlClick={onDayPnlClick}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /open daily performance/i }))
+    expect(onDayPnlClick).toHaveBeenCalled()
   })
 
   it('shows portfolio heat derived from positions', () => {
@@ -127,6 +155,8 @@ describe('FooterStatusBar', () => {
         selectedSymbol="BTC"
         connection="live"
         onSymbolSelect={vi.fn()}
+        dayPnlUsd={100}
+        onDayPnlClick={vi.fn()}
       />,
     )
     expect(screen.getByText(/heat/i)).toBeInTheDocument()

@@ -78,3 +78,47 @@ class TestSystemStatusPaused:
     def test_paused_present_in_model_dump(self) -> None:
         status = build_system_status(None, {}, now_ms=0)
         assert "paused" in status.model_dump()
+
+
+_TRADE_PARTIAL_THEN_FULL: dict = {
+    "tradeId": "hl_BTC_fix_c",
+    "symbol": "BTC",
+    "side": "long",
+    "size": 0.1,
+    "fillPrice": 63000.0,
+    "timestamp": 1_000_000_000,
+    "setupId": "trend_continuation",
+    "confidence": 0.7,
+    "slippageBps": None,
+    "lifecycleState": "closed",
+    "flattenReason": None,
+    # full exit
+    "exitReason": "manual_close",
+    "exitTs": 1_000_010_000,
+    "exitPx": 63500.0,
+    "realizedR": 0.5,
+    # partial exit (happened before full close)
+    "partialExitTs": 999_990_000,
+    "partialExitPct": 0.3,
+    "partialExitPx": 63200.0,
+    "partialExitSize": 0.03,
+    "partialRealizedR": 0.2,
+}
+
+
+class TestEventLogDuplicateExits:
+    """Bug C regression — partial + full close must not emit two exit-kind events."""
+
+    def test_fix_event_log_no_duplicate_exits_for_partial_then_full_close(self) -> None:
+        events = snapshot_views.event_log(
+            "BTC", {}, [_TRADE_PARTIAL_THEN_FULL], _BASE_STATUS, []
+        )
+        exit_events = [e for e in events if e["kind"] == "exit"]
+        assert len(exit_events) == 1
+
+    def test_full_exit_event_wins_over_partial(self) -> None:
+        events = snapshot_views.event_log(
+            "BTC", {}, [_TRADE_PARTIAL_THEN_FULL], _BASE_STATUS, []
+        )
+        exit_events = [e for e in events if e["kind"] == "exit"]
+        assert "manual close" in exit_events[0]["title"].lower()

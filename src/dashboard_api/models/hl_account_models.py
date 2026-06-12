@@ -109,6 +109,19 @@ class HLFillRow(BaseModel):
     exchange_ts: int
     capital_usd: float
     pnl_usd: float | None
+    gross_pnl_usd: float | None = None
+    fee_usd: float | None = None
+    builder_fee_usd: float | None = None
+    funding_usd: float | None = None
+    net_pnl_usd: float | None = None
+    accounting_source: str | None = None
+    fee_token: str | None = None
+    exchange_tid: str | None = None
+    exchange_oid: str | None = None
+    exchange_hash: str | None = None
+    crossed: int | None = None
+    liquidity_role: str | None = None
+    raw_payload_json: str | None = None
     created_at: float
     pre_trade_context: str | None
     pre_trade_score: float | None

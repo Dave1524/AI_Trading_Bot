@@ -302,6 +302,66 @@ export const hlResetHaltResponseSchema = z.object({
   reason: z.string().nullable().optional(),
 })
 
+export const hlAccountingSourceSchema = z.union([
+  z.literal('exchange'),
+  z.literal('estimated'),
+  z.literal('mixed'),
+])
+
+export const hlPerformanceLegSchema = z.object({
+  kind: z.union([z.literal('entry'), z.literal('tp'), z.literal('exit'), z.literal('funding')]),
+  label: z.string(),
+  ts: z.number(),
+  px: z.number().nullable(),
+  size: z.number().nullable(),
+  grossPnlUsd: z.number(),
+  feeUsd: z.number(),
+  fundingUsd: z.number(),
+  netPnlUsd: z.number(),
+  source: hlAccountingSourceSchema,
+})
+
+export const hlPerformanceTradeSchema = z.object({
+  tradeId: z.string(),
+  symbol: z.string(),
+  side: z.union([z.literal('long'), z.literal('short')]),
+  status: z.union([z.literal('open'), z.literal('closed')]),
+  entryTs: z.number(),
+  entryPx: z.number(),
+  size: z.number(),
+  setupId: z.string().nullable(),
+  exitTs: z.number().nullable(),
+  exitPx: z.number().nullable(),
+  exitReason: z.string().nullable(),
+  grossPnlUsd: z.number(),
+  feeUsd: z.number(),
+  builderFeeUsd: z.number(),
+  fundingUsd: z.number(),
+  netPnlUsd: z.number(),
+  realizedR: z.number().nullable(),
+  source: hlAccountingSourceSchema,
+  legs: z.array(hlPerformanceLegSchema),
+})
+
+export const hlDailyPerformanceResponseSchema = z.object({
+  date: z.string(),
+  timezone: z.string(),
+  dayStartMs: z.number(),
+  dayEndMs: z.number(),
+  summary: z.object({
+    netPnlUsd: z.number(),
+    grossPnlUsd: z.number(),
+    totalFeesUsd: z.number(),
+    builderFeesUsd: z.number(),
+    fundingUsd: z.number(),
+    trades: z.number(),
+    wins: z.number(),
+    losses: z.number(),
+    source: hlAccountingSourceSchema,
+  }),
+  trades: z.array(hlPerformanceTradeSchema),
+})
+
 // Manual position intents (Phase 3 Slice C) — lockstep with hl_intent_models.py.
 export const hlIntentHandleSchema = z.object({
   intentId: z.string(),
@@ -348,5 +408,9 @@ export type HLOpenOrdersResponse = z.infer<typeof hlOpenOrdersResponseSchema>
 export type HLEventLogResponse = z.infer<typeof hlEventLogResponseSchema>
 export type HLOrderRequest = z.infer<typeof hlOrderRequestSchema>
 export type HLResetHaltResponse = z.infer<typeof hlResetHaltResponseSchema>
+export type HLAccountingSource = z.infer<typeof hlAccountingSourceSchema>
+export type HLPerformanceLeg = z.infer<typeof hlPerformanceLegSchema>
+export type HLPerformanceTrade = z.infer<typeof hlPerformanceTradeSchema>
+export type HLDailyPerformanceResponse = z.infer<typeof hlDailyPerformanceResponseSchema>
 export type HLIntentHandle = z.infer<typeof hlIntentHandleSchema>
 export type HLIntentAck = z.infer<typeof hlIntentAckSchema>

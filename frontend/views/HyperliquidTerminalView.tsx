@@ -1,4 +1,7 @@
+import { useState } from 'react'
+
 import { ChartPanel } from '../components/hyperliquid/ChartPanel'
+import { DailyPerformanceModal } from '../components/hyperliquid/DailyPerformanceModal'
 import { EntryReadinessCard } from '../components/hyperliquid/EntryReadinessCard'
 import { FooterStatusBar } from '../components/hyperliquid/FooterStatusBar'
 import { MobilePanelNav } from '../components/hyperliquid/MobilePanelNav'
@@ -8,6 +11,7 @@ import { SystemRibbon } from '../components/hyperliquid/SystemRibbon'
 import { TerminalDock } from '../components/hyperliquid/TerminalDock'
 import { TerminalHeader } from '../components/hyperliquid/TerminalHeader'
 import { useFundingCountdown } from '../hooks/useFundingCountdown'
+import { useHLDailyPerformance } from '../hooks/useHLDailyPerformance'
 import { useHLBootstrap } from '../hooks/useHLBootstrap'
 import { useHLCandles } from '../hooks/useHLCandles'
 import { useHLStream } from '../hooks/useHLStream'
@@ -29,6 +33,7 @@ const _MOBILE_PANELS = [
 ]
 
 export function HyperliquidTerminalView() {
+  const [performanceOpen, setPerformanceOpen] = useState(false)
   const session = useSessionStore()
   const { topBar, market, chartMarkers } = useMarketStore()
   const { eventLog } = useTradesStore()
@@ -42,6 +47,7 @@ export function HyperliquidTerminalView() {
   )
   useHLStream(session.selectedSymbol)
   const fundingCountdown = useFundingCountdown()
+  const dailyPerformance = useHLDailyPerformance()
 
   const liveMode = topBar?.mode === 'live'
   const halted = !!systemStatus?.halted
@@ -140,6 +146,16 @@ export function HyperliquidTerminalView() {
         selectedSymbol={session.selectedSymbol}
         connection={session.connection}
         onSymbolSelect={session.setSelectedSymbol}
+        dayPnlUsd={dailyPerformance.data?.summary.netPnlUsd ?? null}
+        onDayPnlClick={() => setPerformanceOpen(true)}
+      />
+
+      <DailyPerformanceModal
+        open={performanceOpen}
+        loading={dailyPerformance.loading}
+        error={dailyPerformance.error}
+        data={dailyPerformance.data}
+        onClose={() => setPerformanceOpen(false)}
       />
     </div>
   )

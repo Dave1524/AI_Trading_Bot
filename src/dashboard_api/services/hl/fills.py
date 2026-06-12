@@ -178,6 +178,14 @@ def scan_trade_logs(
             }
         )
     trades.sort(key=lambda item: item["timestamp"], reverse=True)
+    seen_fills: set[tuple] = set()
+    unique_trades: list[dict[str, Any]] = []
+    for t in trades:
+        key = (t["symbol"], t["fillPrice"], round(t["size"], 8))
+        if key not in seen_fills:
+            seen_fills.add(key)
+            unique_trades.append(t)
+    trades = unique_trades
     return trades[:limit], fill_counts
 
 

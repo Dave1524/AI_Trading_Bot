@@ -207,7 +207,8 @@ def test_event_log_no_partial_event_without_fact():
     assert not [e for e in events if e["id"].startswith("pexit-")]
 
 
-def test_event_log_partial_then_full_exit_emits_both():
+def test_event_log_partial_then_full_exit_emits_full_only():
+    # Full exit supersedes the partial — only one exit-kind event per trade.
     trade = _open_trade_with_partial(
         exitReason="target_hit", lifecycleState="FULL_EXIT",
         exitTs=1_710_000_120_000, exitPx=50_300.0, realizedR=1.2,
@@ -215,7 +216,7 @@ def test_event_log_partial_then_full_exit_emits_both():
     events = event_log("BTC", {}, [trade], _system(), [])
     ids = [e["id"] for e in events if e["kind"] == "exit"]
     assert "exit-hl_BTC_1" in ids
-    assert "pexit-hl_BTC_1-1710000060000" in ids
+    assert "pexit-hl_BTC_1-1710000060000" not in ids
 
 
 def test_scan_trade_logs_projects_partial_fields():

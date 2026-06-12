@@ -131,6 +131,13 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
     tp_order_id = fill_dict.get("tp_order_id") or None
     lifecycle_state = fill_dict.get("lifecycle_state") or None
     flatten_reason = fill_dict.get("flatten_reason") or None
+    crossed = fill_dict.get("crossed")
+    if crossed in (True, "1", 1, "true", "True"):
+        crossed_i: int | None = 1
+    elif crossed in (False, "0", 0, "false", "False"):
+        crossed_i = 0
+    else:
+        crossed_i = None
 
     db.execute(
         """
@@ -139,8 +146,10 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
              setup_id, confidence, exchange_ts, capital_usd, pnl_usd, created_at,
              pre_trade_context, pre_trade_score, pre_trade_blocked, pre_trade_block_reason,
              stop_loss_px, target_px, stop_order_id, tp_order_id, lifecycle_state,
-             stop_verified_ts, flatten_reason)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             stop_verified_ts, flatten_reason, gross_pnl_usd, fee_usd, builder_fee_usd,
+             funding_usd, net_pnl_usd, accounting_source, fee_token, exchange_tid,
+             exchange_oid, exchange_hash, crossed, liquidity_role, raw_payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             fill_dict["trade_id"],
@@ -154,6 +163,7 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
             float(fill_dict["confidence"]),
             int(float(fill_dict["exchange_ts"])),
             float(fill_dict["capital_usd"]),
+            _opt_float(fill_dict.get("pnl_usd")),
             time.time(),
             pre_trade_context,
             float(pre_trade_score) if pre_trade_score is not None else None,
@@ -166,6 +176,62 @@ def insert_hl_fill(db: DatabaseManager, fill_dict: dict) -> None:
             lifecycle_state,
             _opt_float(fill_dict.get("stop_verified_ts")),
             flatten_reason,
+            _opt_float(fill_dict.get("gross_pnl_usd")),
+            _opt_float(fill_dict.get("fee_usd")),
+            _opt_float(fill_dict.get("builder_fee_usd")),
+            _opt_float(fill_dict.get("funding_usd")),
+            _opt_float(fill_dict.get("net_pnl_usd")),
+            fill_dict.get("accounting_source") or None,
+            fill_dict.get("fee_token") or None,
+            fill_dict.get("exchange_tid") or None,
+            fill_dict.get("exchange_oid") or None,
+            fill_dict.get("exchange_hash") or None,
+            crossed_i,
+            fill_dict.get("liquidity_role") or None,
+            fill_dict.get("raw_payload_json") or None,
+        ),
+    )
+
+
+def update_hl_fill_accounting(db: DatabaseManager, trade_id: str, fields: dict) -> None:
+    """Merge terminal accounting fields onto an existing fill row."""
+    db.execute(
+        """
+        UPDATE hl_fills
+        SET gross_pnl_usd = ?,
+            fee_usd = ?,
+            builder_fee_usd = ?,
+            funding_usd = ?,
+            net_pnl_usd = ?,
+            accounting_source = ?,
+            fee_token = ?,
+            exchange_tid = ?,
+            exchange_oid = ?,
+            exchange_hash = ?,
+            crossed = ?,
+            liquidity_role = ?,
+            raw_payload_json = ?,
+            pnl_usd = ?
+        WHERE trade_id = ?
+        """,
+        (
+            _opt_float(fields.get("gross_pnl_usd")),
+            _opt_float(fields.get("fee_usd")),
+            _opt_float(fields.get("builder_fee_usd")),
+            _opt_float(fields.get("funding_usd")),
+            _opt_float(fields.get("net_pnl_usd")),
+            fields.get("accounting_source") or None,
+            fields.get("fee_token") or None,
+            fields.get("exchange_tid") or None,
+            fields.get("exchange_oid") or None,
+            fields.get("exchange_hash") or None,
+            1 if fields.get("crossed") in (True, "1", 1, "true", "True") else (
+                0 if fields.get("crossed") in (False, "0", 0, "false", "False") else None
+            ),
+            fields.get("liquidity_role") or None,
+            fields.get("raw_payload_json") or None,
+            _opt_float(fields.get("net_pnl_usd")),
+            trade_id,
         ),
     )
 

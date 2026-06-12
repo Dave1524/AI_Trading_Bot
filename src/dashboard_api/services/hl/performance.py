@@ -1,0 +1,365 @@
+"""HL daily performance accounting.
+
+Live Hyperliquid fills/funding are normalized into the same shape paper mode
+estimates use, so the dashboard can switch from estimated to exchange-sourced
+accounting without changing the UI contract.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date as Date
+from datetime import datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from dashboard_api.models.hl_performance_models import HLDailyPerformanceResponse
+from dashboard_api.services.hl._safe import safe_float
+from redis_layer.operations import RedisOperations
+from storage import hl_fills_repo
+from storage.database import DatabaseManager
+
+AMSTERDAM_TZ = "Europe/Amsterdam"
+_BPS = 10_000.0
+_DEFAULT_ENTRY_FEE_BPS = 2.5
+_DEFAULT_EXIT_FEE_BPS = 2.5
+
+_hl_db_instance: DatabaseManager | None = None
+_hl_db_path: str = "data/hl_trading.db"
+
+
+def get_hl_db() -> DatabaseManager | None:
+    """Return the HL fills database, swallowing init failures for dashboard safety."""
+    global _hl_db_instance
+    try:
+        if _hl_db_instance is None:
+            _hl_db_instance = DatabaseManager(_hl_db_path)
+            hl_fills_repo.initialize(_hl_db_instance)
+        return _hl_db_instance
+    except Exception:
+        return None
+
+
+def normalize_exchange_fill(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Hyperliquid user fill payload.
+
+    Hyperliquid's `fee` is authoritative and includes optional `builderFee`.
+    A negative fee represents a rebate, so net PnL subtracting a negative fee
+    correctly increases PnL.
+    """
+    gross = _float(payload.get("closedPnl"))
+    fee = _float(payload.get("fee"))
+    builder_fee = _float(payload.get("builderFee"))
+    crossed = bool(payload.get("crossed"))
+    return {
+        "source": "exchange",
+        "symbol": str(payload.get("coin") or ""),
+        "entry_ts": _int(payload.get("time")),
+        "exit_ts": _int(payload.get("time")),
+        "entry_px": _float(payload.get("px")),
+        "exit_px": _float(payload.get("px")),
+        "size": _float(payload.get("sz")),
+        "side": _side_from_exchange(payload),
+        "gross_pnl_usd": gross,
+        "fee_usd": fee,
+        "builder_fee_usd": builder_fee,
+        "funding_usd": 0.0,
+        "net_pnl_usd": gross - fee,
+        "fee_token": str(payload.get("feeToken") or ""),
+        "exchange_tid": str(payload.get("tid") or ""),
+        "exchange_oid": str(payload.get("oid") or ""),
+        "exchange_hash": str(payload.get("hash") or ""),
+        "crossed": crossed,
+        "liquidity_role": "taker" if crossed else "maker",
+        "raw_payload_json": json.dumps(payload, sort_keys=True),
+    }
+
+
+def normalize_exchange_funding(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Hyperliquid funding payload, preserving exchange sign."""
+    funding = _float(payload.get("usdc"))
+    return {
+        "source": "exchange",
+        "symbol": str(payload.get("coin") or ""),
+        "entry_ts": _int(payload.get("time")),
+        "exit_ts": _int(payload.get("time")),
+        "entry_px": None,
+        "exit_px": None,
+        "size": _float(payload.get("szi")),
+        "side": "long" if _float(payload.get("szi")) >= 0 else "short",
+        "gross_pnl_usd": 0.0,
+        "fee_usd": 0.0,
+        "builder_fee_usd": 0.0,
+        "funding_usd": funding,
+        "net_pnl_usd": funding,
+        "funding_rate": _float(payload.get("fundingRate")),
+        "raw_payload_json": json.dumps(payload, sort_keys=True),
+    }
+
+
+def get_daily_performance(
+    ops: RedisOperations | None,
+    requested_date: str | None,
+    *,
+    limit: int = 100,
+) -> HLDailyPerformanceResponse:
+    day = _parse_date(requested_date)
+    start_ms, end_ms = _amsterdam_day_bounds(day)
+    rows = _merged_rows(ops, start_ms, end_ms)
+    trades = [_trade_from_row(row) for row in rows]
+    trades.sort(key=lambda trade: int(trade["exitTs"] or trade["entryTs"]), reverse=True)
+    trades = trades[:limit]
+    summary = _summary(trades)
+    return HLDailyPerformanceResponse.model_validate(
+        {
+            "date": day.isoformat(),
+            "timezone": AMSTERDAM_TZ,
+            "dayStartMs": start_ms,
+            "dayEndMs": end_ms,
+            "summary": summary,
+            "trades": trades,
+        }
+    )
+
+
+def _merged_rows(
+    ops: RedisOperations | None,
+    start_ms: int,
+    end_ms: int,
+) -> list[dict[str, Any]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in _redis_rows(ops, start_ms, end_ms):
+        by_id[str(row["trade_id"])] = row
+    db = get_hl_db()
+    if db is not None:
+        try:
+            for row in hl_fills_repo.get_hl_fills(db, since_ts=start_ms, limit=10_000):
+                tid = str(row.get("trade_id") or "")
+                if tid and tid not in by_id and _row_ts(row) < end_ms:
+                    by_id[tid] = row
+        except Exception:
+            pass
+    return list(by_id.values())
+
+
+def _redis_rows(
+    ops: RedisOperations | None,
+    start_ms: int,
+    end_ms: int,
+) -> list[dict[str, Any]]:
+    if ops is None:
+        return []
+    try:
+        keys = ops.keys_scan("hl:trade_log:*", count=2000, page_size=200)
+    except Exception:
+        return []
+    rows: list[dict[str, Any]] = []
+    for key in keys:
+        data = ops.hash_get(key) or {}
+        if not data:
+            continue
+        data = dict(data)
+        data.setdefault("trade_id", key.removeprefix("hl:trade_log:"))
+        ts = _row_ts(data)
+        if start_ms <= ts < end_ms:
+            rows.append(data)
+    return rows
+
+
+def _trade_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    trade_id = str(row.get("trade_id") or row.get("exchange_tid") or "")
+    entry_ts = _row_entry_ts(row)
+    exit_ts = _optional_int(row.get("exit_ts")) or _optional_int(row.get("exitTs"))
+    entry_px = _float(row.get("fill_px", row.get("entry_px")))
+    exit_px = _optional_float(row.get("exit_px")) or _optional_float(row.get("exit_vwap_px"))
+    size = _float(row.get("size"))
+    side = _side_from_row(row)
+    gross = _optional_float(row.get("gross_pnl_usd"))
+    if gross is None and exit_px is not None:
+        gross = _signed_pnl(side, entry_px, exit_px, size)
+    if gross is None:
+        gross = _optional_float(row.get("pnl_usd")) or 0.0
+    fee = _optional_float(row.get("fee_usd"))
+    if fee is None:
+        fee = _estimated_round_trip_fee(entry_px, exit_px, size)
+    builder_fee = _optional_float(row.get("builder_fee_usd")) or 0.0
+    funding = _optional_float(row.get("funding_usd")) or 0.0
+    net = _optional_float(row.get("net_pnl_usd"))
+    if net is None:
+        net = gross - fee + funding
+    source = _source(row, estimated_fallback=row.get("fee_usd") is None)
+    status = "closed" if exit_ts is not None or row.get("exit_reason") else "open"
+    legs = _legs(source, entry_ts, entry_px, exit_ts, exit_px, size, gross, fee, funding, net)
+    return {
+        "tradeId": trade_id,
+        "symbol": str(row.get("symbol") or "?"),
+        "side": side,
+        "status": status,
+        "entryTs": entry_ts,
+        "entryPx": entry_px,
+        "size": size,
+        "setupId": row.get("setup_id") or None,
+        "exitTs": exit_ts,
+        "exitPx": exit_px,
+        "exitReason": row.get("exit_reason") or row.get("flatten_reason") or None,
+        "grossPnlUsd": gross,
+        "feeUsd": fee,
+        "builderFeeUsd": builder_fee,
+        "fundingUsd": funding,
+        "netPnlUsd": net,
+        "realizedR": _optional_float(row.get("realized_r")),
+        "source": source,
+        "legs": legs,
+    }
+
+
+def _legs(
+    source: str,
+    entry_ts: int,
+    entry_px: float,
+    exit_ts: int | None,
+    exit_px: float | None,
+    size: float,
+    gross: float,
+    fee: float,
+    funding: float,
+    net: float,
+) -> list[dict[str, Any]]:
+    entry_fee = fee / 2.0 if exit_ts is not None else fee
+    legs = [
+        {
+            "kind": "entry",
+            "label": "Entry",
+            "ts": entry_ts,
+            "px": entry_px,
+            "size": size,
+            "grossPnlUsd": 0.0,
+            "feeUsd": entry_fee,
+            "fundingUsd": 0.0,
+            "netPnlUsd": -entry_fee,
+            "source": source,
+        }
+    ]
+    if exit_ts is not None and exit_px is not None:
+        exit_fee = fee - entry_fee
+        legs.append(
+            {
+                "kind": "exit",
+                "label": "Exit",
+                "ts": exit_ts,
+                "px": exit_px,
+                "size": size,
+                "grossPnlUsd": gross,
+                "feeUsd": exit_fee,
+                "fundingUsd": funding,
+                "netPnlUsd": gross - exit_fee + funding,
+                "source": source,
+            }
+        )
+    return legs
+
+
+def _summary(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    sources = {trade["source"] for trade in trades}
+    source = "mixed" if len(sources) > 1 else (next(iter(sources)) if sources else "estimated")
+    return {
+        "netPnlUsd": sum(float(t["netPnlUsd"]) for t in trades),
+        "grossPnlUsd": sum(float(t["grossPnlUsd"]) for t in trades),
+        "totalFeesUsd": sum(float(t["feeUsd"]) for t in trades),
+        "builderFeesUsd": sum(float(t["builderFeeUsd"]) for t in trades),
+        "fundingUsd": sum(float(t["fundingUsd"]) for t in trades),
+        "trades": len(trades),
+        "wins": sum(1 for t in trades if float(t["netPnlUsd"]) > 0),
+        "losses": sum(1 for t in trades if float(t["netPnlUsd"]) < 0),
+        "source": source,
+    }
+
+
+def _parse_date(value: str | None) -> Date:
+    if value:
+        return Date.fromisoformat(value)
+    return datetime.now(ZoneInfo(AMSTERDAM_TZ)).date()
+
+
+def _amsterdam_day_bounds(day: Date) -> tuple[int, int]:
+    tz = ZoneInfo(AMSTERDAM_TZ)
+    start = datetime.combine(day, time.min, tzinfo=tz)
+    end = start + timedelta(days=1)
+    return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+
+
+def _row_ts(row: dict[str, Any]) -> int:
+    return (
+        _optional_int(row.get("exit_ts"))
+        or _optional_int(row.get("exitTs"))
+        or _row_entry_ts(row)
+    )
+
+
+def _row_entry_ts(row: dict[str, Any]) -> int:
+    raw = row.get("filled_ts", row.get("ts", row.get("entry_ts", row.get("entryTs"))))
+    if raw is None:
+        return 0
+    value = _float(raw)
+    return int(value * 1000) if value < 1e12 else int(value)
+
+
+def _estimated_round_trip_fee(entry_px: float, exit_px: float | None, size: float) -> float:
+    entry_fee = abs(entry_px * size) * _DEFAULT_ENTRY_FEE_BPS / _BPS
+    exit_fee = abs((exit_px if exit_px is not None else entry_px) * size) * _DEFAULT_EXIT_FEE_BPS / _BPS
+    return entry_fee + exit_fee
+
+
+def _signed_pnl(side: str, entry_px: float, exit_px: float, size: float) -> float:
+    if side == "short":
+        return (entry_px - exit_px) * size
+    return (exit_px - entry_px) * size
+
+
+def _side_from_exchange(payload: dict[str, Any]) -> str:
+    direction = str(payload.get("dir") or "").lower()
+    if "short" in direction:
+        return "short"
+    return "long"
+
+
+def _side_from_row(row: dict[str, Any]) -> str:
+    side = str(row.get("side") or "").lower()
+    if side in {"short", "sell", "a"}:
+        return "short"
+    return "long"
+
+
+def _source(row: dict[str, Any], *, estimated_fallback: bool) -> str:
+    raw = str(row.get("accounting_source") or row.get("source") or "").lower()
+    if raw in {"exchange", "estimated", "mixed"}:
+        return raw
+    return "estimated" if estimated_fallback else "exchange"
+
+
+def _optional_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _float(value: Any) -> float:
+    parsed = _optional_float(value)
+    return parsed if parsed is not None else 0.0
+
+
+def _optional_int(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(value: Any) -> int:
+    parsed = _optional_int(value)
+    return parsed if parsed is not None else 0

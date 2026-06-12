@@ -340,7 +340,20 @@ CREATE TABLE IF NOT EXISTS hl_fills (
     tp_order_id           TEXT,
     lifecycle_state       TEXT,
     stop_verified_ts      REAL,
-    flatten_reason        TEXT
+    flatten_reason        TEXT,
+    gross_pnl_usd         REAL,
+    fee_usd               REAL,
+    builder_fee_usd       REAL,
+    funding_usd           REAL,
+    net_pnl_usd           REAL,
+    accounting_source     TEXT,
+    fee_token             TEXT,
+    exchange_tid          TEXT,
+    exchange_oid          TEXT,
+    exchange_hash         TEXT,
+    crossed               INTEGER,
+    liquidity_role        TEXT,
+    raw_payload_json      TEXT
 );
 """
 
@@ -364,6 +377,19 @@ HL_FILLS_MIGRATIONS: list[tuple[str, str]] = [
     ("lifecycle_state", "ALTER TABLE hl_fills ADD COLUMN lifecycle_state TEXT"),
     ("stop_verified_ts", "ALTER TABLE hl_fills ADD COLUMN stop_verified_ts REAL"),
     ("flatten_reason", "ALTER TABLE hl_fills ADD COLUMN flatten_reason TEXT"),
+    ("gross_pnl_usd", "ALTER TABLE hl_fills ADD COLUMN gross_pnl_usd REAL"),
+    ("fee_usd", "ALTER TABLE hl_fills ADD COLUMN fee_usd REAL"),
+    ("builder_fee_usd", "ALTER TABLE hl_fills ADD COLUMN builder_fee_usd REAL"),
+    ("funding_usd", "ALTER TABLE hl_fills ADD COLUMN funding_usd REAL"),
+    ("net_pnl_usd", "ALTER TABLE hl_fills ADD COLUMN net_pnl_usd REAL"),
+    ("accounting_source", "ALTER TABLE hl_fills ADD COLUMN accounting_source TEXT"),
+    ("fee_token", "ALTER TABLE hl_fills ADD COLUMN fee_token TEXT"),
+    ("exchange_tid", "ALTER TABLE hl_fills ADD COLUMN exchange_tid TEXT"),
+    ("exchange_oid", "ALTER TABLE hl_fills ADD COLUMN exchange_oid TEXT"),
+    ("exchange_hash", "ALTER TABLE hl_fills ADD COLUMN exchange_hash TEXT"),
+    ("crossed", "ALTER TABLE hl_fills ADD COLUMN crossed INTEGER"),
+    ("liquidity_role", "ALTER TABLE hl_fills ADD COLUMN liquidity_role TEXT"),
+    ("raw_payload_json", "ALTER TABLE hl_fills ADD COLUMN raw_payload_json TEXT"),
 ]
 
 # ── Migrations (idempotent ALTER TABLE statements) ──────────────────

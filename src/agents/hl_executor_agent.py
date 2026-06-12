@@ -1342,6 +1342,39 @@ class HLExecutorAgent(BaseAgent):
             return (exit_px - pos.entry_px) * size
         return (pos.entry_px - exit_px) * size
 
+    def _paper_fee_usd(self, size: float, px: float, leg: str) -> float:
+        """Config-backed estimated paper fee for one fill leg."""
+        cfg = self.config.hyperliquid.target_planner_config()
+        key = "taker_fee_entry_bps" if leg == "entry" else "taker_fee_exit_bps"
+        fee_bps = float(cfg.get(key, 2.5) or 0.0)
+        return abs(size * px) * fee_bps / 10_000.0
+
+    def _paper_close_accounting(self, trade_id: str, exit_px: float) -> dict[str, str]:
+        """Build estimated paper accounting fields compatible with live exchange rows."""
+        data = self.redis_ops.hash_get(hl_trade_log(trade_id)) or {}
+        size = float(data.get("size") or 0.0)
+        entry_px = float(data.get("fill_px") or 0.0)
+        side_raw = str(data.get("side") or "").upper()
+        gross = (exit_px - entry_px) * size
+        if side_raw in {"SHORT", "SELL"}:
+            gross = (entry_px - exit_px) * size
+        entry_fee = float(data.get("fee_usd") or 0.0)
+        exit_fee = self._paper_fee_usd(size, exit_px, "exit")
+        fee = entry_fee + exit_fee
+        funding = 0.0
+        net = gross - fee + funding
+        return {
+            "gross_pnl_usd": str(gross),
+            "fee_usd": str(fee),
+            "builder_fee_usd": "0",
+            "funding_usd": str(funding),
+            "net_pnl_usd": str(net),
+            "pnl_usd": str(net),
+            "accounting_source": "estimated",
+            "fee_token": "USDC",
+            "liquidity_role": "taker",
+        }
+
     @staticmethod
     def _safe_float(value: object) -> float | None:
         try:
@@ -1361,6 +1394,7 @@ class HLExecutorAgent(BaseAgent):
     ) -> None:
         try:
             filled_ts = str(time.time())
+            entry_fee_usd = self._paper_fee_usd(float(signal.size), float(paper_result.avg_px), "entry")
             fill_dict = {
                 "trade_id": trade_id,
                 "symbol": signal.symbol,
@@ -1381,6 +1415,15 @@ class HLExecutorAgent(BaseAgent):
                 "lifecycle_state": pos.lifecycle.value,
                 "stop_verified_ts": str(pos.stop_verified_ts) if pos.stop_verified_ts else "0",
                 "flatten_reason": "",
+                "gross_pnl_usd": "0",
+                "fee_usd": str(entry_fee_usd),
+                "builder_fee_usd": "0",
+                "funding_usd": "0",
+                "net_pnl_usd": str(-entry_fee_usd),
+                "pnl_usd": str(-entry_fee_usd),
+                "accounting_source": "estimated",
+                "fee_token": "USDC",
+                "liquidity_role": "taker",
             }
             if pre_trade_context is not None:
                 fill_dict["pre_trade_context"] = pre_trade_context.to_json()
@@ -1454,6 +1497,9 @@ class HLExecutorAgent(BaseAgent):
         if not trade_id:
             return
         try:
+            accounting = self._paper_close_accounting(
+                trade_id, exit_vwap_px if exit_vwap_px is not None else exit_px
+            )
             self.redis_ops.hash_set(
                 hl_trade_log(trade_id),
                 {
@@ -1464,8 +1510,12 @@ class HLExecutorAgent(BaseAgent):
                     "exit_px": str(exit_px),
                     "realized_r": realized_r,
                     "exit_vwap_px": str(exit_vwap_px if exit_vwap_px is not None else exit_px),
+                    **accounting,
                 },
             )
+            if self._db is not None:
+                hl_fills_repo.update_hl_fill_accounting(self._db, trade_id, accounting)
+                self._db.commit()
         except Exception:
             logger.warning(
                 "[hl_executor] trade-log exit update failed for %s", trade_id, exc_info=True

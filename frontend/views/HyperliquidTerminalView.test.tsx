@@ -7,6 +7,14 @@ import { resetHyperliquidStores } from '../stores/hyperliquid'
 vi.mock('../hooks/useHLBootstrap', () => ({
   useHLBootstrap: vi.fn(() => ({ bootstrapping: false, refreshSnapshot: vi.fn() })),
 }))
+vi.mock('../hooks/useHLDailyPerformance', () => ({
+  useHLDailyPerformance: vi.fn(() => ({
+    data: null,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  })),
+}))
 vi.mock('../hooks/useHLCandles', () => ({
   useHLCandles: vi.fn(() => ({ candles: [], candlesLoading: false, candlesError: null })),
 }))

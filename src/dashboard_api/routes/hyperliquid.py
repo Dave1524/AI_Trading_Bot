@@ -47,6 +47,7 @@ from dashboard_api.models.hl_intent_models import (
 )
 from dashboard_api.models.hl_journal_models import JournalSummary
 from dashboard_api.models.hl_market_models import HLCandleResponse
+from dashboard_api.models.hl_performance_models import HLDailyPerformanceResponse
 from dashboard_api.models.hl_request_models import HLOrderRequest
 from dashboard_api.models.hl_terminal_models import (
     HLEventLogResponse,
@@ -60,6 +61,7 @@ from dashboard_api.services.hl import (
     manual_intents,
     manual_orders,
     order_book,
+    performance,
     status,
     terminal,
 )
@@ -222,6 +224,16 @@ def get_hl_fills_summary(
 ) -> HLFillsSummary:
     """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
     return fills.get_fills_summary(ops, since_ts)
+
+
+@router.get("/hl/performance/day", response_model=HLDailyPerformanceResponse)
+def get_hl_daily_performance(
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    limit: int = Query(default=100, ge=1, le=1000),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+) -> HLDailyPerformanceResponse:
+    """Amsterdam-day HL performance with fee/funding-aware accounting."""
+    return performance.get_daily_performance(ops, date, limit=limit)
 
 
 @router.get("/hl/journal/summary", response_model=JournalSummary)

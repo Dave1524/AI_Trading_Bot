@@ -13,6 +13,8 @@ type FooterStatusBarProps = {
   selectedSymbol: string
   connection: ConnectionState
   onSymbolSelect: (symbol: string) => void
+  dayPnlUsd?: number | null
+  onDayPnlClick?: () => void
 }
 
 export function FooterStatusBar({
@@ -22,10 +24,12 @@ export function FooterStatusBar({
   selectedSymbol,
   connection,
   onSymbolSelect,
+  dayPnlUsd,
+  onDayPnlClick,
 }: FooterStatusBarProps) {
   const positions = Object.values(positionsBySymbol)
   const heatR = _portfolioHeatR(positions)
-  const dayPnl = account?.realizedPnlUsd ?? null
+  const dayPnl = dayPnlUsd ?? account?.realizedPnlUsd ?? null
   // Sum unrealized across ALL open symbols, not just the selected one.
   // account.equityUsd only includes the selected symbol's unrealized PnL, so we
   // subtract it and replace with the full portfolio total from positionsBySymbol.
@@ -44,11 +48,18 @@ export function FooterStatusBar({
         <_Stat label="Equity" value={`$${formatNumber(equity, 0)}`} />
       )}
       {dayPnl != null && (
-        <_Stat
-          label="Day PnL"
-          value={`${dayPnl >= 0 ? '+' : ''}$${formatNumber(dayPnl, 0)}`}
-          tone={_pnlTone(dayPnl, lossCap)}
-        />
+        <button
+          type="button"
+          aria-label="Open daily performance"
+          onClick={onDayPnlClick}
+          className="cursor-pointer rounded-md border border-transparent px-1 py-0.5 transition hover:border-[var(--color-border)] hover:bg-[var(--color-surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]/70"
+        >
+          <_Stat
+            label="Day PnL"
+            value={`${dayPnl >= 0 ? '+' : ''}$${formatNumber(dayPnl, 0)}`}
+            tone={_pnlTone(dayPnl, lossCap)}
+          />
+        </button>
       )}
       {account && (
         <_Stat label="Loss cap" value={`$${formatNumber(lossCap ?? 0, 0)}`} tone="faint" />
