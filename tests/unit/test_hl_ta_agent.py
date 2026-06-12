@@ -846,6 +846,120 @@ class TestExclusiveStreamStart:
         assert exclusive_stream_start("1700-3") == "1700-4"
 
 
+# --- M1: zero-kernel-change property ---
+
+
+class TestM1ZeroKernelProperty:
+    """Prove that enabling/disabling a strategy is config-only — no TA-agent edit.
+
+    After the M1 kernel refactor, HLTAAgent._initialize() calls build_enabled(config)
+    instead of hardcoding a class list. This test verifies that:
+
+      1. strategies_enabled=[A, B] → _initialize() wires exactly A and B per symbol.
+      2. strategies_enabled=[A] → _initialize() wires only A (B is absent).
+      3. strategies_enabled=[] → _initialize() wires an empty list (no strategies).
+
+    No change to src/agents/hl_ta_agent.py is needed between cases — only the config
+    dict changes. This is the zero-kernel-change criterion.
+    """
+
+    def test_all_four_strategies_enabled_by_default(self, global_config):
+        """The default run_hl config enables all four M1 strategies."""
+        import strategy.plugins  # noqa: F401 — ensures registry is populated
+        from scripts.run_hl import _DEFAULT_STRATEGY_CONFIG  # type: ignore[import]
+
+        enabled = _DEFAULT_STRATEGY_CONFIG.get("strategies_enabled", [])
+        assert set(enabled) == {
+            "hl_trend_continuation",
+            "hl_mean_reversion",
+            "hl_breakout",
+            "hl_v_vorm",
+        }
+
+    def test_config_change_changes_initialized_strategies(self, global_config):
+        """Wiring two setup_ids in config → agent has exactly those two strategies."""
+        import strategy.plugins  # noqa: F401
+        from strategy.base import BaseStrategy, Signal
+        from strategy.registry import register
+        from strategy.meta import StrategyMeta
+
+        # Register two fresh throwaway strategies under unique IDs for this test.
+        for sid in ("hl_zkp_alpha", "hl_zkp_beta"):
+            try:
+                @register(StrategyMeta(
+                    setup_id=sid,
+                    display_name=sid,
+                    family="test",
+                    valid_regimes=("trending",),
+                    capital_pct=0.10,
+                    management_profile_key=sid,
+                ))
+                class _S(BaseStrategy):
+                    def on_bar(self, features: dict) -> Signal | None:
+                        return None
+            except ValueError:
+                pass  # already registered from a prior test run in the same session
+
+        cfg_both = {"strategies_enabled": ["hl_zkp_alpha", "hl_zkp_beta"]}
+        cfg_one = {"strategies_enabled": ["hl_zkp_alpha"]}
+        cfg_none: dict = {}
+
+        client, _ = _redis_client_and_ops()
+        for cfg, expected_count in [(cfg_both, 2), (cfg_one, 1), (cfg_none, 0)]:
+            agent = HLTAAgent(global_config, _hl_config(["BTC"]), client, cfg)
+            agent._initialize()
+            actual = agent._strategies.get("BTC", [])
+            assert len(actual) == expected_count, (
+                f"Config {cfg!r}: expected {expected_count} strategies, got {len(actual)}"
+            )
+
+    def test_adding_strategy_to_config_adds_it_to_agent_without_kernel_edit(
+        self, global_config
+    ):
+        """Zero-kernel proof: enable hl_v_vorm by config → agent uses it; no code change.
+
+        This test captures the exact criterion: before M1 you would have had to edit
+        hl_ta_agent.py to add a strategy. After M1, this test passes with no agent
+        code change — only config['strategies_enabled'] grows by one entry.
+        """
+        import strategy.plugins  # noqa: F401 — registers all four plugins
+
+        # Three strategies (old hardcoded set).
+        cfg_three = {
+            "strategies_enabled": [
+                "hl_trend_continuation",
+                "hl_mean_reversion",
+                "hl_breakout",
+            ]
+        }
+        # Four strategies (V-Vorm added by config alone).
+        cfg_four = {
+            "strategies_enabled": [
+                "hl_trend_continuation",
+                "hl_mean_reversion",
+                "hl_breakout",
+                "hl_v_vorm",
+            ]
+        }
+
+        client, _ = _redis_client_and_ops()
+        agent_three = HLTAAgent(global_config, _hl_config(["BTC"]), client, cfg_three)
+        agent_three._initialize()
+
+        agent_four = HLTAAgent(global_config, _hl_config(["BTC"]), client, cfg_four)
+        agent_four._initialize()
+
+        strats_three = agent_three._strategies["BTC"]
+        strats_four = agent_four._strategies["BTC"]
+
+        assert len(strats_three) == 3
+        assert len(strats_four) == 4
+
+        # The extra strategy is the V-Vorm plugin (no TA-agent edit needed).
+        ids_four = {type(s).__name__ for s in strats_four}
+        assert "VVormStrategy" in ids_four
+
+
 # --- Track boundary ---
 
 
