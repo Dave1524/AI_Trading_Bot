@@ -250,6 +250,15 @@ def hl_bar_close(symbol: str) -> str:
     return f"hl:bar_close:{symbol}"
 
 
+def hl_closed_candles(symbol: str, timeframe: str) -> str:
+    """Sorted set of closed OHLCV bars (score=exchange_ts_ms, member=JSON candle).
+
+    Written by OnlineFeatureEngine on every bar close for 1m/5m/15m.
+    Trimmed to 500 entries. Used by the candle API to avoid REST fallback.
+    """
+    return f"hl:closed_candles:{symbol}:{timeframe}"
+
+
 def hl_kill_switch() -> str:
     """String: '1' = kill switch active (halt trading), '0' = inactive."""
     return "hl:kill_switch"

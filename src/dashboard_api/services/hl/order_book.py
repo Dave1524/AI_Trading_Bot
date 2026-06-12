@@ -20,8 +20,11 @@ from typing import Any
 
 from dashboard_api.hl_remote_info import HLRemoteInfo
 from dashboard_api.services.hl._safe import safe_float, safe_int
-from redis_layer.keys import hl_stream
+from redis_layer.keys import hl_closed_candles, hl_stream
 from redis_layer.operations import RedisOperations
+
+# REST response cache TTL per timeframe (seconds); aligns with one candle interval
+_CACHE_TTL = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
 
 
 def stream_entries(
@@ -36,6 +39,59 @@ def stream_entries(
         return []
 
 
+def _candles_cache_key(symbol: str, timeframe: str) -> str:
+    return f"hl:candles_cache:{symbol}:{timeframe}"
+
+
+def _read_candles_cache(ops: RedisOperations | None, symbol: str, timeframe: str) -> list[dict[str, Any]] | None:
+    if ops is None:
+        return None
+    try:
+        raw = ops.string_get(_candles_cache_key(symbol, timeframe))
+        if raw:
+            return json.loads(raw)
+    except Exception:
+        pass
+    return None
+
+
+def _write_candles_cache(
+    ops: RedisOperations | None,
+    symbol: str,
+    timeframe: str,
+    candles: list[dict[str, Any]],
+) -> None:
+    if ops is None or not candles:
+        return
+    ttl = _CACHE_TTL.get(timeframe, 60)
+    try:
+        ops.string_set(_candles_cache_key(symbol, timeframe), json.dumps(candles), ttl=ttl)
+    except Exception:
+        pass
+
+
+def _load_closed_candles(
+    ops: RedisOperations | None, symbol: str, timeframe: str, limit: int
+) -> list[dict[str, Any]]:
+    """Read closed bars from the per-timeframe sorted set (newest-first rank query)."""
+    if ops is None:
+        return []
+    try:
+        members = ops.sorted_set_rev_range_by_rank(
+            hl_closed_candles(symbol, timeframe), 0, limit - 1, withscores=False
+        )
+    except Exception:
+        return []
+    candles: list[dict[str, Any]] = []
+    for raw in members:
+        try:
+            candles.append(json.loads(raw))
+        except (json.JSONDecodeError, TypeError):
+            continue
+    candles.sort(key=lambda c: c["time"])
+    return candles
+
+
 def load_candles(
     symbol: str,
     timeframe: str,
@@ -43,34 +99,22 @@ def load_candles(
     ops: RedisOperations | None,
     remote: HLRemoteInfo,
 ) -> list[dict[str, Any]]:
-    """OHLCV candles for a timeframe; falls back to REST candleSnapshot when sparse."""
-    candles: list[dict[str, Any]] = []
-    for _, fields in reversed(stream_entries(ops, hl_stream(symbol, "candle"), count=max(limit * 8, 64))):
-        if fields.get("timeframe") != timeframe:
-            continue
-        exchange_ts = safe_int(fields.get("exchange_ts"))
-        open_px = safe_float(fields.get("open"))
-        high_px = safe_float(fields.get("high"))
-        low_px = safe_float(fields.get("low"))
-        close_px = safe_float(fields.get("close"))
-        volume = safe_float(fields.get("volume")) or 0.0
-        if None in (exchange_ts, open_px, high_px, low_px, close_px):
-            continue
-        candles.append(
-            {
-                "time": exchange_ts,
-                "open": open_px,
-                "high": high_px,
-                "low": low_px,
-                "close": close_px,
-                "volume": volume,
-            }
-        )
-    candles = candles[-limit:]
+    """OHLCV candles for a timeframe.
+
+    Priority: closed-bar sorted set → REST cache → REST API (cached on write).
+    The event stream is not used — it is flooded with real-time in-progress bar
+    updates and does not reliably hold historical closed bars.
+    """
+    candles = _load_closed_candles(ops, symbol, timeframe, limit)
     if len(candles) >= min(limit, 20):
         return candles
 
+    cached = _read_candles_cache(ops, symbol, timeframe)
+    if cached:
+        return cached
+
     remote_candles = remote.fetch_candles(symbol, timeframe, limit)
+    _write_candles_cache(ops, symbol, timeframe, remote_candles)
     return remote_candles or candles
 
 

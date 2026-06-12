@@ -106,28 +106,16 @@ def _seed_hl_data(ops: RedisOperations) -> None:
             "side": "BUY",
         },
     )
-    ops.stream_add(
-        "hl:stream:BTC:candle",
+    ops.sorted_set_add(
+        "hl:closed_candles:BTC:5m",
         {
-            "exchange_ts": "1710000000000",
-            "timeframe": "5m",
-            "open": "65100",
-            "high": "65300",
-            "low": "65050",
-            "close": "65250",
-            "volume": "128.4",
+            json.dumps({"time": 1710000000000, "open": 65100.0, "high": 65300.0, "low": 65050.0, "close": 65250.0, "volume": 128.4}): 1710000000000.0,
         },
     )
-    ops.stream_add(
-        "hl:stream:BTC:candle",
+    ops.sorted_set_add(
+        "hl:closed_candles:BTC:1m",
         {
-            "exchange_ts": "1710000300000",
-            "timeframe": "1m",
-            "open": "65200",
-            "high": "65280",
-            "low": "65190",
-            "close": "65250",
-            "volume": "18.4",
+            json.dumps({"time": 1710000300000, "open": 65200.0, "high": 65280.0, "low": 65190.0, "close": 65250.0, "volume": 18.4}): 1710000300000.0,
         },
     )
     sig_ts = int(time.time() * 1000)

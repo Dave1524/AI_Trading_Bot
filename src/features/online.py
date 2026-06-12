@@ -18,8 +18,10 @@ from features.microstructure import depth_at_bps, l2_imbalance, ofi, spread_bps
 from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingEMA, StreamingVWAP
 from market_data.candles import CandleAggregator, ClosedBar
 from market_data.orderbook import OrderBook
-from redis_layer.keys import hl_features
+from redis_layer.keys import hl_closed_candles, hl_features
 from redis_layer.operations import RedisOperations
+
+_CLOSED_CANDLES_MAXLEN = 500
 
 
 class OnlineFeatureEngine:
@@ -169,6 +171,7 @@ class OnlineFeatureEngine:
             self._ta_vals[symbol] = {}
         self._ta_vals[symbol].update(vals)
 
+        self._write_closed_candle(symbol, bar)
         self._write_snapshot(symbol)
 
     def _on_l2book(self, event: L2Book) -> None:
@@ -226,6 +229,20 @@ class OnlineFeatureEngine:
                 indicators["bb"] = StreamingBBands(20)
             self._ta[key] = indicators
         return self._ta[key]
+
+    def _write_closed_candle(self, symbol: str, bar: ClosedBar) -> None:
+        """Persist a closed bar to the per-timeframe sorted set (score = exchange_ts_ms)."""
+        candle = json.dumps({
+            "time": bar.open_ts_ms,
+            "open": bar.open,
+            "high": bar.high,
+            "low": bar.low,
+            "close": bar.close,
+            "volume": bar.volume,
+        })
+        key = hl_closed_candles(symbol, bar.timeframe)
+        self._redis_ops.sorted_set_add(key, {candle: float(bar.open_ts_ms)})
+        self._redis_ops.sorted_set_trim(key, _CLOSED_CANDLES_MAXLEN)
 
     def _write_snapshot(self, symbol: str) -> None:
         """Serialise the current snapshot to Redis."""

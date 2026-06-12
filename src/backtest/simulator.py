@@ -46,6 +46,12 @@ class _NullRedisOps:
     def string_set(self, key: str, value: str, ttl: int | None = None) -> None:
         del key, value, ttl
 
+    def sorted_set_add(self, key: str, mapping: dict) -> None:
+        del key, mapping
+
+    def sorted_set_trim(self, key: str, max_count: int) -> None:
+        del key, max_count
+
 
 class BacktestSimulator:
     """Replay historical events through a strategy and simulate IOC fills."""
