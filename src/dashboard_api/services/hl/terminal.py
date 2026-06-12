@@ -170,6 +170,22 @@ def build_snapshot(
         symbol, display_price or mark_px, open_position, now_ms,
         setup_id=position_meta.get("setupId"), confidence=position_meta.get("confidence"),
     )
+    all_raw = positions.load_all_open_positions(ops)
+    all_positions: dict[str, Any] = {}
+    for sym, raw_rec in all_raw.items():
+        if sym == symbol:
+            if position is not None:
+                all_positions[sym] = position
+        else:
+            sym_feat = status.latest_feature_snapshot(ops, sym)
+            sym_mark = safe_float(sym_feat.get("oracle_px")) or safe_float(sym_feat.get("mark_px"))
+            sym_meta = positions.load_position_meta(ops, raw_rec)
+            shaped = snapshot_views.current_position(
+                sym, sym_mark, raw_rec, now_ms,
+                setup_id=sym_meta.get("setupId"), confidence=sym_meta.get("confidence"),
+            )
+            if shaped is not None:
+                all_positions[sym] = shaped
     today = datetime.datetime.now(datetime.timezone.utc).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
@@ -204,6 +220,7 @@ def build_snapshot(
             "signals": signals,
             "account": account,
             "position": position,
+            "allPositions": all_positions,
             "openOrders": open_orders,
             "eventLog": event_log,
             "chartMarkers": chart_markers,

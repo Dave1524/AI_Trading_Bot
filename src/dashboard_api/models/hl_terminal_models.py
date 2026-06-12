@@ -145,6 +145,7 @@ class HLSnapshotResponse(BaseModel):
     signals: HLSignalSummary
     account: "HLAccountState"
     position: "HLPositionState | None"
+    allPositions: "dict[str, HLPositionState]" = {}
     openOrders: list["HLOpenOrder"]
     eventLog: list[HLEventLogEntry]
     chartMarkers: list[HLChartMarker]

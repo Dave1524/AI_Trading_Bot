@@ -253,6 +253,7 @@ export const hlSnapshotResponseSchema = z.object({
   signals: hlSignalSummarySchema,
   account: hlAccountStateSchema,
   position: hlPositionStateSchema.nullable(),
+  allPositions: z.record(z.string(), hlPositionStateSchema).optional(),
   openOrders: z.array(hlOpenOrderSchema),
   eventLog: z.array(hlEventLogEntrySchema),
   chartMarkers: z.array(hlChartMarkerSchema),

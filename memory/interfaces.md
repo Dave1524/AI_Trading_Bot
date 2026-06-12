@@ -1853,3 +1853,15 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 ## frontend/components/hyperliquid/positionLadder.ts — LadderRungModel additions  [2026-06-12 — Fix: TP ladder visibility]
 - `LadderRungModel` += `isFilled?: boolean` (TP tranche that has already fired — rendered greyed/checkedmark), `isRunner?: boolean` (all TPs exhausted, runner mode active — rendered as RUNNER chip on mark rung)
 - `buildLadderRungs(position)` — now renders per-tranche rungs from `tpTargetsPx` (labels `TP1`/`TP2`/… or `Target` for single TP); sets `isRunner: true` on mark when `tranchesFilled >= targets.length && runnerFraction > 0`
+
+## src/dashboard_api/services/hl/positions.py — all-symbols read  [2026-06-12 — Fix: positions panel lazy load]
+- `load_all_open_positions(ops: RedisOperations | None) → dict[str, dict[str, Any]]` — reads `hl:executor:positions` and returns ALL symbol records; empty dict when ops=None or Redis flat
+
+## src/dashboard_api/models/hl_terminal_models.py — HLSnapshotResponse.allPositions  [2026-06-12 — Fix: positions panel lazy load]
+- `HLSnapshotResponse.allPositions: dict[str, HLPositionState] = {}` — full cross-symbol position map in every snapshot; empty when flat
+
+## frontend/schemas/hyperliquid.ts — allPositions field  [2026-06-12 — Fix: positions panel lazy load]
+- `hlSnapshotResponseSchema` += `allPositions: z.record(z.string(), hlPositionStateSchema).optional()` — full position map; optional for backward compat
+
+## frontend/stores/hyperliquid.ts — applyHyperliquidSnapshot authoritative replace  [2026-06-12 — Fix: positions panel lazy load]
+- `applyHyperliquidSnapshot` — when `snapshot.allPositions` is present, replaces `positionsBySymbol` entirely (authoritative eviction of closed positions); falls back to `mergePosition` for snapshots without the field (legacy compat)

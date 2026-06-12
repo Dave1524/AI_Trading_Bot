@@ -873,3 +873,10 @@ Updated after each session.
 - Files created: `tests/unit/test_position_metrics.py`
 - New interfaces: `managed_fields()` now emits `tpTargetsPx`/`tpFractions`/`tranchesFilled`/`runnerFraction`; `hlPositionStateSchema` +4 TP fields; `LadderRungModel` +`isFilled?`/`isRunner?`
 - Tests added: `tests/unit/test_position_metrics.py::test_fix_managed_fields_includes_tp_ladder`, `::test_fix_managed_fields_runner_mode_target_px_zero`; `frontend/.../positionLadder.test.ts::renders_tp_ladder_with_filled_state`, `::renders_runner_chip_when_all_tranches_filled`
+
+### [2026-06-12] — Fix: TerminalDock positions panel shows only active symbol on load
+- Spec: N/A (diagnosis brief `current.md`, archived as `2026-06-12-fix-positions-all-symbols-on-load.md`)
+- Files modified: `src/dashboard_api/services/hl/positions.py`, `src/dashboard_api/services/hl/terminal.py`, `src/dashboard_api/models/hl_terminal_models.py`, `frontend/schemas/hyperliquid.ts`, `frontend/stores/hyperliquid.ts`, `frontend/stores/hyperliquid.test.ts`
+- Files created: `tests/unit/test_hl_positions.py`
+- New interfaces: `load_all_open_positions(ops)`, `HLSnapshotResponse.allPositions`, `hlSnapshotResponseSchema.allPositions`
+- Tests added: `tests/unit/test_hl_positions.py` (6: load_all_open_positions + build_snapshot.allPositions); `frontend/stores/hyperliquid.test.ts` (+3: allPositions replace, stale eviction, fallback merge)

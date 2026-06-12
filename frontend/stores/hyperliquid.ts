@@ -146,7 +146,11 @@ export function applyHyperliquidSnapshot(snapshot: HLSnapshotResponse) {
     account: snapshot.account,
     position: snapshot.position,
   })
-  useAccountStore.getState().mergePosition(snapshot.symbol, snapshot.position)
+  if (snapshot.allPositions !== undefined) {
+    useAccountStore.setState({ positionsBySymbol: snapshot.allPositions })
+  } else {
+    useAccountStore.getState().mergePosition(snapshot.symbol, snapshot.position)
+  }
   useSignalStore.getState().setSignalState({
     signals: snapshot.signals,
     systemStatus: snapshot.systemStatus,

@@ -26,6 +26,14 @@ def load_open_position(
     return record if isinstance(record, dict) else None
 
 
+def load_all_open_positions(ops: RedisOperations | None) -> dict[str, dict[str, Any]]:
+    """All executor-managed open positions from hl:executor:positions, keyed by symbol."""
+    if ops is None:
+        return {}
+    raw = safe_json(ops.string_get(hl_executor_positions()))
+    return {k: v for k, v in raw.items() if isinstance(v, dict)}
+
+
 def load_position_meta(
     ops: RedisOperations | None, record: dict[str, Any] | None
 ) -> dict[str, Any]:

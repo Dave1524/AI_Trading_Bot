@@ -93,6 +93,20 @@ const snapshot: HLSnapshotResponse = {
   terminalHints: [],
 }
 
+const ethPosition: HLSnapshotResponse['position'] = {
+  symbol: 'ETH',
+  side: 'long',
+  size: 1.0,
+  entryPrice: 3500,
+  markPrice: 3520,
+  unrealizedPnlUsd: 20,
+  unrealizedPnlPct: 0.57,
+  marginUsedUsd: 3520,
+  leverage: 1,
+  lastUpdated: 1710000000001,
+  source: 'hl_executor_positions',
+}
+
 describe('hyperliquid stores', () => {
   afterEach(() => {
     resetHyperliquidStores()
@@ -123,5 +137,43 @@ describe('hyperliquid stores', () => {
     })
     expect(useSignalStore.getState().terminalHints).toHaveLength(1)
     expect(useSignalStore.getState().terminalHints[0]?.kind).toBe('fills_on_other_symbols')
+  })
+
+  it('fix: applyHyperliquidSnapshot with allPositions replaces positionsBySymbol entirely', () => {
+    applyHyperliquidSnapshot({
+      ...snapshot,
+      allPositions: { BTC: snapshot.position!, ETH: ethPosition! },
+    })
+
+    const { positionsBySymbol } = useAccountStore.getState()
+    expect(Object.keys(positionsBySymbol)).toEqual(expect.arrayContaining(['BTC', 'ETH']))
+    expect(positionsBySymbol['ETH']?.symbol).toBe('ETH')
+  })
+
+  it('fix: applyHyperliquidSnapshot with allPositions evicts stale closed position', () => {
+    useAccountStore.setState({
+      positionsBySymbol: { ETH: ethPosition! },
+    })
+
+    applyHyperliquidSnapshot({
+      ...snapshot,
+      allPositions: { BTC: snapshot.position! },
+    })
+
+    const { positionsBySymbol } = useAccountStore.getState()
+    expect('ETH' in positionsBySymbol).toBe(false)
+    expect('BTC' in positionsBySymbol).toBe(true)
+  })
+
+  it('fix: applyHyperliquidSnapshot without allPositions falls back to mergePosition', () => {
+    useAccountStore.setState({
+      positionsBySymbol: { ETH: ethPosition! },
+    })
+
+    applyHyperliquidSnapshot(snapshot)
+
+    const { positionsBySymbol } = useAccountStore.getState()
+    expect('ETH' in positionsBySymbol).toBe(true)
+    expect('BTC' in positionsBySymbol).toBe(true)
   })
 })
