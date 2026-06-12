@@ -104,7 +104,10 @@ describe('DailyPerformanceModal', () => {
     expect(screen.getByRole('columnheader', { name: 'Gross' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Fee' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Net' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'R' })).toBeInTheDocument()
     expect(screen.getByText('+$10.00')).toBeInTheDocument()
+    // R renders on the exit leg, beside the money it belongs to.
+    expect(screen.getByText('+0.50R')).toBeInTheDocument()
   })
 
   it('flags open and incomplete rows in the trades card instead of counting them as losses', () => {

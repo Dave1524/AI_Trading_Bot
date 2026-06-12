@@ -235,3 +235,69 @@ def test_hl_daily_performance_surfaces_fee_flipped_wins(redis_ops, monkeypatch):
     assert summary["losses"] == 1
     assert summary["grossWins"] == 1
     assert summary["grossLosses"] == 0
+
+
+def test_hl_daily_performance_summary_covers_all_rows_beyond_limit(redis_ops, monkeypatch):
+    """The summary must aggregate the WHOLE day even when ?limit= truncates the
+    trades list — the topline is the day, not the newest N rows."""
+    monkeypatch.setattr("dashboard_api.services.hl.performance.get_hl_db", lambda: None)
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+
+    ts = _ams_ms(2026, 6, 12, 9)
+    for i in range(3):
+        redis_ops.hash_set(
+            f"hl:trade_log:hl_BTC_t{i}",
+            {
+                "trade_id": f"hl_BTC_t{i}",
+                "symbol": "BTC",
+                "side": "LONG",
+                "size": "0.1",
+                "fill_px": "65000",
+                "filled_ts": str((ts + i * 60_000) / 1000.0),
+                "exit_ts": str(ts + i * 60_000 + 30_000),
+                "exit_px": "65100",
+                "exit_reason": "target_hit",
+                "fee_usd": "1.0",
+            },
+        )
+
+    data = TestClient(app).get("/api/hl/performance/day?date=2026-06-12&limit=2").json()
+
+    assert len(data["trades"]) == 2
+    assert data["summary"]["trades"] == 3
+    assert data["summary"]["wins"] == 3
+    assert data["summary"]["netPnlUsd"] == pytest.approx(27.0)
+
+
+def test_hl_daily_performance_recovers_tranche_gross_when_price_flat(redis_ops, monkeypatch):
+    """A scale-out trade can close its runner exactly at entry while TP tranches
+    banked profit — realized_r x stop distance x size recovers the gross instead
+    of showing $0 against a nonzero R."""
+    monkeypatch.setattr("dashboard_api.services.hl.performance.get_hl_db", lambda: None)
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+
+    ts = _ams_ms(2026, 6, 12, 12)
+    redis_ops.hash_set(
+        "hl:trade_log:hl_BTC_tranche",
+        {
+            "trade_id": "hl_BTC_tranche",
+            "symbol": "BTC",
+            "side": "LONG",
+            "size": "0.1",
+            "fill_px": "65000",
+            "filled_ts": str(ts / 1000.0),
+            "exit_ts": str(ts + 600_000),
+            "exit_px": "65000",
+            "exit_reason": "ratchet_stop",
+            "realized_r": "0.5",
+            "stop_loss_px": "64870",
+            "fee_usd": "1.0",
+        },
+    )
+
+    data = TestClient(app).get("/api/hl/performance/day?date=2026-06-12").json()
+
+    trade = data["trades"][0]
+    assert trade["grossPnlUsd"] == pytest.approx(6.5)  # 0.5R x 130 pts x 0.1
+    assert data["summary"]["grossWins"] == 1
+    assert data["summary"]["grossPnlUsd"] == pytest.approx(6.5)

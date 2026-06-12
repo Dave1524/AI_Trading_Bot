@@ -120,13 +120,14 @@ function PerformanceBody({ data }: { data: HLDailyPerformanceResponse }) {
           <table className="w-full table-fixed border-separate border-spacing-0 text-left text-[11px]">
             <colgroup>
               <col className="w-[8.5%]" />
-              <col className="w-[24%]" />
-              <col className="w-[9%]" />
-              <col className="w-[8.5%]" />
-              <col className="w-[12%]" />
+              <col className="w-[20%]" />
+              <col className="w-[8%]" />
+              <col className="w-[8%]" />
+              <col className="w-[11.5%]" />
               <col className="w-[9%]" />
               <col className="w-[8%]" />
               <col className="w-[9%]" />
+              <col className="w-[6%]" />
               <col className="w-[12%]" />
             </colgroup>
             <thead className="sticky top-[41px] z-10 bg-[var(--color-surface-2)] text-[var(--color-text-faint)]">
@@ -139,6 +140,7 @@ function PerformanceBody({ data }: { data: HLDailyPerformanceResponse }) {
                 <Th>Gross</Th>
                 <Th>Fee</Th>
                 <Th>Net</Th>
+                <Th>R</Th>
                 <Th>Source</Th>
               </tr>
             </thead>
@@ -173,6 +175,13 @@ function renderTradeRows(trade: HLPerformanceTrade) {
           {formatSignedUsd(leg.netPnlUsd)}
         </span>
       </Td>
+      <Td>
+        {leg.kind === 'exit' ? (
+          <span className="font-mono">{formatSignedR(trade.realizedR)}</span>
+        ) : (
+          '—'
+        )}
+      </Td>
       <Td><SourceBadge source={leg.source} /></Td>
     </tr>
   ))
@@ -185,7 +194,7 @@ function TradeCell({ trade }: { trade: HLPerformanceTrade }) {
         {trade.tradeId}
       </div>
       <div className="mt-0.5 truncate text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-faint)]">
-        {trade.symbol} · {trade.side} · {trade.exitReason ?? trade.status} · {formatSignedR(trade.realizedR)}
+        {trade.symbol} · {trade.side} · {trade.exitReason ?? trade.status}
       </div>
     </div>
   )

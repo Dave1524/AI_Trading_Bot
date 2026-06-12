@@ -108,8 +108,10 @@ def get_daily_performance(
     rows = _merged_rows(ops, start_ms, end_ms)
     trades = [_trade_from_row(row) for row in rows]
     trades.sort(key=lambda trade: int(trade["exitTs"] or trade["entryTs"]), reverse=True)
-    trades = trades[:limit]
+    # Summarize the WHOLE day before truncating — the list shows the newest
+    # rows, but the topline must never silently drop the morning's trades.
     summary = _summary(trades)
+    trades = trades[:limit]
     return HLDailyPerformanceResponse.model_validate(
         {
             "date": day.isoformat(),
@@ -179,6 +181,8 @@ def _trade_from_row(row: dict[str, Any]) -> dict[str, Any]:
         gross = _signed_pnl(side, entry_px, exit_px, size)
     if gross is None:
         gross = _optional_float(row.get("pnl_usd")) or 0.0
+    if gross == 0.0:
+        gross = _tranche_gross_from_r(row, entry_px, size)
     fee = _optional_float(row.get("fee_usd"))
     if fee is None:
         fee = _estimated_fees(entry_px, exit_px, size)
@@ -328,6 +332,18 @@ def _estimated_fees(entry_px: float, exit_px: float | None, size: float) -> floa
     if exit_px is None:
         return entry_fee
     return entry_fee + abs(exit_px * size) * _DEFAULT_EXIT_FEE_BPS / _BPS
+
+
+def _tranche_gross_from_r(row: dict[str, Any], entry_px: float, size: float) -> float:
+    """A scale-out trade can close its runner exactly at entry (price-flat final
+    exit) while earlier TP tranches banked profit. The log's realized_r already
+    blends all tranches, so R x stop-distance x size recovers the gross that the
+    entry-vs-exit price difference cannot see. Returns 0.0 when unrecoverable."""
+    realized_r = _optional_float(row.get("realized_r"))
+    stop_px = _optional_float(row.get("stop_loss_px"))
+    if not realized_r or not stop_px or stop_px <= 0:
+        return 0.0
+    return realized_r * abs(entry_px - stop_px) * size
 
 
 def _signed_pnl(side: str, entry_px: float, exit_px: float, size: float) -> float:
