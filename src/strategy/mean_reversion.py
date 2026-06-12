@@ -14,11 +14,23 @@ from __future__ import annotations
 
 from domain.types import Side
 from strategy.base import BaseStrategy, Signal
+from strategy.meta import StrategyMeta
 from strategy.regimes import RegimeFilter
+from strategy.registry import register
 
 SETUP_ID = "hl_mean_reversion"
 
+_META = StrategyMeta(
+    setup_id=SETUP_ID,
+    display_name="Mean Reversion",
+    family="meanrev",
+    valid_regimes=("ranging",),
+    capital_pct=0.30,
+    management_profile_key=SETUP_ID,
+)
 
+
+@register(_META)
 class MeanReversionStrategy(BaseStrategy):
     """Mean reversion: VWAP-deviation + exhaustion proxy.
 
@@ -99,6 +111,7 @@ class MeanReversionStrategy(BaseStrategy):
         if candidate_side == Side.SHORT and imbalance >= -self._imbalance_min:
             return None
 
+        direction = "above" if candidate_side == Side.SHORT else "below"
         return Signal(
             symbol=features.get("symbol", ""),
             side=candidate_side,
@@ -106,6 +119,10 @@ class MeanReversionStrategy(BaseStrategy):
             confidence=self._confidence,
             setup_id=SETUP_ID,
             management_profile=self.management_profile_for(SETUP_ID),
+            rationale=(
+                f"Mean reversion {candidate_side.value}: price {round(deviation_bps, 1)} bps "
+                f"{direction} VWAP, range regime, imbalance {round(imbalance, 3)}"
+            ),
             metadata={
                 "oracle_px": current_px,
                 "vwap_1m": vwap_1m,
