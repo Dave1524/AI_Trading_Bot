@@ -86,7 +86,19 @@ class HLSignalSource:
             )
 
     def get_signals(self) -> list[UnifiedSignal]:
-        """Read new signal entries from all symbol streams since last call."""
+        """Read new signal entries from all symbol streams since last call.
+
+        M1 forward-compatibility note: strategies now write ``stop_px``,
+        ``targets``, and ``rationale`` into the ``hl:signals:{symbol}`` stream
+        (see ``strategy.base.publish_signal``). This parser deliberately ignores
+        those fields — ``UnifiedSignal`` does not yet carry them and the risk
+        agent computes its own stop/target plan via ATR+regime
+        (``_compute_stop_plan`` / ``_compute_target_plan`` in
+        ``risk.hl_risk_agent``). The stream fields are the *forward-compatible
+        wire contract*: they are present on the wire so the next milestone can
+        add ``stop_px``/``targets`` to ``UnifiedSignal`` and have this parser
+        surface them without any strategy-side change.
+        """
         signals: list[UnifiedSignal] = []
         for symbol in self._symbols:
             last_id = self._last_ids[symbol]
