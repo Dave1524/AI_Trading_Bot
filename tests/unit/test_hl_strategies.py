@@ -17,8 +17,12 @@ from domain.types import Side
 from redis_layer.keys import hl_signals
 from strategy.base import Signal, publish_signal
 from strategy.breakout import BreakoutStrategy
+from strategy.mean_reversion import SETUP_ID as MR_SETUP_ID
 from strategy.mean_reversion import MeanReversionStrategy
+from strategy.meta import StrategyMeta
 from strategy.regimes import RegimeFilter
+from strategy.registry import get, get_meta
+from strategy.trend import SETUP_ID as TREND_SETUP_ID
 from strategy.trend import TrendContinuationStrategy
 
 
@@ -211,6 +215,130 @@ class TestTrendContinuationStrategy:
 
 
 # ---------------------------------------------------------------------------
+# TrendContinuationStrategy — M1 meta + registration tests
+# ---------------------------------------------------------------------------
+
+class TestTrendContinuationStrategyM1:
+    """M1 contract: StrategyMeta declaration, @register, and trade-intent fields."""
+
+    def test_trend_is_registered(self):
+        """@register wires TrendContinuationStrategy under its setup_id."""
+        import strategy.plugins  # noqa: F401 — triggers discovery side-effects
+
+        assert get(TREND_SETUP_ID) is TrendContinuationStrategy
+
+    def test_trend_meta_is_strategy_meta(self):
+        import strategy.plugins  # noqa: F401
+
+        assert isinstance(get_meta(TREND_SETUP_ID), StrategyMeta)
+
+    def test_trend_meta_family_is_trend(self):
+        import strategy.plugins  # noqa: F401
+
+        assert get_meta(TREND_SETUP_ID).family == "trend"
+
+    def test_trend_meta_valid_regimes_contains_trending(self):
+        import strategy.plugins  # noqa: F401
+
+        assert "trending" in get_meta(TREND_SETUP_ID).valid_regimes
+
+    def test_trend_meta_capital_pct_in_range(self):
+        import strategy.plugins  # noqa: F401
+
+        pct = get_meta(TREND_SETUP_ID).capital_pct
+        assert 0.0 < pct <= 1.0
+
+    def test_trend_meta_management_profile_key_matches_setup_id(self):
+        import strategy.plugins  # noqa: F401
+
+        assert get_meta(TREND_SETUP_ID).management_profile_key == TREND_SETUP_ID
+
+    def test_long_signal_carries_rationale(self):
+        """M1: LONG signal has a non-empty rationale string."""
+        s = _make_trend_strategy()
+        result = s.on_bar(make_features(
+            adx_1m=30.0,
+            ema9_5m=200.0,
+            ema21_5m=190.0,
+            l2_imbalance=0.3,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.rationale
+        assert "bullish" in result.rationale
+
+    def test_short_signal_carries_rationale(self):
+        """M1: SHORT signal has a non-empty rationale string."""
+        s = _make_trend_strategy()
+        result = s.on_bar(make_features(
+            adx_1m=30.0,
+            ema9_5m=180.0,
+            ema21_5m=190.0,
+            l2_imbalance=-0.3,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.rationale
+        assert "bearish" in result.rationale
+
+    def test_stop_px_is_none(self):
+        """TrendContinuation does not compute an invalidation price; stop_px stays None."""
+        s = _make_trend_strategy()
+        result = s.on_bar(make_features(
+            adx_1m=30.0,
+            ema9_5m=200.0,
+            ema21_5m=190.0,
+            l2_imbalance=0.3,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.stop_px is None
+
+    def test_targets_is_empty(self):
+        """TrendContinuation does not compute TP targets; targets stays []."""
+        s = _make_trend_strategy()
+        result = s.on_bar(make_features(
+            adx_1m=30.0,
+            ema9_5m=200.0,
+            ema21_5m=190.0,
+            l2_imbalance=0.3,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.targets == []
+
+    def test_behavior_preserved_long(self):
+        """Behavior-preservation: same fixture as existing test yields same side/setup_id."""
+        s = _make_trend_strategy()
+        result = s.on_bar(make_features(
+            adx_1m=30.0,
+            ema9_5m=200.0,
+            ema21_5m=190.0,
+            l2_imbalance=0.3,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.side == Side.LONG
+        assert result.setup_id == TREND_SETUP_ID
+        assert result.confidence == pytest.approx(0.65)
+
+    def test_behavior_preserved_short(self):
+        """Behavior-preservation: bearish cross still yields SHORT unchanged."""
+        s = _make_trend_strategy()
+        result = s.on_bar(make_features(
+            adx_1m=30.0,
+            ema9_5m=180.0,
+            ema21_5m=190.0,
+            l2_imbalance=-0.3,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.side == Side.SHORT
+        assert result.setup_id == TREND_SETUP_ID
+        assert result.confidence == pytest.approx(0.65)
+
+
+# ---------------------------------------------------------------------------
 # MeanReversionStrategy tests
 # ---------------------------------------------------------------------------
 
@@ -295,6 +423,131 @@ class TestMeanReversionStrategy:
         ))
         assert result is not None
         assert "deviation_bps" in result.metadata
+
+
+# ---------------------------------------------------------------------------
+# MeanReversionStrategy meta + registration (M1 contract)
+# ---------------------------------------------------------------------------
+
+class TestMeanReversionStrategyMeta:
+
+    def test_registered_under_setup_id(self):
+        """Importing strategy.mean_reversion registers MeanReversionStrategy."""
+        import strategy.mean_reversion  # noqa: F401 — triggers registration as a side effect
+        assert get(MR_SETUP_ID) is MeanReversionStrategy
+
+    def test_meta_is_strategy_meta_instance(self):
+        assert isinstance(get_meta(MR_SETUP_ID), StrategyMeta)
+
+    def test_meta_family_is_meanrev(self):
+        assert get_meta(MR_SETUP_ID).family == "meanrev"
+
+    def test_meta_setup_id_matches_constant(self):
+        assert get_meta(MR_SETUP_ID).setup_id == MR_SETUP_ID
+
+    def test_meta_valid_regimes_contains_ranging(self):
+        assert "ranging" in get_meta(MR_SETUP_ID).valid_regimes
+
+    def test_meta_management_profile_key_matches_setup_id(self):
+        assert get_meta(MR_SETUP_ID).management_profile_key == MR_SETUP_ID
+
+    def test_meta_capital_pct_is_float_in_range(self):
+        capital_pct = get_meta(MR_SETUP_ID).capital_pct
+        assert 0.0 < capital_pct <= 1.0
+
+    def test_meta_attached_to_class(self):
+        """@register attaches the StrategyMeta to the class as cls.meta."""
+        assert hasattr(MeanReversionStrategy, "meta")
+        assert MeanReversionStrategy.meta.setup_id == MR_SETUP_ID  # type: ignore[attr-defined]
+
+    def test_behavior_preservation_long(self):
+        """Migrated class produces identical LONG signal to the pre-migration fixture."""
+        s = MeanReversionStrategy({})
+        vwap = 30_000.0
+        atr = 100.0
+        result = s.on_bar(make_features(
+            adx_1m=15.0,
+            oracle_px=vwap - 2.0 * atr,
+            vwap_1m=vwap,
+            atr_1m=atr,
+            l2_imbalance=0.2,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.side == Side.LONG
+        assert result.setup_id == MR_SETUP_ID
+        assert result.confidence == pytest.approx(0.60)
+
+    def test_behavior_preservation_short(self):
+        """Migrated class produces identical SHORT signal to the pre-migration fixture."""
+        s = MeanReversionStrategy({})
+        vwap = 30_000.0
+        atr = 100.0
+        result = s.on_bar(make_features(
+            adx_1m=15.0,
+            oracle_px=vwap + 2.0 * atr,
+            vwap_1m=vwap,
+            atr_1m=atr,
+            l2_imbalance=-0.2,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.side == Side.SHORT
+        assert result.setup_id == MR_SETUP_ID
+        assert result.confidence == pytest.approx(0.60)
+
+    def test_rationale_populated_on_long(self):
+        """Signal.rationale is a non-empty string on a LONG mean-reversion signal."""
+        s = MeanReversionStrategy({})
+        vwap = 30_000.0
+        atr = 100.0
+        result = s.on_bar(make_features(
+            adx_1m=15.0,
+            oracle_px=vwap - 2.0 * atr,
+            vwap_1m=vwap,
+            atr_1m=atr,
+            l2_imbalance=0.2,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert isinstance(result.rationale, str)
+        assert result.rationale != ""
+        assert "LONG" in result.rationale
+
+    def test_rationale_populated_on_short(self):
+        """Signal.rationale is a non-empty string on a SHORT mean-reversion signal."""
+        s = MeanReversionStrategy({})
+        vwap = 30_000.0
+        atr = 100.0
+        result = s.on_bar(make_features(
+            adx_1m=15.0,
+            oracle_px=vwap + 2.0 * atr,
+            vwap_1m=vwap,
+            atr_1m=atr,
+            l2_imbalance=-0.2,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert isinstance(result.rationale, str)
+        assert result.rationale != ""
+        assert "SHORT" in result.rationale
+
+    def test_no_stop_px_or_targets_set(self):
+        """stop_px and targets stay unset — risk agent owns them for this strategy."""
+        s = MeanReversionStrategy({})
+        vwap = 30_000.0
+        atr = 100.0
+        result = s.on_bar(make_features(
+            adx_1m=15.0,
+            oracle_px=vwap - 2.0 * atr,
+            vwap_1m=vwap,
+            atr_1m=atr,
+            l2_imbalance=0.2,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.stop_px is None
+        assert result.targets == []
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +646,106 @@ class TestBreakoutStrategy:
             l2_imbalance=0.2,
         ))
         assert result is not None
+
+    def test_rationale_populated(self):
+        """Signal.rationale is a non-empty string after migration."""
+        s = _make_breakout_strategy()
+        _warmup_breakout(s, n=20, atr_val=2.0)
+        result = s.on_bar(make_features(
+            atr_5m=1.0,
+            spread_bps=5.0,
+            l2_imbalance=0.2,
+        ))
+        assert result is not None
+        assert isinstance(result.rationale, str)
+        assert result.rationale != ""
+
+    def test_rationale_includes_direction(self):
+        """Rationale text reflects the actual direction."""
+        s = _make_breakout_strategy()
+        _warmup_breakout(s, n=20, atr_val=2.0)
+        long_result = s.on_bar(make_features(atr_5m=1.0, spread_bps=5.0, l2_imbalance=0.3))
+        assert long_result is not None
+        assert "LONG" in long_result.rationale
+
+        s2 = _make_breakout_strategy()
+        _warmup_breakout(s2, n=20, atr_val=2.0)
+        short_result = s2.on_bar(make_features(atr_5m=1.0, spread_bps=5.0, l2_imbalance=-0.3))
+        assert short_result is not None
+        assert "SHORT" in short_result.rationale
+
+
+# ---------------------------------------------------------------------------
+# BreakoutStrategy meta + registration (M1 contract)
+# ---------------------------------------------------------------------------
+
+class TestBreakoutStrategyMeta:
+
+    def test_registered_under_setup_id(self):
+        """Importing strategy.plugins registers BreakoutStrategy under its SETUP_ID."""
+        import strategy.plugins  # noqa: F401 — triggers registration as a side effect
+        from strategy.registry import get
+        from strategy.breakout import SETUP_ID, BreakoutStrategy
+        assert get(SETUP_ID) is BreakoutStrategy
+
+    def test_meta_family_is_breakout(self):
+        import strategy.plugins  # noqa: F401
+        from strategy.registry import get_meta
+        from strategy.breakout import SETUP_ID
+        assert get_meta(SETUP_ID).family == "breakout"
+
+    def test_meta_valid_regimes_contains_volatile(self):
+        import strategy.plugins  # noqa: F401
+        from strategy.registry import get_meta
+        from strategy.breakout import SETUP_ID
+        assert "volatile" in get_meta(SETUP_ID).valid_regimes
+
+    def test_meta_management_profile_key_matches_setup_id(self):
+        import strategy.plugins  # noqa: F401
+        from strategy.registry import get_meta
+        from strategy.breakout import SETUP_ID
+        assert get_meta(SETUP_ID).management_profile_key == SETUP_ID
+
+    def test_meta_capital_pct_is_float_in_range(self):
+        import strategy.plugins  # noqa: F401
+        from strategy.registry import get_meta
+        from strategy.breakout import SETUP_ID
+        capital_pct = get_meta(SETUP_ID).capital_pct
+        assert 0.0 < capital_pct <= 1.0
+
+    def test_meta_attached_to_class(self):
+        """@register attaches the StrategyMeta to the class as cls.meta."""
+        from strategy.breakout import BreakoutStrategy, SETUP_ID
+        assert hasattr(BreakoutStrategy, "meta")
+        assert BreakoutStrategy.meta.setup_id == SETUP_ID  # type: ignore[attr-defined]
+
+    def test_behavior_preservation_long(self):
+        """Migrated class produces the same LONG signal as the pre-migration fixture."""
+        s = BreakoutStrategy({})
+        _warmup_breakout(s, n=20, atr_val=2.0)
+        result = s.on_bar(make_features(
+            atr_5m=1.0,
+            spread_bps=5.0,
+            l2_imbalance=0.3,
+        ))
+        assert result is not None
+        assert result.side == Side.LONG
+        assert result.setup_id == "hl_breakout"
+        assert result.confidence == pytest.approx(0.62)
+
+    def test_behavior_preservation_short(self):
+        """Migrated class produces the same SHORT signal as the pre-migration fixture."""
+        s = BreakoutStrategy({})
+        _warmup_breakout(s, n=20, atr_val=2.0)
+        result = s.on_bar(make_features(
+            atr_5m=1.0,
+            spread_bps=5.0,
+            l2_imbalance=-0.3,
+        ))
+        assert result is not None
+        assert result.side == Side.SHORT
+        assert result.setup_id == "hl_breakout"
+        assert result.confidence == pytest.approx(0.62)
 
 
 # ---------------------------------------------------------------------------

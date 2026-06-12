@@ -16,11 +16,26 @@ from collections import deque
 
 from domain.types import Side
 from strategy.base import BaseStrategy, Signal
+from strategy.meta import StrategyMeta
 from strategy.regimes import RegimeFilter
+from strategy.registry import register
 
 SETUP_ID = "hl_breakout"
 
+_META = StrategyMeta(
+    setup_id=SETUP_ID,
+    display_name="Breakout (ATR compression + range break)",
+    family="breakout",
+    # Breakout / volatility expansion works best in volatile regimes where price
+    # coils then expands; also eligible when the regime is unknown (None filtering
+    # is the caller's responsibility).
+    valid_regimes=("volatile",),
+    capital_pct=0.30,
+    management_profile_key=SETUP_ID,
+)
 
+
+@register(_META)
 class BreakoutStrategy(BaseStrategy):
     """Breakout / volatility expansion: ATR compression + range break.
 
@@ -97,6 +112,7 @@ class BreakoutStrategy(BaseStrategy):
         else:
             return None  # imbalance too neutral — no directional conviction
 
+        direction = "LONG" if side == Side.LONG else "SHORT"
         return Signal(
             symbol=features.get("symbol", ""),
             side=side,
@@ -104,6 +120,11 @@ class BreakoutStrategy(BaseStrategy):
             confidence=self._confidence,
             setup_id=SETUP_ID,
             management_profile=self.management_profile_for(SETUP_ID),
+            rationale=(
+                f"Breakout {direction}: ATR compression {round(compression_pct, 3)}"
+                f" < {self._compression_ratio}, spread {spread:.1f}bps,"
+                f" imbalance {imbalance:.3f}"
+            ),
             metadata={
                 "atr_5m": atr_5m,
                 "rolling_mean_atr": round(rolling_mean, 6),

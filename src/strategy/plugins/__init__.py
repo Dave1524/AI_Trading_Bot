@@ -19,3 +19,6 @@ Nothing else — no central strategy list, no kernel change.
 from __future__ import annotations
 
 from strategy.plugins import v_vorm  # noqa: F401
+from strategy import breakout  # noqa: F401
+from strategy import mean_reversion  # noqa: F401
+from strategy import trend  # noqa: F401
