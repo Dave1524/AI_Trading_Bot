@@ -7,6 +7,8 @@ import { FooterStatusBar } from '../components/hyperliquid/FooterStatusBar'
 import { MobilePanelNav } from '../components/hyperliquid/MobilePanelNav'
 import { OrderTicketPanel } from '../components/hyperliquid/OrderTicketPanel'
 import { PositionCommandCenter } from '../components/hyperliquid/PositionCommandCenter'
+import { PortfolioStatsRibbon } from '../components/hyperliquid/PortfolioStatsRibbon'
+import { StrategyLeaderboardPanel } from '../components/hyperliquid/StrategyLeaderboardPanel'
 import { SystemRibbon } from '../components/hyperliquid/SystemRibbon'
 import { TerminalDock } from '../components/hyperliquid/TerminalDock'
 import { TerminalHeader } from '../components/hyperliquid/TerminalHeader'
@@ -14,6 +16,7 @@ import { useFundingCountdown } from '../hooks/useFundingCountdown'
 import { useHLDailyPerformance } from '../hooks/useHLDailyPerformance'
 import { useHLBootstrap } from '../hooks/useHLBootstrap'
 import { useHLCandles } from '../hooks/useHLCandles'
+import { useHLScorecard } from '../hooks/useHLScorecard'
 import { useHLStream } from '../hooks/useHLStream'
 import { useHaltReset } from '../hooks/useHaltReset'
 import { useManualIntents } from '../hooks/useManualIntents'
@@ -48,6 +51,7 @@ export function HyperliquidTerminalView() {
   useHLStream(session.selectedSymbol)
   const fundingCountdown = useFundingCountdown()
   const dailyPerformance = useHLDailyPerformance()
+  const scorecard = useHLScorecard()
 
   const liveMode = topBar?.mode === 'live'
   const halted = !!systemStatus?.halted
@@ -74,6 +78,11 @@ export function HyperliquidTerminalView() {
         automationStatus={systemStatus?.automationStatus ?? 'loading'}
         connection={session.connection}
         fundingCountdown={fundingCountdown}
+      />
+
+      <PortfolioStatsRibbon
+        systemStatus={systemStatus}
+        netPnlUsd={dailyPerformance.data?.summary.netPnlUsd ?? null}
       />
 
       <SystemRibbon
@@ -123,6 +132,11 @@ export function HyperliquidTerminalView() {
                 liveMode={liveMode}
                 disabled={disableOrders}
                 onSubmit={() => void ticket.submitOrder()}
+              />
+              <StrategyLeaderboardPanel
+                data={scorecard.data}
+                loading={scorecard.loading}
+                error={scorecard.error}
               />
             </>
           )}

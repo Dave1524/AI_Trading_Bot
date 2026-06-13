@@ -86,6 +86,18 @@ export const hlSignalMetricsSchema = z.object({
   executionQueue: z.number(),
 })
 
+// M2.3-UI: per-condition leaf published on hl:signals when a signal fires.
+// Mirrors HLConditionCheck (hl_terminal_models.py) 1:1.
+// name/computed/target/met — the operator sees thresholds + computed values at
+// entry; on a fired signal every met is true. Optional float fields use nullish
+// so a missing value (e.g. boolean gates with no numeric threshold) still parses.
+export const hlConditionCheckSchema = z.object({
+  name: z.string(),
+  computed: z.number().nullish(),
+  target: z.number().nullish(),
+  met: z.boolean(),
+})
+
 export const hlSignalSummarySchema = z.object({
   setupId: z.string().nullable(),
   side: z.string().nullable(),
@@ -99,6 +111,10 @@ export const hlSignalSummarySchema = z.object({
   lastRejectReason: z.string().nullish(),
   lastRejectConfidence: z.number().nullish(),
   lastRejectTsMs: z.number().nullish(),
+  // M2.3-UI: entry condition diagnostics from the latest fired signal.
+  // Absent when the stream entry carries no entry_conditions field (back-compat).
+  // [] when the backend produced an empty list; populated list when conditions present.
+  entryConditions: z.array(hlConditionCheckSchema).nullish(),
 })
 
 export const hlPositionStateSchema = z.object({
@@ -398,6 +414,8 @@ export type HLOrderBookLevel = z.infer<typeof hlOrderBookLevelSchema>
 export type HLOrderBook = z.infer<typeof hlOrderBookSchema>
 export type HLRecentTrade = z.infer<typeof hlRecentTradeSchema>
 export type HLSignalMetrics = z.infer<typeof hlSignalMetricsSchema>
+// M2.3-UI — per-condition diagnostic leaf (check/x icon, computed vs target)
+export type HLConditionCheck = z.infer<typeof hlConditionCheckSchema>
 export type HLSignalSummary = z.infer<typeof hlSignalSummarySchema>
 export type HLPositionState = z.infer<typeof hlPositionStateSchema>
 export type HLOpenOrder = z.infer<typeof hlOpenOrderSchema>
@@ -421,3 +439,45 @@ export type HLPerformanceTrade = z.infer<typeof hlPerformanceTradeSchema>
 export type HLDailyPerformanceResponse = z.infer<typeof hlDailyPerformanceResponseSchema>
 export type HLIntentHandle = z.infer<typeof hlIntentHandleSchema>
 export type HLIntentAck = z.infer<typeof hlIntentAckSchema>
+
+// ---------------------------------------------------------------------------
+// M2.1 Scorecard — mirrors Pydantic ScorecardRow / ScorecardResponse exactly.
+// snake_case field names match the SQLite aggregation rows 1:1 (no alias
+// config on the server side). ``variant='live'`` = the main paper-execution
+// path (NOT real money); only other value is 'shadow_trail'.
+// ---------------------------------------------------------------------------
+
+export const hlScorecardRowSchema = z.object({
+  setup_id: z.string(),
+  regime: z.string(), // 'TRENDING' | 'RANGE' | 'VOLATILE' | 'unknown'
+  // pillar 1 — risk per trade
+  avg_risk_pct: z.number(),
+  avg_risk_usd: z.number(),
+  // pillar 2 — win rate
+  win_rate: z.number(),
+  // pillar 3 — risk:reward
+  avg_win_R: z.number(),
+  avg_loss_R: z.number(),
+  rr_ratio: z.number(),
+  avg_mae_R: z.number(),
+  avg_mfe_R: z.number(),
+  // pillar 4 — sample size
+  count: z.number().int(),
+  // ComputedMetrics block (off-critical-path, from ordered realized_R series)
+  equity_R: z.number(),
+  avg_realized_R: z.number(),
+  sharpe: z.number(),
+  sortino: z.number(),
+  maxdd: z.number(),
+  risk_score: z.number(),
+})
+
+export const hlScorecardResponseSchema = z.object({
+  rows: z.array(hlScorecardRowSchema),
+  total_trades: z.number().int(),
+  since_ts: z.number().int().nullable(),
+  variant: z.string(),
+})
+
+export type HLScorecardRow = z.infer<typeof hlScorecardRowSchema>
+export type HLScorecardResponse = z.infer<typeof hlScorecardResponseSchema>

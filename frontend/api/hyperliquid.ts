@@ -10,6 +10,7 @@ import {
   hlOpenOrdersResponseSchema,
   hlOpenOrderSchema,
   hlResetHaltResponseSchema,
+  hlScorecardResponseSchema,
   hlSnapshotResponseSchema,
 } from '../schemas/hyperliquid'
 import type {
@@ -68,6 +69,20 @@ export const adjustHLTarget = (symbol: string, targetPx: number) =>
 
 export const getHLIntentAck = (symbol: string) =>
   apiGet(`/hl/positions/${symbol}/intent-ack`, hlIntentAckSchema)
+
+/**
+ * GET /hl/scorecard — M2.1 strategy scorecard.
+ * Returns one ScorecardRow per (setup_id, regime) for ``variant='live'``
+ * (main paper-execution path). Pass sinceTs to scope to the current paper
+ * session and avoid R-unit cutover distortion (pre-2026-06-12 rows have
+ * ~10x understated realized_R).
+ */
+export const getHLScorecard = (sinceTs?: number) => {
+  const params = new URLSearchParams()
+  if (sinceTs !== undefined) params.set('since_ts', String(sinceTs))
+  const query = params.toString()
+  return apiGet(`/hl/scorecard${query ? `?${query}` : ''}`, hlScorecardResponseSchema)
+}
 
 export function createHLStream(
   symbol: string,
