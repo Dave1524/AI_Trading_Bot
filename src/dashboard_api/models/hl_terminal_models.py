@@ -55,6 +55,21 @@ class HLSignalMetrics(BaseModel):
     executionQueue: int
 
 
+class HLConditionCheck(BaseModel):
+    """One entry-condition leaf (M2.3) surfaced from the hl:signals stream.
+
+    Mirrors strategy.base.ConditionStatus 1:1 — the operator sees, per leaf, the
+    value the strategy observed (computed), the live threshold it was compared
+    against (target), and whether it passed (met). On a fired signal every leaf
+    is met=True; the field becomes a near-miss tool once the follow-up lands.
+    """
+
+    name: str
+    computed: float | None = None
+    target: float | None = None
+    met: bool
+
+
 class HLSignalSummary(BaseModel):
     setupId: str | None
     side: str | None
@@ -68,6 +83,11 @@ class HLSignalSummary(BaseModel):
     lastRejectReason: str | None = None
     lastRejectConfidence: float | None = None
     lastRejectTsMs: int | None = None
+    # M2.3 — per-condition diagnostics from the latest signal. None when the
+    # stream entry carries no entry_conditions field (back-compat); [] when the
+    # field is present but malformed (fail-safe, never 500). Optional + default
+    # None → flows through /hl/bootstrap and the SSE snapshot automatically.
+    entryConditions: list[HLConditionCheck] | None = None
 
 
 class HLEventLogEntry(BaseModel):
