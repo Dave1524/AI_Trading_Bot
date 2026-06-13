@@ -1,6 +1,6 @@
-"""M1 — V-Vorm (DoopieCash APA sharp-reversal) — first book plugin.
+"""M1 — V-Reversal (DoopieCash APA sharp-reversal) — first book plugin.
 
-V-Vorm trades the snap-back out of a sharp V (inverted V for shorts). It is
+V-Reversal trades the snap-back out of a sharp V (inverted V for shorts). It is
 registered through the strategy registry (zero kernel changes to add it) and
 expresses the APA confirmation checklist with the M1 condition vocabulary:
 
@@ -19,7 +19,7 @@ import pytest
 
 from domain.types import Side
 from strategy.meta import StrategyMeta
-from strategy.plugins.v_vorm import SETUP_ID, VVormStrategy
+from strategy.plugins.v_reversal import SETUP_ID, VReversalStrategy
 from strategy.registry import get, get_meta
 
 from tests.unit.test_hl_strategies import make_features
@@ -27,8 +27,8 @@ from tests.unit.test_hl_strategies import make_features
 
 def _config(**overrides) -> dict:
     base = {
-        "v_vorm_impulse_candles": 3,
-        "v_vorm_descent_candles": 3,
+        "v_reversal_impulse_candles": 3,
+        "v_reversal_descent_candles": 3,
         "confidence": 0.62,
         "default_size": 1.0,
         "spread_bps_lockout": 20.0,
@@ -39,7 +39,7 @@ def _config(**overrides) -> dict:
     return base
 
 
-def _feed(strategy: VVormStrategy, closes: list[float], **feature_overrides):
+def _feed(strategy: VReversalStrategy, closes: list[float], **feature_overrides):
     """Feed a close series bar-by-bar; return the LAST on_bar result.
 
     Each bar sets mark_px to the close and supplies a non-locked-out, trend-aligned
@@ -68,11 +68,11 @@ def _feed(strategy: VVormStrategy, closes: list[float], **feature_overrides):
 # Registration (zero-kernel-change criterion)
 # ---------------------------------------------------------------------------
 
-def test_v_vorm_is_registered():
-    assert get(SETUP_ID) is VVormStrategy
+def test_v_reversal_is_registered():
+    assert get(SETUP_ID) is VReversalStrategy
 
 
-def test_v_vorm_meta_declares_apa_family():
+def test_v_reversal_meta_declares_apa_family():
     meta = get_meta(SETUP_ID)
     assert isinstance(meta, StrategyMeta)
     assert meta.family == "apa"
@@ -85,13 +85,13 @@ def test_v_vorm_meta_declares_apa_family():
 # ---------------------------------------------------------------------------
 
 def test_returns_none_during_warmup():
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     # too few bars to establish descent + impulse
     assert _feed(s, [100.0, 100.5]) is None
 
 
 def test_all_none_features_no_crash_no_signal():
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     assert s.on_bar(make_features()) is None
 
 
@@ -100,7 +100,7 @@ def test_all_none_features_no_crash_no_signal():
 # ---------------------------------------------------------------------------
 
 def test_long_v_fires_on_snapback_with_impulse():
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     # descent 105->104->103->102 (the left wall of the V), then snap up
     # 103->104->105 = 3 rising candles out of the point of the V.
     closes = [105.0, 104.0, 103.0, 102.0, 103.0, 104.0, 105.0]
@@ -113,7 +113,7 @@ def test_long_v_fires_on_snapback_with_impulse():
 
 def test_long_v_requires_trend_alignment():
     """Confirmation #3: no long if EMA(9) < EMA(21) (down-aligned)."""
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     closes = [105.0, 104.0, 103.0, 102.0, 103.0, 104.0, 105.0]
     sig = _feed(s, closes, ema9_5m=99.0, ema21_5m=100.0)
     assert sig is None
@@ -121,7 +121,7 @@ def test_long_v_requires_trend_alignment():
 
 def test_long_v_requires_enough_impulse_candles():
     """Confirmation #4: only 2 rising candles out of the V → no signal (need 3)."""
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     # 104->103->102 descent, then only 103->104 (2 up) before we stop
     closes = [104.0, 103.0, 102.0, 103.0, 104.0]
     sig = _feed(s, closes)
@@ -129,8 +129,8 @@ def test_long_v_requires_enough_impulse_candles():
 
 
 def test_no_signal_without_a_v_flip():
-    """A pure uptrend (no descent / no V) does not trigger V-Vorm."""
-    s = VVormStrategy(_config())
+    """A pure uptrend (no descent / no V) does not trigger V-Reversal."""
+    s = VReversalStrategy(_config())
     closes = [100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0]
     sig = _feed(s, closes)
     assert sig is None
@@ -141,7 +141,7 @@ def test_no_signal_without_a_v_flip():
 # ---------------------------------------------------------------------------
 
 def test_short_inverted_v_fires():
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     closes = [95.0, 96.0, 97.0, 98.0, 97.0, 96.0, 95.0]
     sig = _feed(s, closes, ema9_5m=99.0, ema21_5m=100.0, l2_imbalance=-0.2)
     assert sig is not None
@@ -153,7 +153,7 @@ def test_short_inverted_v_fires():
 # ---------------------------------------------------------------------------
 
 def test_volatility_lockout_blocks_signal():
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     closes = [105.0, 104.0, 103.0, 102.0, 103.0, 104.0, 105.0]
     # wide spread → lockout, even on an otherwise valid V
     sig = _feed(s, closes, spread_bps=50.0)
@@ -165,7 +165,7 @@ def test_volatility_lockout_blocks_signal():
 # ---------------------------------------------------------------------------
 
 def test_signal_carries_management_profile_from_config():
-    s = VVormStrategy(_config())
+    s = VReversalStrategy(_config())
     closes = [105.0, 104.0, 103.0, 102.0, 103.0, 104.0, 105.0]
     sig = _feed(s, closes)
     assert sig is not None

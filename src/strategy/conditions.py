@@ -176,7 +176,7 @@ def consecutive_in_direction(
 ) -> bool:
     """Return True when the trailing run of monotonic steps is >= ``min_count``.
 
-    DoopieCash V-Vorm confirmation #4: ">= 3 candles in the impulse direction out
+    DoopieCash V-Reversal confirmation #4: ">= 3 candles in the impulse direction out
     of the V" — proof of "enough power". ``values`` is a close series oldest-first;
     ``direction`` is "up" (green, longs) or "down" (red, shorts). Only the
     most-recent run of same-direction steps is counted (the impulse OUT of the V,

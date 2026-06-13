@@ -873,7 +873,7 @@ class TestM1ZeroKernelProperty:
             "hl_trend_continuation",
             "hl_mean_reversion",
             "hl_breakout",
-            "hl_v_vorm",
+            "hl_v_reversal",
         }
 
     def test_config_change_changes_initialized_strategies(self, global_config):
@@ -916,7 +916,7 @@ class TestM1ZeroKernelProperty:
     def test_adding_strategy_to_config_adds_it_to_agent_without_kernel_edit(
         self, global_config
     ):
-        """Zero-kernel proof: enable hl_v_vorm by config → agent uses it; no code change.
+        """Zero-kernel proof: enable hl_v_reversal by config → agent uses it; no code change.
 
         This test captures the exact criterion: before M1 you would have had to edit
         hl_ta_agent.py to add a strategy. After M1, this test passes with no agent
@@ -932,13 +932,13 @@ class TestM1ZeroKernelProperty:
                 "hl_breakout",
             ]
         }
-        # Four strategies (V-Vorm added by config alone).
+        # Four strategies (V-Reversal added by config alone).
         cfg_four = {
             "strategies_enabled": [
                 "hl_trend_continuation",
                 "hl_mean_reversion",
                 "hl_breakout",
-                "hl_v_vorm",
+                "hl_v_reversal",
             ]
         }
 
@@ -955,9 +955,9 @@ class TestM1ZeroKernelProperty:
         assert len(strats_three) == 3
         assert len(strats_four) == 4
 
-        # The extra strategy is the V-Vorm plugin (no TA-agent edit needed).
+        # The extra strategy is the V-Reversal plugin (no TA-agent edit needed).
         ids_four = {type(s).__name__ for s in strats_four}
-        assert "VVormStrategy" in ids_four
+        assert "VReversalStrategy" in ids_four
 
 
 # --- Track boundary ---

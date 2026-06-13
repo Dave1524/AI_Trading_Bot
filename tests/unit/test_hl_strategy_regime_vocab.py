@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import strategy.breakout  # noqa: F401 — ensure all strategies are imported + registered
 import strategy.mean_reversion  # noqa: F401
-import strategy.plugins  # noqa: F401 — discovers VVormStrategy
+import strategy.plugins  # noqa: F401 — discovers VReversalStrategy
 import strategy.trend  # noqa: F401
 
 from strategy.regime_classifier import REGIME_RANGE, REGIME_TRENDING, REGIME_VOLATILE

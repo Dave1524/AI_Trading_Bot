@@ -4,7 +4,7 @@ Pure, no-I/O predicates over a feature snapshot plus a short rolling history the
 caller supplies. Ops: eq / lt / gt / crosses_above / crosses_below / between /
 rising / falling, with a bars-ago offset and feature-vs-feature OR feature-vs-
 constant comparison. Rich enough to express the DoopieCash APA confirmations —
-demonstrated by the V-Vorm ">=3 candles in the impulse direction" test at the end.
+demonstrated by the V-Reversal ">=3 candles in the impulse direction" test at the end.
 
 History convention: a list of prior snapshots, OLDEST-FIRST, most-recent-last;
 bars_ago=0 is the live snapshot, bars_ago=1 is history[-1], etc.
@@ -187,7 +187,7 @@ def test_evaluate_all_empty_is_true():
 
 # ---------------------------------------------------------------------------
 # APA confirmation — ">=3 candles in the impulse direction out of the V"
-# (DoopieCash V-Vorm checklist #4)
+# (DoopieCash V-Reversal checklist #4)
 # ---------------------------------------------------------------------------
 
 def test_consecutive_in_direction_three_green_candles_long():

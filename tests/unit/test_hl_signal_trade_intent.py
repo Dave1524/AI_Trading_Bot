@@ -87,12 +87,12 @@ def test_set_fields_are_written_to_stream():
     s = Signal(
         symbol="BTC", side=Side.LONG, size=1.0, confidence=0.6, setup_id="x",
         exchange_ts=1_700_000_000_000, price=50_000.0,
-        stop_px=49_500.0, targets=[50_250.0, 50_500.0], rationale="V-Vorm snap-back",
+        stop_px=49_500.0, targets=[50_250.0, 50_500.0], rationale="V-Reversal snap-back",
     )
     publish_signal(ops, s)
     f = _stream_fields(ops, "BTC")
     assert f["stop_px"] == "49500.0"
-    assert f["rationale"] == "V-Vorm snap-back"
+    assert f["rationale"] == "V-Reversal snap-back"
     # targets serialized as JSON array
     import json
 
@@ -143,7 +143,7 @@ def test_signal_source_surfaces_trade_intent_fields():
     UnifiedSignal so the risk agent can prefer them over its own planners."""
     _, ops = _redis()
     s = Signal(
-        symbol="ETH", side=Side.LONG, size=1.0, confidence=0.61, setup_id="hl_v_vorm",
+        symbol="ETH", side=Side.LONG, size=1.0, confidence=0.61, setup_id="hl_v_reversal",
         exchange_ts=1_700_000_000_001, price=3_000.0,
         stop_px=2_985.0, targets=[3_007.5, 3_015.0], rationale="apa",
     )
@@ -154,7 +154,7 @@ def test_signal_source_surfaces_trade_intent_fields():
     u = out[0]
     assert u.symbol == "ETH"
     assert u.direction == "LONG"
-    assert u.setup_id == "hl_v_vorm"
+    assert u.setup_id == "hl_v_reversal"
     assert u.price == 3_000.0
     assert u.stop_px == 2_985.0
     assert u.targets == (3_007.5, 3_015.0)

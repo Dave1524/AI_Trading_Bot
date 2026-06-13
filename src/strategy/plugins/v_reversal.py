@@ -1,11 +1,12 @@
-"""V-Vorm — DoopieCash APA sharp-reversal scalp (North Star M1, first book plugin).
+"""V-Reversal — DoopieCash APA sharp-reversal scalp (North Star M1, first book plugin).
 
 The first strategy authored *as a registered plugin*: it adds itself to the
 registry via ``@register`` and is enabled by config alone, with no kernel change.
 
-Pattern (DoopieCash Ch 9, "De V-Vorm"): an abrupt move prints a sharp V (inverted
-V for shorts); the trade is the snap-back out of the point of the V. We express
-the book's confirmation checklist with the M1 condition vocabulary:
+Pattern (DoopieCash Ch 9 — the V-shape reversal, book ch. "De V-Vorm"): an abrupt
+move prints a sharp V (inverted V for shorts); the trade is the snap-back out of
+the point of the V. We express the book's confirmation checklist with the M1
+condition vocabulary:
 
   1. Sharp V          — a descent (longs) of ``descent_candles`` falling closes
                         into a trough that flips to a rising impulse out of it.
@@ -36,11 +37,11 @@ from strategy.regime_classifier import REGIME_TRENDING, REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
 
-SETUP_ID = "hl_v_vorm"
+SETUP_ID = "hl_v_reversal"
 
 _META = StrategyMeta(
     setup_id=SETUP_ID,
-    display_name="V-Vorm (APA sharp reversal)",
+    display_name="V-Reversal (APA sharp reversal)",
     family="apa",
     # APA is a counter-trend snap-back; it works in trending and volatile tape,
     # not dead ranges. (Regime gating is advisory metadata for the allocator;
@@ -52,24 +53,24 @@ _META = StrategyMeta(
 
 
 @register(_META)
-class VVormStrategy(BaseStrategy):
-    """V-Vorm sharp-reversal scalp.
+class VReversalStrategy(BaseStrategy):
+    """V-Reversal sharp-reversal scalp.
 
     Config keys (with defaults):
-      v_vorm_impulse_candles: 3   — rising/falling closes required out of the V (#4)
-      v_vorm_descent_candles: 3   — opposite-direction closes into the V (the wall)
-      imbalance_min: 0.05         — |l2_imbalance| for direction confirmation
-      confidence: 0.62            — fixed signal confidence
-      default_size: 1.0           — placeholder size; sizing is the risk agent's job
-      spread_bps_lockout: 20.0    — passed through to RegimeFilter
-      vol_lockout_atr_bps: 100.0  — passed through to RegimeFilter
+      v_reversal_impulse_candles: 3   — rising/falling closes required out of the V (#4)
+      v_reversal_descent_candles: 3   — opposite-direction closes into the V (the wall)
+      imbalance_min: 0.05             — |l2_imbalance| for direction confirmation
+      confidence: 0.62                — fixed signal confidence
+      default_size: 1.0               — placeholder size; sizing is the risk agent's job
+      spread_bps_lockout: 20.0        — passed through to RegimeFilter
+      vol_lockout_atr_bps: 100.0      — passed through to RegimeFilter
     """
 
     def __init__(self, config: dict) -> None:
         super().__init__(config)
         self._regime = RegimeFilter(config)
-        self._impulse_candles: int = int(config.get("v_vorm_impulse_candles", 3))
-        self._descent_candles: int = int(config.get("v_vorm_descent_candles", 3))
+        self._impulse_candles: int = int(config.get("v_reversal_impulse_candles", 3))
+        self._descent_candles: int = int(config.get("v_reversal_descent_candles", 3))
         self._imbalance_min: float = float(config.get("imbalance_min", 0.05))
         self._confidence: float = float(config.get("confidence", 0.62))
         self._default_size: float = float(config.get("default_size", 1.0))
@@ -78,7 +79,7 @@ class VVormStrategy(BaseStrategy):
         self._closes: deque[float] = deque(maxlen=maxlen)
 
     def on_bar(self, features: dict) -> Signal | None:
-        """Evaluate one snapshot; return a LONG/SHORT V-Vorm signal or None.
+        """Evaluate one snapshot; return a LONG/SHORT V-Reversal signal or None.
 
         Order of checks (mandatory):
           1. volatility_lockout — always first.
@@ -172,7 +173,7 @@ class VVormStrategy(BaseStrategy):
     def _rationale(self, side: Side) -> str:
         shape = "V" if side == Side.LONG else "inverted-V"
         return (
-            f"V-Vorm {side.value}: {shape} snap-back, "
+            f"V-Reversal {side.value}: {shape} snap-back, "
             f">={self._impulse_candles} impulse candles, trend-aligned"
         )
 
