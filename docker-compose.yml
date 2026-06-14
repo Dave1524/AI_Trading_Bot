@@ -8,7 +8,10 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      # Loopback only — Redis must never be reachable from the public internet.
+      # Host-side agents connect via localhost; the cloud firewall is the outer
+      # layer and this bind is defense-in-depth if that firewall is ever changed.
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     restart: unless-stopped
