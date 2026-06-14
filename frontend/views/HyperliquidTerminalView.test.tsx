@@ -45,6 +45,9 @@ vi.mock('../hooks/useManualIntents', () => ({
 vi.mock('../hooks/useHaltReset', () => ({
   useHaltReset: vi.fn(() => ({ resetState: 'idle', resetHalt: vi.fn() })),
 }))
+vi.mock('../hooks/useHLScorecard', () => ({
+  useHLScorecard: vi.fn(() => ({ data: null, loading: false, error: null })),
+}))
 vi.mock('../hooks/useOrderCancel', () => ({
   useOrderCancel: vi.fn(() => ({ cancellingOrderId: null, cancelOrder: vi.fn() })),
 }))
@@ -64,11 +67,25 @@ describe('HyperliquidTerminalView', () => {
     expect(screen.getByRole('heading', { name: 'Chart Context' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Entry Readiness' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Order Ticket' })).toBeInTheDocument()
+    // M2.2 — strategy leaderboard present in the flat branch (no position)
+    expect(screen.getByRole('heading', { name: /strategy leaderboard/i })).toBeInTheDocument()
     // Dock tabs
     expect(screen.getByRole('button', { name: /positions/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /events/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /decisions/i })).toBeInTheDocument()
     expect(screen.getByTestId('chart-stub')).toBeInTheDocument()
+  })
+
+  it('M2.4 — portfolio stats ribbon is always present (unconditional, unlike SystemRibbon)', () => {
+    render(<HyperliquidTerminalView />)
+    // PortfolioStatsRibbon renders unconditionally — not null on nominal
+    expect(screen.getByTestId('portfolio-stats-ribbon')).toBeInTheDocument()
+  })
+
+  it('M2.4 — SystemRibbon is absent when nominal (null-on-nominal contract preserved)', () => {
+    render(<HyperliquidTerminalView />)
+    // Stores are reset in beforeEach; systemStatus is null → SystemRibbon returns null
+    expect(screen.queryByTestId('system-ribbon')).not.toBeInTheDocument()
   })
 
   it('does not perform any API calls (hooks are mocked)', async () => {

@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import deque
 
 from domain.types import Side
-from strategy.base import BaseStrategy, Signal
+from strategy.base import BaseStrategy, ConditionStatus, Signal
 from strategy.regimes import RegimeFilter
 
 SETUP_ID = "hl_breakout"
@@ -97,6 +97,33 @@ class BreakoutStrategy(BaseStrategy):
         else:
             return None  # imbalance too neutral — no directional conviction
 
+        # M2.3 — per-condition diagnostics, built from local vars (no extra reads).
+        # Reaching here means every leaf passed, so met=True for all. target is the
+        # live instance attribute (reflects config), signed for the tested side.
+        imbalance_target = (
+            self._imbalance_threshold if side == Side.LONG else -self._imbalance_threshold
+        )
+        entry_conditions = [
+            ConditionStatus(
+                name="compression",
+                computed=round(compression_pct, 4),
+                target=self._compression_ratio,
+                met=True,
+            ),
+            ConditionStatus(
+                name="spread_bps",
+                computed=spread,
+                target=self._spread_cap_bps,
+                met=True,
+            ),
+            ConditionStatus(
+                name="l2_imbalance",
+                computed=imbalance,
+                target=imbalance_target,
+                met=True,
+            ),
+        ]
+
         return Signal(
             symbol=features.get("symbol", ""),
             side=side,
@@ -111,4 +138,5 @@ class BreakoutStrategy(BaseStrategy):
                 "spread_bps": spread,
             },
             exchange_ts=features.get("updated_ts_ms", 0) or 0,
+            entry_conditions=entry_conditions,
         )

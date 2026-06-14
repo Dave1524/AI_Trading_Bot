@@ -6,13 +6,34 @@ publish_signal() writes an emitted Signal to the Redis Stream hl:signals:{symbol
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from domain.types import Side
 from exits.management_profile import ManagementProfile, resolve_management_profile
 from redis_layer.keys import hl_signals
 from redis_layer.operations import RedisOperations
+
+
+@dataclass
+class ConditionStatus:
+    """One entry-condition leaf evaluated by a strategy at the current bar (M2.3).
+
+    Fields (all plain scalars — JSON-serializable, never raise):
+        name:     condition identifier (e.g. "is_trend", "l2_imbalance", "compression")
+        computed: the value the strategy observed (None during warmup)
+        target:   the threshold it was compared against — MUST be the live strategy
+                  instance attribute (e.g. self._imbalance_min), NOT a literal, so the
+                  diagnostic reflects config changes. None when no scalar threshold.
+        met:      whether this leaf passed. On a FIRED signal every leaf is True; this
+                  view becomes a near-miss tool once the all-None follow-up lands.
+    """
+
+    name: str
+    computed: float | None
+    target: float | None
+    met: bool
 
 
 @dataclass
@@ -30,6 +51,10 @@ class Signal:
         price:       Reference price (mark/oracle) at signal emission; None until enriched by the pipeline.
         management_profile: The strategy's declared exit behaviour (M0.5) —
                      stop style + TP split. None = legacy engine default.
+        entry_conditions: Per-condition diagnostic (M2.3) — one ConditionStatus per
+                     leaf the strategy evaluated (regime gate + entry checks). Built
+                     from local vars in on_bar() (no extra feature reads). None when a
+                     strategy emits none — publish_signal then omits the stream field.
     """
 
     symbol: str
@@ -41,6 +66,7 @@ class Signal:
     exchange_ts: int = 0
     price: float | None = None
     management_profile: ManagementProfile | None = None
+    entry_conditions: list[ConditionStatus] | None = None
 
 
 class BaseStrategy(ABC):
@@ -75,12 +101,31 @@ class BaseStrategy(ABC):
         """
 
 
+def _encode_entry_conditions(conditions: list[ConditionStatus]) -> str | None:
+    """JSON-encode diagnostic entry conditions, or None if they will not serialize.
+
+    On the <1s critical path: a non-serializable value (e.g. a numpy scalar) must
+    never block signal publication, so an encoding error drops the diagnostic field.
+    """
+    try:
+        return json.dumps([asdict(c) for c in conditions])
+    except (TypeError, ValueError):
+        return None
+
+
 def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
     """Publish a Signal to the Redis Stream hl:signals:{symbol}.
 
     Fields written (all as str for Redis Stream compatibility):
       exchange_ts, setup_id, side, confidence, symbol, price
       [+ management_profile as JSON, only when the strategy declared one (M0.5)]
+      [+ entry_conditions as JSON, only when the strategy emitted any (M2.3)]
+
+    Critical-path safety (M2.3): the entry_conditions field is one json.dumps of a
+    small list of plain-scalar dicts — no I/O and no Redis read. Encoding is wrapped
+    failure-safe (a non-serializable value drops the diagnostic, never raises / blocks
+    the signal). The field is omitted when absent/empty, so the legacy field set is
+    byte-identical and downstream consumers (HLSignalSource, risk agent) ignore it.
     """
     fields = {
         "exchange_ts": str(signal.exchange_ts),
@@ -92,4 +137,8 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
     }
     if signal.management_profile is not None:
         fields["management_profile"] = signal.management_profile.to_json()
+    if signal.entry_conditions:
+        encoded = _encode_entry_conditions(signal.entry_conditions)
+        if encoded is not None:
+            fields["entry_conditions"] = encoded
     redis_ops.stream_add(hl_signals(signal.symbol), fields, maxlen=1000)

@@ -45,7 +45,7 @@ from dashboard_api.models.hl_intent_models import (
     HLStopIntentRequest,
     HLTargetIntentRequest,
 )
-from dashboard_api.models.hl_journal_models import JournalSummary
+from dashboard_api.models.hl_journal_models import JournalSummary, ScorecardResponse
 from dashboard_api.models.hl_market_models import HLCandleResponse
 from dashboard_api.models.hl_performance_models import HLDailyPerformanceResponse
 from dashboard_api.models.hl_request_models import HLOrderRequest
@@ -62,6 +62,7 @@ from dashboard_api.services.hl import (
     manual_orders,
     order_book,
     performance,
+    scorecard_service,
     status,
     terminal,
 )
@@ -242,6 +243,19 @@ def get_hl_journal_summary(
 ) -> JournalSummary:
     """Per-setup and per-regime R-expectancy (MAE/MFE) from the SQLite trade journal."""
     return journal_service.get_summary(fills.get_hl_db(), since_ts)
+
+
+@router.get("/hl/scorecard", response_model=ScorecardResponse)
+def get_hl_scorecard(
+    since_ts: int | None = Query(default=None, ge=0),
+    variant: str = Query(default="live", pattern=r"^(live|shadow_trail|all)$"),
+) -> ScorecardResponse:
+    """4-pillar strategy scorecard per (setup_id, regime) from the SQLite journal.
+
+    variant 'live' (paper-execution arm, default) | 'shadow_trail' | 'all'.
+    Fail-safe: missing DB or query error -> empty rows, HTTP 200.
+    """
+    return scorecard_service.get_scorecard(fills.get_hl_db(), since_ts, variant)
 
 
 # --- Manual position intents (Phase 3 Slice C) -------------------------------

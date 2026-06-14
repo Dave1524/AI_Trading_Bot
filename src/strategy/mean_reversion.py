@@ -13,7 +13,7 @@ falls back to mark_px if oracle_px is None).
 from __future__ import annotations
 
 from domain.types import Side
-from strategy.base import BaseStrategy, Signal
+from strategy.base import BaseStrategy, ConditionStatus, Signal
 from strategy.regimes import RegimeFilter
 
 SETUP_ID = "hl_mean_reversion"
@@ -99,6 +99,34 @@ class MeanReversionStrategy(BaseStrategy):
         if candidate_side == Side.SHORT and imbalance >= -self._imbalance_min:
             return None
 
+        # M2.3 — per-condition diagnostics, built from local vars (no extra reads).
+        # Reaching here means every leaf passed, so met=True for all. target is the
+        # live instance attribute (reflects config), signed for the tested side.
+        adx_1m = features.get("adx_1m")
+        imbalance_target = (
+            self._imbalance_min if candidate_side == Side.LONG else -self._imbalance_min
+        )
+        entry_conditions = [
+            ConditionStatus(
+                name="is_range",
+                computed=adx_1m,
+                target=self._regime._adx_range_max,
+                met=True,
+            ),
+            ConditionStatus(
+                name="realized_vol_bps",
+                computed=round(realized_vol_bps, 2),
+                target=self._vol_cap_bps,
+                met=True,
+            ),
+            ConditionStatus(
+                name="l2_imbalance",
+                computed=imbalance,
+                target=imbalance_target,
+                met=True,
+            ),
+        ]
+
         return Signal(
             symbol=features.get("symbol", ""),
             side=candidate_side,
@@ -114,4 +142,5 @@ class MeanReversionStrategy(BaseStrategy):
                 "deviation_bps": round(deviation_bps, 2),
             },
             exchange_ts=features.get("updated_ts_ms", 0) or 0,
+            entry_conditions=entry_conditions,
         )

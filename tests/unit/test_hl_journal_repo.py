@@ -33,6 +33,9 @@ def _closed(
     exit_ts_ms: int = 1_000,
     exit_reason: str = "reversal_signal",
     time_in_trade_sec: float = 5.0,
+    variant: str = "live",
+    capital_usd: float = 10_000.0,
+    risk_pct: float = 0.01,
 ) -> ClosedTrade:
     return ClosedTrade(
         trade_id=trade_id,
@@ -43,8 +46,8 @@ def _closed(
         entry_ts_ms=0,
         exit_ts_ms=exit_ts_ms,
         time_in_trade_sec=time_in_trade_sec,
-        capital_usd=10_000.0,
-        risk_pct=0.01,
+        capital_usd=capital_usd,
+        risk_pct=risk_pct,
         r_unit=500.0,
         realized_R=realized_R,
         mae_R=mae_R,
@@ -52,6 +55,7 @@ def _closed(
         exit_reason=exit_reason,
         regime=regime,
         setup_id=setup_id,
+        variant=variant,
     )
 
 
@@ -260,3 +264,174 @@ def test_clear_all_hl_journal(journal_db: DatabaseManager) -> None:
 
 def test_clear_all_hl_journal_empty(journal_db: DatabaseManager) -> None:
     assert journal_repo.clear_all_hl_journal(journal_db) == 0
+
+
+# --- expectancy: regime win_rate (M2.1) ---------------------------------------
+
+
+def test_expectancy_by_regime_includes_win_rate(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("w", regime="RANGE", realized_R=1.0))
+    journal_repo.insert_journal_entry(journal_db, _closed("l", regime="RANGE", realized_R=-1.0))
+    journal_db.commit()
+    rows = journal_repo.get_expectancy_by_regime(journal_db)
+    row = next(r for r in rows if r["regime"] == "RANGE")
+    assert row["win_rate"] == pytest.approx(0.5)
+
+
+# --- scorecard rows: GROUP BY (setup_id, regime) (M2.1) -----------------------
+
+
+def test_scorecard_rows_group_by_setup_and_regime(journal_db: DatabaseManager) -> None:
+    """A setup traded in two regimes yields two scorecard rows."""
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("a", setup_id="trend_continuation", regime="TRENDING")
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("b", setup_id="trend_continuation", regime="RANGE")
+    )
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    keys = {(r["setup_id"], r["regime"]) for r in rows}
+    assert keys == {("trend_continuation", "TRENDING"), ("trend_continuation", "RANGE")}
+
+
+def test_scorecard_rows_win_rate_and_equity(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("w1", realized_R=1.0))
+    journal_repo.insert_journal_entry(journal_db, _closed("w2", realized_R=2.0))
+    journal_repo.insert_journal_entry(journal_db, _closed("l1", realized_R=-1.0))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    row = rows[0]
+    assert row["count"] == 3
+    assert row["win_rate"] == pytest.approx(2 / 3)
+    assert row["equity_R"] == pytest.approx(2.0)  # 1 + 2 - 1
+    assert row["avg_realized_R"] == pytest.approx(2 / 3)
+
+
+def test_scorecard_rows_avg_win_loss_R_partition(journal_db: DatabaseManager) -> None:
+    """avg_win_R averages only winners; avg_loss_R only losers."""
+    journal_repo.insert_journal_entry(journal_db, _closed("w", realized_R=1.0))
+    journal_repo.insert_journal_entry(journal_db, _closed("l", realized_R=-0.5))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    row = rows[0]
+    assert row["avg_win_R"] == pytest.approx(1.0)
+    assert row["avg_loss_R"] == pytest.approx(-0.5)
+
+
+def test_scorecard_rows_avg_loss_R_zero_when_no_losers(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("w1", realized_R=1.0))
+    journal_repo.insert_journal_entry(journal_db, _closed("w2", realized_R=2.0))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    row = rows[0]
+    assert row["avg_win_R"] == pytest.approx(1.5)
+    # No losers -> avg_loss_R must be 0.0 (NULL coalesced), never crash a downstream divide.
+    assert row["avg_loss_R"] == pytest.approx(0.0)
+
+
+def test_scorecard_rows_risk_pillar(journal_db: DatabaseManager) -> None:
+    """avg_risk_pct = AVG(risk_pct); avg_risk_usd = AVG(capital_usd * risk_pct)."""
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("a", capital_usd=10_000.0, risk_pct=0.01)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("b", capital_usd=20_000.0, risk_pct=0.02)
+    )
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    row = rows[0]
+    assert row["avg_risk_pct"] == pytest.approx(0.015)
+    # (10000*0.01 + 20000*0.02) / 2 = (100 + 400) / 2 = 250
+    assert row["avg_risk_usd"] == pytest.approx(250.0)
+
+
+def test_scorecard_rows_excursion_stats(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("a", mae_R=-0.5, mfe_R=1.5))
+    journal_repo.insert_journal_entry(journal_db, _closed("b", mae_R=-0.3, mfe_R=0.5))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    row = rows[0]
+    assert row["avg_mae_R"] == pytest.approx(-0.4)
+    assert row["avg_mfe_R"] == pytest.approx(1.0)
+
+
+def test_scorecard_rows_variant_filter_excludes_shadow(journal_db: DatabaseManager) -> None:
+    """variant='live' counts only the live arm; shadow_trail rows are excluded."""
+    journal_repo.insert_journal_entry(journal_db, _closed("live1", variant="live"))
+    journal_repo.insert_journal_entry(journal_db, _closed("live2", variant="live"))
+    journal_repo.insert_journal_entry(journal_db, _closed("shadow1", variant="shadow_trail"))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db, variant="live")
+    assert sum(r["count"] for r in rows) == 2
+
+
+def test_scorecard_rows_variant_none_includes_all(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("live1", variant="live"))
+    journal_repo.insert_journal_entry(journal_db, _closed("shadow1", variant="shadow_trail"))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db, variant=None)
+    assert sum(r["count"] for r in rows) == 2
+
+
+def test_scorecard_rows_excludes_short_reversal_churn(journal_db: DatabaseManager) -> None:
+    for i in range(3):
+        journal_repo.insert_journal_entry(
+            journal_db, _closed(f"churn{i}", realized_R=0.0, time_in_trade_sec=2.0)
+        )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("real", realized_R=1.0, time_in_trade_sec=100.0)
+    )
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db, min_hold_sec=30.0)
+    assert sum(r["count"] for r in rows) == 1
+
+
+def test_scorecard_rows_empty(journal_db: DatabaseManager) -> None:
+    assert journal_repo.get_scorecard_rows(journal_db) == []
+
+
+# --- ordered R series per (setup_id, regime) (M2.1) ---------------------------
+
+
+def test_trade_series_ordered_by_exit_ts(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("c", realized_R=3.0, exit_ts_ms=3_000)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("a", realized_R=1.0, exit_ts_ms=1_000)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("b", realized_R=2.0, exit_ts_ms=2_000)
+    )
+    journal_db.commit()
+    series = journal_repo.get_trade_series_by_setup_regime(journal_db)
+    assert series[("trend_continuation", "TRENDING")] == [1.0, 2.0, 3.0]
+
+
+def test_trade_series_splits_by_regime(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("t", regime="TRENDING", realized_R=1.0)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _closed("r", regime="RANGE", realized_R=-1.0)
+    )
+    journal_db.commit()
+    series = journal_repo.get_trade_series_by_setup_regime(journal_db)
+    assert series[("trend_continuation", "TRENDING")] == [1.0]
+    assert series[("trend_continuation", "RANGE")] == [-1.0]
+
+
+def test_trade_series_variant_filter(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("live1", variant="live"))
+    journal_repo.insert_journal_entry(journal_db, _closed("shadow1", variant="shadow_trail"))
+    journal_db.commit()
+    series = journal_repo.get_trade_series_by_setup_regime(journal_db, variant="live")
+    assert sum(len(v) for v in series.values()) == 1
+
+
+def test_trade_series_null_regime_buckets_as_none(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("t", regime=None, realized_R=1.0))
+    journal_db.commit()
+    series = journal_repo.get_trade_series_by_setup_regime(journal_db)
+    assert series[("trend_continuation", None)] == [1.0]

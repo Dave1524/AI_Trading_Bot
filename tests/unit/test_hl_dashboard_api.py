@@ -182,6 +182,66 @@ def test_hl_bootstrap_normalizes_snapshot(redis_ops):
     assert data["systemStatus"]["automationStatus"] == "active"
 
 
+def test_hl_bootstrap_signal_carries_entry_conditions(redis_ops):
+    """M2.3: per-condition {name,computed,target,met} on hl:signals surfaces as
+    signals.entryConditions through build_snapshot (shared by /hl/bootstrap + SSE)."""
+    _seed_hl_data(redis_ops)
+    redis_ops.stream_add(
+        "hl:signals:BTC",
+        {
+            "exchange_ts": str(int(time.time() * 1000)),
+            "setup_id": "hl_trend_continuation",
+            "side": "BUY",
+            "confidence": "0.77",
+            "symbol": "BTC",
+            "entry_conditions": json.dumps(
+                [
+                    {"name": "is_trend", "computed": 30.0, "target": 25.0, "met": True},
+                    {"name": "l2_imbalance", "computed": 0.3, "target": 0.1, "met": True},
+                ]
+            ),
+        },
+    )
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
+
+    data = TestClient(app).get("/api/hl/bootstrap?symbol=BTC").json()
+    conds = data["signals"]["entryConditions"]
+    assert conds is not None
+    by_name = {c["name"]: c for c in conds}
+    assert by_name["is_trend"] == {"name": "is_trend", "computed": 30.0, "target": 25.0, "met": True}
+    assert by_name["l2_imbalance"]["met"] is True
+
+
+def test_hl_bootstrap_signal_entry_conditions_absent_is_none(redis_ops):
+    """A signal stream entry without the field → entryConditions is None (back-compat)."""
+    _seed_hl_data(redis_ops)  # seeds a signal WITHOUT entry_conditions
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
+
+    data = TestClient(app).get("/api/hl/bootstrap?symbol=BTC").json()
+    assert data["signals"]["entryConditions"] is None
+
+
+def test_hl_bootstrap_signal_entry_conditions_malformed_is_empty(redis_ops):
+    """Malformed entry_conditions JSON degrades to [] (fail-safe), never 500s."""
+    _seed_hl_data(redis_ops)
+    redis_ops.stream_add(
+        "hl:signals:BTC",
+        {
+            "exchange_ts": str(int(time.time() * 1000)),
+            "setup_id": "hl_trend_continuation",
+            "side": "BUY",
+            "confidence": "0.77",
+            "symbol": "BTC",
+            "entry_conditions": "{not valid json",
+        },
+    )
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo())
+
+    response = TestClient(app).get("/api/hl/bootstrap?symbol=BTC")
+    assert response.status_code == 200
+    assert response.json()["signals"]["entryConditions"] == []
+
+
 def test_hl_bootstrap_event_log_includes_exit_event_and_marker(redis_ops):
     """A closed trade surfaces as an exit row + chart marker through build_snapshot
     (shared by /hl/bootstrap and the /hl/stream SSE) — the original report was a

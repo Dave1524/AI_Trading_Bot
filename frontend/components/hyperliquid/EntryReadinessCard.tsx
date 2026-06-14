@@ -1,7 +1,7 @@
 import { Badge } from '../ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card'
 import { formatNumber } from './formatters'
-import type { HLSignalSummary } from '../../schemas/hyperliquid'
+import type { HLConditionCheck, HLSignalSummary } from '../../schemas/hyperliquid'
 
 type EntryReadinessCardProps = {
   signals: HLSignalSummary | null
@@ -9,6 +9,9 @@ type EntryReadinessCardProps = {
 }
 
 export function EntryReadinessCard({ signals, className }: EntryReadinessCardProps) {
+  const conditions = signals?.entryConditions
+  const hasConditions = Array.isArray(conditions) && conditions.length > 0
+
   return (
     <Card className={className}>
       <CardHeader>
@@ -41,6 +44,16 @@ export function EntryReadinessCard({ signals, className }: EntryReadinessCardPro
             <div className="mt-0.5 text-[var(--color-text-muted)]">{signals.lastRejectReason}</div>
           </div>
         )}
+        {hasConditions && (
+          <div className="mt-2 space-y-1">
+            <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+              Entry Conditions
+            </div>
+            {conditions.map((c) => (
+              <_ConditionRow key={c.name} condition={c} />
+            ))}
+          </div>
+        )}
       </CardContent>
     </Card>
   )
@@ -51,6 +64,35 @@ function _Row({ label, value }: { label: string; value: string }) {
     <div className="flex items-center justify-between">
       <span className="text-[var(--color-text-muted)]">{label}</span>
       <span className="font-mono font-semibold text-[var(--color-text)]">{value}</span>
+    </div>
+  )
+}
+
+/** Renders one condition leaf: met-state icon, name, computed value, target threshold. */
+function _ConditionRow({ condition }: { condition: HLConditionCheck }) {
+  const { name, computed, target, met } = condition
+  const color = met ? 'var(--color-success)' : 'var(--color-danger)'
+  const icon = met ? '✓' : '✗'
+
+  return (
+    <div className="flex items-center justify-between rounded px-1 py-0.5 text-xs">
+      <div className="flex items-center gap-1.5">
+        <span
+          aria-label={met ? 'met' : 'unmet'}
+          data-met={String(met)}
+          style={{ color }}
+          className="font-bold"
+        >
+          {icon}
+        </span>
+        <span className="text-[var(--color-text-muted)]">{name}</span>
+      </div>
+      <div className="flex items-center gap-2 font-mono text-[var(--color-text)]">
+        <span>{computed != null ? formatNumber(computed, 2) : '—'}</span>
+        {target != null && (
+          <span className="text-[var(--color-text-muted)]">/ {formatNumber(target, 2)}</span>
+        )}
+      </div>
     </div>
   )
 }

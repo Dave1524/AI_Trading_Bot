@@ -27,8 +27,14 @@ DEFAULT_CHURN_MIN_HOLD_SEC = 30.0
 def _attribution_where(
     since_ts: int | None,
     min_hold_sec: float | None,
+    variant: str | None = None,
 ) -> tuple[str, tuple]:
-    """Compose the optional WHERE clause shared by the expectancy queries."""
+    """Compose the optional WHERE clause shared by the expectancy queries.
+
+    ``variant`` ('live' for the paper-execution arm, 'shadow_trail' for the
+    counterfactual arm) isolates one arm so its outcomes do not commingle with
+    the other; None spans every arm. See M2.1 / DOC-010.
+    """
     clauses: list[str] = []
     params: list[object] = []
     if since_ts is not None:
@@ -37,6 +43,9 @@ def _attribution_where(
     if min_hold_sec is not None:
         clauses.append("NOT (exit_reason = ? AND time_in_trade_sec < ?)")
         params += [_CHURN_EXIT_REASON, min_hold_sec]
+    if variant is not None:
+        clauses.append("variant = ?")
+        params.append(variant)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return where, tuple(params)
 
@@ -126,7 +135,8 @@ def get_expectancy_by_regime(
                COUNT(*) AS count,
                AVG(realized_R) AS avg_realized_R,
                AVG(mae_R) AS avg_mae_R,
-               AVG(mfe_R) AS avg_mfe_R
+               AVG(mfe_R) AS avg_mfe_R,
+               SUM(CASE WHEN realized_R > 0 THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS win_rate
         FROM hl_trade_journal
         {where}
         GROUP BY regime
@@ -134,6 +144,81 @@ def get_expectancy_by_regime(
         params,
     )
     return [dict(row) for row in cursor.fetchall()]
+
+
+def get_scorecard_rows(
+    db: DatabaseManager,
+    since_ts: int | None = None,
+    min_hold_sec: float | None = None,
+    variant: str | None = "live",
+) -> list[dict]:
+    """Per (setup_id, regime) 4-pillar aggregation for the strategy scorecard.
+
+    One row per (setup_id, regime) carrying the four pillars — risk per trade
+    (avg_risk_pct / avg_risk_usd), win rate, risk:reward (avg_win_R / avg_loss_R),
+    sample size (count) — plus equity_R and avg_realized_R. The ComputedMetrics
+    (sharpe / sortino / maxdd / risk_score) are derived in the service layer from
+    the ordered R series (get_trade_series_by_setup_regime), not here.
+
+    ``regime`` is the close-time regime column (KNOWN DEBT: a trade that flipped
+    regime mid-hold is attributed to its close-time regime, not its entry regime —
+    see M2.1 fork B in the brief). Defaults to variant='live' so the paper-arm
+    numbers are never polluted by shadow_trail outcomes; pass None to span arms.
+    avg_loss_R is coalesced to 0.0 when a group has no losers so a downstream
+    R:R divide cannot blow up. min_hold_sec excludes sub-floor reversal churn.
+    """
+    where, params = _attribution_where(since_ts, min_hold_sec, variant)
+    cursor = db.execute(
+        f"""
+        SELECT setup_id,
+               regime,
+               COUNT(*) AS count,
+               AVG(realized_R) AS avg_realized_R,
+               SUM(realized_R) AS equity_R,
+               AVG(mae_R) AS avg_mae_R,
+               AVG(mfe_R) AS avg_mfe_R,
+               AVG(risk_pct) AS avg_risk_pct,
+               AVG(capital_usd * risk_pct) AS avg_risk_usd,
+               SUM(CASE WHEN realized_R > 0 THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS win_rate,
+               AVG(CASE WHEN realized_R > 0 THEN realized_R END) AS avg_win_R,
+               COALESCE(AVG(CASE WHEN realized_R < 0 THEN realized_R END), 0.0) AS avg_loss_R
+        FROM hl_trade_journal
+        {where}
+        GROUP BY setup_id, regime
+        """,
+        params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_trade_series_by_setup_regime(
+    db: DatabaseManager,
+    since_ts: int | None = None,
+    min_hold_sec: float | None = None,
+    variant: str | None = "live",
+) -> dict[tuple[str | None, str | None], list[float]]:
+    """Ordered realized_R series keyed by (setup_id, regime), oldest exit first.
+
+    Feeds the off-critical-path ComputedMetrics (sharpe / sortino / maxdd), which
+    need the trade-by-trade sequence the AVG aggregations discard. Same filters
+    and variant default as get_scorecard_rows so the series and the pillars cover
+    exactly the same row set.
+    """
+    where, params = _attribution_where(since_ts, min_hold_sec, variant)
+    cursor = db.execute(
+        f"""
+        SELECT setup_id, regime, realized_R
+        FROM hl_trade_journal
+        {where}
+        ORDER BY exit_ts_ms ASC
+        """,
+        params,
+    )
+    series: dict[tuple[str | None, str | None], list[float]] = {}
+    for row in cursor.fetchall():
+        key = (row["setup_id"], row["regime"])
+        series.setdefault(key, []).append(float(row["realized_R"]))
+    return series
 
 
 def get_journal_entries(

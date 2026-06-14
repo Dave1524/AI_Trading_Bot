@@ -17,6 +17,7 @@ Dependencies (RedisOperations | None, HLRemoteInfo) are injected as parameters.
 from __future__ import annotations
 
 import datetime
+import json
 from typing import Any
 
 from fastapi import HTTPException
@@ -52,6 +53,7 @@ def _latest_signal(
     entry = order_book.stream_entries(ops, hl_signals(symbol), count=1)
     fields = entry[0][1] if entry else {}
     updated_ts = feature_snapshot.get("updated_ts_ms")
+    entry_conditions = _parse_entry_conditions(fields.get("entry_conditions"))
     metrics = status.load_monitoring_metrics(ops)
     risk_feedback: dict[str, Any] = {}
     if ops is not None:
@@ -77,7 +79,24 @@ def _latest_signal(
         "lastRejectReason": risk_feedback.get("reason"),
         "lastRejectConfidence": safe_float(risk_feedback.get("confidence")),
         "lastRejectTsMs": int(risk_feedback["ts_ms"]) if risk_feedback.get("ts_ms") else None,
+        "entryConditions": entry_conditions,
     }
+
+
+def _parse_entry_conditions(raw: str | None) -> list[dict[str, Any]] | None:
+    """Parse the hl:signals ``entry_conditions`` JSON field (M2.3).
+
+    Returns None when the field is absent (back-compat: a signal that emitted no
+    conditions), or [] when the field is present but unparseable (fail-safe — the
+    snapshot route never 500s on a malformed producer payload).
+    """
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    return parsed if isinstance(parsed, list) else []
 
 
 def _terminal_hints(

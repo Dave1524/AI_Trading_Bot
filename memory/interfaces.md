@@ -1865,3 +1865,53 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## frontend/stores/hyperliquid.ts — applyHyperliquidSnapshot authoritative replace  [2026-06-12 — Fix: positions panel lazy load]
 - `applyHyperliquidSnapshot` — when `snapshot.allPositions` is present, replaces `positionsBySymbol` entirely (authoritative eviction of closed positions); falls back to `mergePosition` for snapshots without the field (legacy compat)
+
+## src/storage/journal_repo.py — M2.1 scorecard queries  [2026-06-14 — North Star M2]
+- `_attribution_where(since_ts, min_hold_sec, variant=None) → tuple[str, tuple]` — shared WHERE builder, now variant-aware (`'live'` paper arm / `'shadow_trail'` / `None` = both); churn filter intact
+- `get_scorecard_rows(db, since_ts=None, min_hold_sec=None, variant="live") → list[dict]` — per (setup_id, regime) 4-pillar aggregation: avg_risk_pct, avg_risk_usd, win_rate, avg_win_R, avg_loss_R, count, equity/avg realized_R, avg_mae/mfe_R; `GROUP BY setup_id, regime` (close-time regime — fork B)
+- `get_trade_series_by_setup_regime(db, since_ts=None, min_hold_sec=None, variant="live") → dict[tuple[str|None,str|None], list[float]]` — ordered realized_R series per (setup_id, regime), oldest exit first, for off-path sharpe/sortino/maxdd
+
+## src/dashboard_api/services/hl/scorecard_service.py — M2.1 (new)  [2026-06-14 — North Star M2]
+- `sharpe(series: list[float]) → float` — mean/stdev of R series; 0.0 if N<2
+- `sortino(series: list[float]) → float` — mean/downside-stdev; 0.0 if N<2
+- `max_drawdown(series: list[float]) → float` — max drawdown of cumulative-R curve (≥0, in R)
+- `risk_score(*, win_rate: float, rr_ratio: float, maxdd: float, count: int) → float` — pure 0..100 score
+- `risk_band(score: float) → str` — 3-band classification (safe/moderate/elevated)
+- `get_scorecard(db: DatabaseManager|None, since_ts=None, variant="live") → ScorecardResponse` — orchestrates rows + ComputedMetrics; variant ∈ {live, shadow_trail, all} (`all` → no SQL filter); fail-safe empty on db None / query error
+
+## src/dashboard_api/models/hl_journal_models.py — M2.1  [2026-06-14 — North Star M2]
+- `ScorecardRow(BaseModel)` — setup_id, regime, avg_risk_pct, avg_risk_usd, win_rate, avg_win_R, avg_loss_R, rr_ratio, avg_mae_R, avg_mfe_R, count, equity_R, avg_realized_R, sharpe, sortino, maxdd, risk_score (snake_case, 1:1 SQLite)
+- `ScorecardResponse(BaseModel)` — rows: list[ScorecardRow], total_trades: int, since_ts: int|None, variant: str
+- `RegimeExpectancy` += `win_rate: float` (additive, default 0.0)
+
+## src/dashboard_api/routes/hyperliquid.py — M2.1  [2026-06-14 — North Star M2]
+- `GET /hl/scorecard?since_ts=&variant=live → ScorecardResponse` — `since_ts` ≥ 0, `variant` ∈ {live, shadow_trail, all}; thin handler → `scorecard_service.get_scorecard(fills.get_hl_db(), …)`; fail-safe HTTP 200 empty
+
+## src/strategy/base.py — M2.3 condition diagnostics  [2026-06-14 — North Star M2]
+- `ConditionStatus(name: str, computed: float|None, target: float|None, met: bool)` — dataclass; one entry-condition leaf. `target` MUST be the live strategy instance attribute (e.g. `self._imbalance_min`), never a literal
+- `Signal.entry_conditions: list[ConditionStatus] | None = None` — per-condition diagnostic; omitted when None
+- `publish_signal(...)` — serializes `entry_conditions` as one `json.dumps` into the `hl:signals` stream field when present (critical-path safe: built from local vars, no new Redis reads, cannot raise); field absent when None (back-compat)
+
+## src/dashboard_api/services/hl/terminal.py — M2.3  [2026-06-14 — North Star M2]
+- `_latest_signal(...)` — now emits `entryConditions` parsed from the stream `entry_conditions` JSON via `_parse_entry_conditions(raw) → list[dict]|None` (malformed → `[]`, absent → None)
+
+## src/dashboard_api/models/hl_terminal_models.py — M2.3  [2026-06-14 — North Star M2]
+- `HLConditionCheck(BaseModel)` — name: str, computed: float|None, target: float|None, met: bool
+- `HLSignalSummary.entryConditions: list[HLConditionCheck] | None = None` — flows through `/hl/bootstrap` + SSE snapshot automatically
+
+## frontend/api/hyperliquid.ts — M2.2  [2026-06-14 — North Star M2]
+- `getHLScorecard(sinceTs?: number) → Promise<HLScorecardResponse>` — `apiGet('/hl/scorecard', hlScorecardResponseSchema)`, optional `since_ts` query
+
+## frontend/hooks/useHLScorecard.ts — M2.2  [2026-06-14 — North Star M2]
+- `useHLScorecard(sinceTs?: number) → { data, error, loading }` — ~30s poll wrapper over `getHLScorecard` (mirrors `useMetrics`)
+
+## frontend/schemas/hyperliquid.ts — M2.2 / M2.3-UI  [2026-06-14 — North Star M2]
+- `hlScorecardRowSchema`, `hlScorecardResponseSchema` — mirror Pydantic ScorecardRow/ScorecardResponse (snake_case)
+- `hlConditionCheckSchema` + `hlSignalSummarySchema.entryConditions: z.array(hlConditionCheckSchema).nullish()` (backward-compatible)
+
+## frontend/components/hyperliquid/StrategyLeaderboardPanel.tsx — M2.2 (new)  [2026-06-14 — North Star M2]
+- `StrategyLeaderboardPanel({data, loading, error, className?})` — RANK/EQUITY/RETURN%/SHARPE/MAXDD leaderboard; sortable (default `equity_R`); per-regime filter; empty/loading/error states
+- `colorForStrategy(setupId: string) → string` — deterministic hash(setup_id) → hue; same id → same colour across renders
+
+## frontend/components/hyperliquid/PortfolioStatsRibbon.tsx — M2.4 (new)  [2026-06-14 — North Star M2]
+- `PortfolioStatsRibbon({systemStatus, netPnlUsd, className?})` — always-rendered (not null-on-nominal, unlike `SystemRibbon`); hero P&L + 0..100 session risk score in 3-band colour via internal `computeSessionRiskScore`

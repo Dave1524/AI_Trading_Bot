@@ -61,6 +61,7 @@ def _regime_model(row: dict) -> RegimeExpectancy:
         avg_realized_R=_as_float(row.get("avg_realized_R")),
         avg_mae_R=_as_float(row.get("avg_mae_R")),
         avg_mfe_R=_as_float(row.get("avg_mfe_R")),
+        win_rate=_as_float(row.get("win_rate")),
     )
 
 

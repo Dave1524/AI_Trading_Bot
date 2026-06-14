@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import pytest
 
+import json
+
 from domain.types import Side
 from redis_layer.keys import hl_signals
-from strategy.base import Signal, publish_signal
+from strategy.base import ConditionStatus, Signal, publish_signal
 from strategy.breakout import BreakoutStrategy
 from strategy.mean_reversion import MeanReversionStrategy
 from strategy.regimes import RegimeFilter
@@ -434,6 +436,212 @@ class TestPublishSignal:
             ))
         assert redis_ops.stream_len(hl_signals("BTC")) == 1
         assert redis_ops.stream_len(hl_signals("ETH")) == 1
+
+
+# ---------------------------------------------------------------------------
+# M2.3 — entry-condition diagnostics ({name, computed, target, met})
+# ---------------------------------------------------------------------------
+
+
+def _conditions_by_name(signal: Signal) -> dict[str, ConditionStatus]:
+    assert signal.entry_conditions is not None
+    return {c.name: c for c in signal.entry_conditions}
+
+
+class TestEntryConditionsTrend:
+    """Trend signal carries regime gate + entry leaves; targets are live instance attrs."""
+
+    def _fire(self):
+        s = TrendContinuationStrategy({})
+        sig = s.on_bar(make_features(
+            adx_1m=30.0, ema9_5m=200.0, ema21_5m=190.0,
+            l2_imbalance=0.3, spread_bps=5.0,
+        ))
+        assert sig is not None
+        return s, sig
+
+    def test_conditions_present_and_all_met(self):
+        _, sig = self._fire()
+        assert sig.entry_conditions, "fired trend signal must carry entry_conditions"
+        assert all(c.met for c in sig.entry_conditions), "all conditions met on a fired signal"
+
+    def test_trend_gate_target_is_instance_attr_not_literal(self):
+        s, sig = self._fire()
+        conds = _conditions_by_name(sig)
+        assert "is_trend" in conds
+        # target MUST equal the live RegimeFilter instance attr, not a 25.0 literal
+        assert conds["is_trend"].target == s._regime._adx_trend_min
+        assert conds["is_trend"].computed == 30.0
+
+    def test_imbalance_target_is_instance_attr(self):
+        s, sig = self._fire()
+        conds = _conditions_by_name(sig)
+        assert "l2_imbalance" in conds
+        # LONG side tested against +imbalance_min
+        assert abs(conds["l2_imbalance"].target) == s._imbalance_min
+        assert conds["l2_imbalance"].computed == 0.3
+
+    def test_target_reflects_config_override(self):
+        """A non-default config flows into the condition target (proves not a literal)."""
+        s = TrendContinuationStrategy({"imbalance_min": 0.42, "adx_trend_min": 33.0})
+        sig = s.on_bar(make_features(
+            adx_1m=40.0, ema9_5m=200.0, ema21_5m=190.0,
+            l2_imbalance=0.9, spread_bps=5.0,
+        ))
+        assert sig is not None
+        conds = _conditions_by_name(sig)
+        assert conds["is_trend"].target == 33.0
+        assert abs(conds["l2_imbalance"].target) == 0.42
+
+
+class TestEntryConditionsMeanReversion:
+
+    def _fire(self):
+        s = MeanReversionStrategy({})
+        vwap, atr = 30_000.0, 100.0
+        sig = s.on_bar(make_features(
+            adx_1m=15.0, oracle_px=vwap - 2.0 * atr, vwap_1m=vwap,
+            atr_1m=atr, l2_imbalance=0.2, spread_bps=5.0,
+        ))
+        assert sig is not None
+        return s, sig
+
+    def test_conditions_present_and_all_met(self):
+        _, sig = self._fire()
+        assert sig.entry_conditions
+        assert all(c.met for c in sig.entry_conditions)
+
+    def test_range_gate_target_is_instance_attr(self):
+        s, sig = self._fire()
+        conds = _conditions_by_name(sig)
+        assert "is_range" in conds
+        assert conds["is_range"].target == s._regime._adx_range_max
+        assert conds["is_range"].computed == 15.0
+
+    def test_realized_vol_and_imbalance_targets_are_attrs(self):
+        s, sig = self._fire()
+        conds = _conditions_by_name(sig)
+        assert conds["realized_vol_bps"].target == s._vol_cap_bps
+        assert abs(conds["l2_imbalance"].target) == s._imbalance_min
+
+
+class TestEntryConditionsBreakout:
+
+    def _fire(self):
+        s = BreakoutStrategy({})
+        _warmup_breakout(s, n=20, atr_val=2.0)
+        sig = s.on_bar(make_features(atr_5m=1.0, spread_bps=5.0, l2_imbalance=0.2))
+        assert sig is not None
+        return s, sig
+
+    def test_conditions_present_and_all_met(self):
+        _, sig = self._fire()
+        assert sig.entry_conditions
+        assert all(c.met for c in sig.entry_conditions)
+
+    def test_compression_target_is_instance_attr(self):
+        s, sig = self._fire()
+        conds = _conditions_by_name(sig)
+        assert "compression" in conds
+        assert conds["compression"].target == s._compression_ratio
+
+    def test_spread_and_imbalance_targets_are_attrs(self):
+        s, sig = self._fire()
+        conds = _conditions_by_name(sig)
+        assert conds["spread_bps"].target == s._spread_cap_bps
+        assert abs(conds["l2_imbalance"].target) == s._imbalance_threshold
+
+
+class TestPublishSignalConditions:
+
+    def test_entry_conditions_serialized_as_json_when_present(self, redis_ops):
+        sig = Signal(
+            symbol="BTC", side=Side.LONG, size=1.0, confidence=0.65,
+            setup_id="hl_trend_continuation", exchange_ts=1_700_000_000_000,
+            entry_conditions=[
+                ConditionStatus(name="is_trend", computed=30.0, target=25.0, met=True),
+                ConditionStatus(name="l2_imbalance", computed=0.3, target=0.1, met=True),
+            ],
+        )
+        publish_signal(redis_ops, sig)
+        _, fields = redis_ops.stream_range(hl_signals("BTC"), "-", "+")[0]
+        assert "entry_conditions" in fields
+        parsed = json.loads(fields["entry_conditions"])
+        assert parsed == [
+            {"name": "is_trend", "computed": 30.0, "target": 25.0, "met": True},
+            {"name": "l2_imbalance", "computed": 0.3, "target": 0.1, "met": True},
+        ]
+
+    def test_field_omitted_when_no_conditions(self, redis_ops):
+        """A signal without conditions yields the identical field set as before (regression)."""
+        sig = Signal(
+            symbol="ETH", side=Side.SHORT, size=1.0, confidence=0.6,
+            setup_id="hl_breakout", exchange_ts=0,
+        )
+        publish_signal(redis_ops, sig)
+        _, fields = redis_ops.stream_range(hl_signals("ETH"), "-", "+")[0]
+        assert "entry_conditions" not in fields
+        assert set(fields.keys()) == {"exchange_ts", "setup_id", "side", "confidence", "symbol", "price"}
+
+    def test_field_omitted_when_empty_list(self, redis_ops):
+        sig = Signal(
+            symbol="SOL", side=Side.LONG, size=1.0, confidence=0.6,
+            setup_id="hl_breakout", exchange_ts=0, entry_conditions=[],
+        )
+        publish_signal(redis_ops, sig)
+        _, fields = redis_ops.stream_range(hl_signals("SOL"), "-", "+")[0]
+        assert "entry_conditions" not in fields
+
+    def test_publish_is_failsafe_on_unserializable_condition(self, redis_ops):
+        """Critical-path safety: a non-JSON-serializable condition value must drop the
+        diagnostic, never raise or block the signal."""
+        sig = Signal(
+            symbol="BTC", side=Side.LONG, size=1.0, confidence=0.6,
+            setup_id="hl_trend_continuation", exchange_ts=0,
+            entry_conditions=[ConditionStatus(name="bad", computed=object(), target=None, met=True)],
+        )
+        publish_signal(redis_ops, sig)  # must not raise
+        _, fields = redis_ops.stream_range(hl_signals("BTC"), "-", "+")[0]
+        assert fields["setup_id"] == "hl_trend_continuation"  # signal still published
+        assert "entry_conditions" not in fields  # diagnostic dropped
+
+    def test_fired_strategy_signal_round_trips_through_stream(self, redis_ops):
+        s = TrendContinuationStrategy({})
+        sig = s.on_bar(make_features(
+            adx_1m=30.0, ema9_5m=200.0, ema21_5m=190.0,
+            l2_imbalance=0.3, spread_bps=5.0,
+        ))
+        assert sig is not None
+        publish_signal(redis_ops, sig)
+        _, fields = redis_ops.stream_range(hl_signals("BTC"), "-", "+")[0]
+        parsed = json.loads(fields["entry_conditions"])
+        names = {c["name"] for c in parsed}
+        assert "is_trend" in names and "l2_imbalance" in names
+        assert all(c["met"] for c in parsed)
+
+
+class TestSignalConsumerBackwardCompat:
+    """HLSignalSource must ignore the new stream field (HL->risk contract unchanged)."""
+
+    def test_signal_source_ignores_entry_conditions(self, redis_ops):
+        from venues.hyperliquid.adapters import HLSignalSource
+
+        s = TrendContinuationStrategy({})
+        sig = s.on_bar(make_features(
+            adx_1m=30.0, ema9_5m=200.0, ema21_5m=190.0,
+            l2_imbalance=0.3, spread_bps=5.0,
+        ))
+        assert sig is not None and sig.entry_conditions
+        publish_signal(redis_ops, sig)
+
+        source = HLSignalSource(redis_ops, ["BTC"])
+        unified = source.get_signals()
+        assert len(unified) == 1
+        u = unified[0]
+        assert u.setup_id == "hl_trend_continuation"
+        assert u.direction == "LONG"
+        # UnifiedSignal carries no condition data — the field is silently dropped.
+        assert not hasattr(u, "entry_conditions")
 
 
 # ---------------------------------------------------------------------------
