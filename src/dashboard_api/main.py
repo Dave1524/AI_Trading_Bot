@@ -190,3 +190,11 @@ def run() -> None:
 
 if __name__ == "__main__":
     run()
+
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
+
+# Serve frontend static files
+static_dir = Path(__file__).parent.parent.parent / "dist"
+if static_dir.exists():
+    app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
