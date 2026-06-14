@@ -1,0 +1,18 @@
+[Unit]
+Description=PolyScalper HL end-of-day trade analysis (oneshot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Paths match the live VPS layout (root@138.201.88.30) where the engine and
+# dashboard already run as host systemd services. Adjust if your checkout differs.
+WorkingDirectory=/root/AI_Trading_Bot
+Environment=PYTHONPATH=/root/AI_Trading_Bot/src
+# Optional: reuse the same env the engine service uses (Redis host, HL_SQLITE_PATH).
+# The leading "-" makes a missing file non-fatal.
+EnvironmentFile=-/root/AI_Trading_Bot/.env
+# NOTE: venv on the VPS is `venv/`, not `.venv/`.
+ExecStart=/root/AI_Trading_Bot/venv/bin/python scripts/analyze_hl_daily.py
+Nice=10
+TimeoutStartSec=120

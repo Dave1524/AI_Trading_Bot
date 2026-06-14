@@ -385,6 +385,57 @@ export const hlDailyPerformanceResponseSchema = z.object({
   trades: z.array(hlPerformanceTradeSchema),
 })
 
+// End-of-day analysis — lockstep with hl_daily_analysis_models.HLDailyAnalysisResponse.
+// Money + bySetup/bySymbol are sourced from the daily-performance accounting;
+// the R / hold / exit-reason block is sourced from the live trade journal, so
+// summary.trades (money, closed) and rMultiple.count (journal, live) may differ.
+export const hlGroupPnlSchema = z.object({
+  key: z.string(),
+  trades: z.number(),
+  netPnlUsd: z.number(),
+  winRate: z.number(),
+})
+
+export const hlDailyAnalysisResponseSchema = z.object({
+  date: z.string(),
+  timezone: z.string(),
+  dayStartMs: z.number(),
+  dayEndMs: z.number(),
+  generatedAtMs: z.number(),
+  summary: z.object({
+    netPnlUsd: z.number(),
+    grossPnlUsd: z.number(),
+    totalFeesUsd: z.number(),
+    fundingUsd: z.number(),
+    trades: z.number(),
+    wins: z.number(),
+    losses: z.number(),
+    winRate: z.number(),
+    source: hlAccountingSourceSchema,
+  }),
+  rMultiple: z.object({
+    count: z.number(),
+    avg: z.number(),
+    min: z.number(),
+    max: z.number(),
+    median: z.number(),
+  }),
+  sharpe: z.number(),
+  avgHoldSec: z.number(),
+  exitReasons: z.record(z.string(), z.number()),
+  stopBreakdown: z.object({
+    entryStop: z.number(),
+    timeStop: z.number(),
+    trailStop: z.number(),
+    target: z.number(),
+    reversal: z.number(),
+    manual: z.number(),
+    other: z.number(),
+  }),
+  bySetup: z.array(hlGroupPnlSchema),
+  bySymbol: z.array(hlGroupPnlSchema),
+})
+
 // Manual position intents (Phase 3 Slice C) — lockstep with hl_intent_models.py.
 export const hlIntentHandleSchema = z.object({
   intentId: z.string(),
@@ -437,6 +488,8 @@ export type HLAccountingSource = z.infer<typeof hlAccountingSourceSchema>
 export type HLPerformanceLeg = z.infer<typeof hlPerformanceLegSchema>
 export type HLPerformanceTrade = z.infer<typeof hlPerformanceTradeSchema>
 export type HLDailyPerformanceResponse = z.infer<typeof hlDailyPerformanceResponseSchema>
+export type HLGroupPnl = z.infer<typeof hlGroupPnlSchema>
+export type HLDailyAnalysisResponse = z.infer<typeof hlDailyAnalysisResponseSchema>
 export type HLIntentHandle = z.infer<typeof hlIntentHandleSchema>
 export type HLIntentAck = z.infer<typeof hlIntentAckSchema>
 

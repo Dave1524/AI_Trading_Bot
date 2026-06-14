@@ -1,0 +1,16 @@
+[Unit]
+Description=Run PolyScalper HL EOD analysis daily at 23:55 Europe/Amsterdam
+
+[Timer]
+# The timezone suffix needs systemd >= v252. If your systemd is older, OR you
+# prefer not to depend on it, set the SERVER timezone to Europe/Amsterdam
+#   sudo timedatectl set-timezone Europe/Amsterdam
+# and change this line to:  OnCalendar=*-*-* 23:55:00
+# The job recomputes the Amsterdam day itself, so correctness depends only on the
+# fire landing inside the target Amsterdam day — not on the exact minute.
+OnCalendar=*-*-* 23:55:00 Europe/Amsterdam
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

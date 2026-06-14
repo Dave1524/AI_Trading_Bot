@@ -365,6 +365,17 @@ def hl_journal_summary() -> str:
     return "hl:journal:summary"
 
 
+def hl_daily_analysis(date: str) -> str:
+    """String: frozen end-of-day trade-analysis snapshot for one Europe/Amsterdam day.
+
+    ``date`` is an ISO ``YYYY-MM-DD`` Amsterdam calendar date. Value is the JSON of
+    HLDailyAnalysisResponse. Writer: scripts/analyze_hl_daily.py (systemd daily timer).
+    Reader: GET /hl/daily-analysis (stored snapshot for past days; live recompute when
+    a day has no snapshot yet).
+    """
+    return f"hl:daily_analysis:{date}"
+
+
 def hl_manual_intent(symbol: str) -> str:
     """Redis Stream of operator manual-intent requests (UI → executor; Phase 3 Slice C).
 
@@ -455,6 +466,7 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:executor:paused": "string",
     "hl:executor:session_baseline": "string",
     "hl:journal:summary": "string",
+    "hl:daily_analysis:{date}": "string",
     "hl:active_trades:{symbol}": "hash",
     "hl:manual_intent:{symbol}": "stream",
     "hl:manual_intent_ack:{symbol}": "hash",

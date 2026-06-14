@@ -103,8 +103,8 @@ def get_daily_performance(
     *,
     limit: int = 100,
 ) -> HLDailyPerformanceResponse:
-    day = _parse_date(requested_date)
-    start_ms, end_ms = _amsterdam_day_bounds(day)
+    day = parse_date(requested_date)
+    start_ms, end_ms = amsterdam_day_bounds(day)
     rows = _merged_rows(ops, start_ms, end_ms)
     trades = [_trade_from_row(row) for row in rows]
     trades.sort(key=lambda trade: int(trade["exitTs"] or trade["entryTs"]), reverse=True)
@@ -296,13 +296,15 @@ def _summary(trades: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _parse_date(value: str | None) -> Date:
+def parse_date(value: str | None) -> Date:
+    """Parse an ISO date, defaulting to today in Amsterdam (shared with daily_analysis)."""
     if value:
         return Date.fromisoformat(value)
     return datetime.now(ZoneInfo(AMSTERDAM_TZ)).date()
 
 
-def _amsterdam_day_bounds(day: Date) -> tuple[int, int]:
+def amsterdam_day_bounds(day: Date) -> tuple[int, int]:
+    """[start_ms, end_ms) epoch-ms bounds of one Amsterdam calendar day."""
     tz = ZoneInfo(AMSTERDAM_TZ)
     start = datetime.combine(day, time.min, tzinfo=tz)
     end = start + timedelta(days=1)

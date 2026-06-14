@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import { ChartPanel } from '../components/hyperliquid/ChartPanel'
+import { DailyAnalysisCard } from '../components/hyperliquid/DailyAnalysisCard'
 import { DailyPerformanceModal } from '../components/hyperliquid/DailyPerformanceModal'
 import { EntryReadinessCard } from '../components/hyperliquid/EntryReadinessCard'
 import { FooterStatusBar } from '../components/hyperliquid/FooterStatusBar'
@@ -13,6 +14,7 @@ import { SystemRibbon } from '../components/hyperliquid/SystemRibbon'
 import { TerminalDock } from '../components/hyperliquid/TerminalDock'
 import { TerminalHeader } from '../components/hyperliquid/TerminalHeader'
 import { useFundingCountdown } from '../hooks/useFundingCountdown'
+import { useHLDailyAnalysis } from '../hooks/useHLDailyAnalysis'
 import { useHLDailyPerformance } from '../hooks/useHLDailyPerformance'
 import { useHLBootstrap } from '../hooks/useHLBootstrap'
 import { useHLCandles } from '../hooks/useHLCandles'
@@ -51,6 +53,7 @@ export function HyperliquidTerminalView() {
   useHLStream(session.selectedSymbol)
   const fundingCountdown = useFundingCountdown()
   const dailyPerformance = useHLDailyPerformance()
+  const dailyAnalysis = useHLDailyAnalysis()
   const scorecard = useHLScorecard()
 
   const liveMode = topBar?.mode === 'live'
@@ -140,6 +143,12 @@ export function HyperliquidTerminalView() {
               />
             </>
           )}
+
+          <DailyAnalysisCard
+            data={dailyAnalysis.data}
+            loading={dailyAnalysis.loading}
+            error={dailyAnalysis.error}
+          />
         </div>
       </div>
 

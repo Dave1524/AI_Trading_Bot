@@ -16,7 +16,7 @@ Exclusions:
   - Pairs with intervened=1 (operator override contaminated the comparison).
 
 Usage:
-    python scripts/report_shadow_ab.py [--db data/hl_paper.db]
+    python scripts/report_shadow_ab.py [--db data/hl_trading.db]
                                         [--since-ms 1700000000000]
                                         [--taker-fee-exit-bps 3.5]
                                         [--exit-slippage-bps 2.0]
@@ -38,6 +38,15 @@ from typing import NamedTuple
 N_PAIRS_MIN = 200
 BOOTSTRAP_RESAMPLES = 10_000
 RANDOM_SEED = 42
+
+
+def _default_db_path() -> str:
+    """Canonical HL SQLite path; mirrors run_hl.py._hl_sqlite_path.
+
+    The journal (hl_trade_journal) lives in data/hl_trading.db — where the executor
+    writes and run_hl / performance / fills / clean_hl_paper_state all read.
+    """
+    return os.environ.get("HL_SQLITE_PATH", "data/hl_trading.db")
 
 
 class Pair(NamedTuple):
@@ -249,8 +258,8 @@ def run(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Shadow A/B exit experiment report")
-    parser.add_argument("--db", default="data/hl_paper.db",
-                        help="SQLite database path (default: data/hl_paper.db)")
+    parser.add_argument("--db", default=_default_db_path(),
+                        help="SQLite database path (default: $HL_SQLITE_PATH or data/hl_trading.db)")
     parser.add_argument("--since-ms", type=int, default=None,
                         help="Only include trades with exit_ts_ms >= this value")
     parser.add_argument("--taker-fee-exit-bps", type=float, default=3.5,

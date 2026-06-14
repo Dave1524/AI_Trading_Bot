@@ -45,6 +45,7 @@ from dashboard_api.models.hl_intent_models import (
     HLStopIntentRequest,
     HLTargetIntentRequest,
 )
+from dashboard_api.models.hl_daily_analysis_models import HLDailyAnalysisResponse
 from dashboard_api.models.hl_journal_models import JournalSummary, ScorecardResponse
 from dashboard_api.models.hl_market_models import HLCandleResponse
 from dashboard_api.models.hl_performance_models import HLDailyPerformanceResponse
@@ -56,6 +57,7 @@ from dashboard_api.models.hl_terminal_models import (
     HLStatusResponse,
 )
 from dashboard_api.services.hl import (
+    daily_analysis,
     fills,
     journal_service,
     manual_intents,
@@ -256,6 +258,22 @@ def get_hl_scorecard(
     Fail-safe: missing DB or query error -> empty rows, HTTP 200.
     """
     return scorecard_service.get_scorecard(fills.get_hl_db(), since_ts, variant)
+
+
+@router.get("/hl/daily-analysis", response_model=HLDailyAnalysisResponse)
+def get_hl_daily_analysis(
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+) -> HLDailyAnalysisResponse:
+    """End-of-day trade analysis for one Amsterdam day.
+
+    Returns the frozen 23:55 snapshot when one exists (past days), else recomputes
+    live from SQLite + Redis (today, or any un-snapshotted day). Fail-safe: missing
+    sources yield an all-zero analysis, HTTP 200.
+    """
+    return daily_analysis.get_daily_analysis(
+        ops, fills.get_hl_db(), date, now_ms=int(time.time() * 1000)
+    )
 
 
 # --- Manual position intents (Phase 3 Slice C) -------------------------------

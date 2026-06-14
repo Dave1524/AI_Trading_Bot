@@ -4,6 +4,7 @@ import {
   hlBootstrapResponseSchema,
   hlCandleResponseSchema,
   hlEventLogResponseSchema,
+  hlDailyAnalysisResponseSchema,
   hlDailyPerformanceResponseSchema,
   hlIntentAckSchema,
   hlIntentHandleSchema,
@@ -39,6 +40,13 @@ export const getHLDailyPerformance = (date?: string) => {
   if (date) params.set('date', date)
   const query = params.toString()
   return apiGet(`/hl/performance/day${query ? `?${query}` : ''}`, hlDailyPerformanceResponseSchema)
+}
+
+export const getHLDailyAnalysis = (date?: string) => {
+  const params = new URLSearchParams()
+  if (date) params.set('date', date)
+  const query = params.toString()
+  return apiGet(`/hl/daily-analysis${query ? `?${query}` : ''}`, hlDailyAnalysisResponseSchema)
 }
 
 export const createHLOrder = (payload: HLOrderRequest) =>

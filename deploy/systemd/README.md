@@ -1,0 +1,80 @@
+# HL end-of-day trade analysis — systemd timer (VPS)
+
+Runs `scripts/analyze_hl_daily.py` once a day, near the end of the Europe/Amsterdam
+day. It writes a frozen JSON snapshot to Redis (`hl:daily_analysis:{YYYY-MM-DD}`)
+and upserts a flat row into `data/daily_analysis.csv`. The dashboard endpoint
+`GET /api/hl/daily-analysis` serves that snapshot (and recomputes live for the
+current, not-yet-snapshotted day).
+
+The job is **process-isolated** from the trading engine: it runs as its own
+oneshot unit, only reads SQLite/Redis, and on any error exits non-zero (logged by
+systemd) without touching the bot. A day with no trades still produces an all-zero
+snapshot.
+
+## Why systemd, not the Mac
+
+systemd does not exist on macOS — this timer is the **VPS deployment artifact**.
+For local/manual runs on the Mac, just invoke the script (see "Run on demand").
+
+## Day-boundary semantics
+
+The script always computes the **current Amsterdam day** (`--date` overrides).
+Firing at 23:55 Amsterdam captures that day ~complete. Because the script derives
+the Amsterdam window itself, a late or jittered fire is still correct as long as it
+lands inside the intended Amsterdam day. If you cannot use the `OnCalendar`
+timezone suffix (systemd < v252), set the **server** timezone to Europe/Amsterdam
+instead (see the note in the `.timer`).
+
+## Install
+
+1. The `.service` is pre-filled for the live VPS layout (`/root/AI_Trading_Bot`,
+   `venv/`, run as root alongside `hl-trading-bot.service`). Adjust the paths only
+   if your checkout differs.
+2. Install and enable:
+
+   ```sh
+   sudo cp deploy/systemd/hl-daily-analysis.service /etc/systemd/system/
+   sudo cp deploy/systemd/hl-daily-analysis.timer   /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now hl-daily-analysis.timer
+   systemctl list-timers hl-daily-analysis.timer
+   ```
+
+3. Smoke-test the job immediately (does not wait for 23:55):
+
+   ```sh
+   sudo systemctl start hl-daily-analysis.service
+   journalctl -u hl-daily-analysis.service -n 40 --no-pager
+   ```
+
+## Verify
+
+```sh
+redis-cli get "hl:daily_analysis:$(TZ=Europe/Amsterdam date +%F)"
+tail -n 5 data/daily_analysis.csv
+curl -s localhost:8000/api/hl/daily-analysis | jq .summary
+```
+
+## Run on demand (local Mac / dev)
+
+```sh
+PYTHONPATH=src .venv/bin/python scripts/analyze_hl_daily.py            # today
+PYTHONPATH=src .venv/bin/python scripts/analyze_hl_daily.py --date 2026-06-12
+```
+
+(On the VPS the venv is `venv/`, not `.venv/`.)
+
+## Making the endpoint live
+
+The timer only writes Redis + CSV; the `GET /api/hl/daily-analysis` route is served
+by the dashboard process, which must include this code:
+
+- **VPS** (target): the dashboard is the `hl-dashboard-api` **systemd host service**
+  running from source — `git pull && sudo systemctl restart hl-dashboard-api`.
+  No docker build involved.
+- **Local docker-compose stack**: `dashboard_api` runs from a built image with no
+  source mount — `docker compose build dashboard_api && docker compose up -d
+  dashboard_api`.
+
+Either way the timer writes the snapshot regardless, since it runs against the same
+Redis/SQLite the engine uses.

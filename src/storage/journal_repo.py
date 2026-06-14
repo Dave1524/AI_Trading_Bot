@@ -240,6 +240,31 @@ def get_journal_entries(
     return [dict(row) for row in cursor.fetchall()]
 
 
+def get_journal_rows_in_window(
+    db: DatabaseManager,
+    start_ms: int,
+    end_ms: int,
+    variant: str | None = "live",
+) -> list[dict]:
+    """Closed trades whose exit falls in [start_ms, end_ms), oldest exit first.
+
+    The R-multiple source for the end-of-day analysis: realized_R / time_in_trade_sec /
+    exit_reason are NOT NULL here, unlike the trade_log mirror. Defaults to
+    variant='live' so the paper-execution arm is never polluted by shadow_trail rows;
+    pass None to span arms. No LIMIT — a single Amsterdam day is bounded.
+    """
+    clauses = ["exit_ts_ms >= ?", "exit_ts_ms < ?"]
+    params: list[object] = [start_ms, end_ms]
+    if variant is not None:
+        clauses.append("variant = ?")
+        params.append(variant)
+    cursor = db.execute(
+        f"SELECT * FROM hl_trade_journal WHERE {' AND '.join(clauses)} ORDER BY exit_ts_ms ASC",
+        tuple(params),
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
 def clear_all_hl_journal(db: DatabaseManager) -> int:
     """DELETE all rows from hl_trade_journal. Safe if empty. Returns rowcount.
 

@@ -15,6 +15,14 @@ vi.mock('../hooks/useHLDailyPerformance', () => ({
     refresh: vi.fn(),
   })),
 }))
+vi.mock('../hooks/useHLDailyAnalysis', () => ({
+  useHLDailyAnalysis: vi.fn(() => ({
+    data: null,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  })),
+}))
 vi.mock('../hooks/useHLCandles', () => ({
   useHLCandles: vi.fn(() => ({ candles: [], candlesLoading: false, candlesError: null })),
 }))

@@ -8,6 +8,7 @@ from redis_layer.keys import (
     system_data_stale, paper_position,
     hl_bar_close,
     hl_executor_paused, hl_executor_session_baseline,
+    hl_daily_analysis,
     hl_manual_intent, hl_manual_intent_ack,
     system_metrics_llm_calls,
     system_metrics_llm_returns,
@@ -124,6 +125,11 @@ class TestKeyRegistry:
         # hl-exit-01: cached per-setup/per-regime R-expectancy summary.
         assert KEY_REGISTRY["hl:journal:summary"] == "string"
 
+    def test_hl_daily_analysis_key(self):
+        # EOD analysis: frozen per-Amsterdam-day trade-analysis snapshot.
+        assert hl_daily_analysis("2026-06-14") == "hl:daily_analysis:2026-06-14"
+        assert KEY_REGISTRY["hl:daily_analysis:{date}"] == "string"
+
     def test_challenger_and_gate_keys_in_registry(self):
         # Story 243 / 244: champion-challenger evaluation + learner gate.
         assert KEY_REGISTRY["learner:challenger:current"] == "string"
@@ -131,7 +137,7 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["learner:gate:state"] == "string"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 62
+        assert len(KEY_REGISTRY) == 63
 
     def test_hl_manual_intent_keys(self):
         # Phase 3 Slice C: operator manual-intent stream + executor ack.

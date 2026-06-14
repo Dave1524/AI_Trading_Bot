@@ -435,3 +435,36 @@ def test_trade_series_null_regime_buckets_as_none(journal_db: DatabaseManager) -
     journal_db.commit()
     series = journal_repo.get_trade_series_by_setup_regime(journal_db)
     assert series[("trend_continuation", None)] == [1.0]
+
+
+# --- get_journal_rows_in_window (end-of-day analysis source) -------------------
+
+
+def test_rows_in_window_filters_by_exit_and_variant(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("before", exit_ts_ms=500))
+    journal_repo.insert_journal_entry(journal_db, _closed("inside", exit_ts_ms=1_500))
+    journal_repo.insert_journal_entry(journal_db, _closed("at_end", exit_ts_ms=2_000))
+    journal_repo.insert_journal_entry(journal_db, _closed("shadow", exit_ts_ms=1_600, variant="shadow_trail"))
+    journal_db.commit()
+
+    rows = journal_repo.get_journal_rows_in_window(journal_db, 1_000, 2_000)
+
+    # [start, end): 'inside' only — 'before' is < start, 'at_end' is == end, 'shadow' is filtered.
+    assert [r["trade_id"] for r in rows] == ["inside"]
+
+
+def test_rows_in_window_orders_oldest_exit_first(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("c", exit_ts_ms=1_300))
+    journal_repo.insert_journal_entry(journal_db, _closed("a", exit_ts_ms=1_100))
+    journal_repo.insert_journal_entry(journal_db, _closed("b", exit_ts_ms=1_200))
+    journal_db.commit()
+    rows = journal_repo.get_journal_rows_in_window(journal_db, 1_000, 2_000)
+    assert [r["trade_id"] for r in rows] == ["a", "b", "c"]
+
+
+def test_rows_in_window_variant_none_spans_arms(journal_db: DatabaseManager) -> None:
+    journal_repo.insert_journal_entry(journal_db, _closed("live1", exit_ts_ms=1_100, variant="live"))
+    journal_repo.insert_journal_entry(journal_db, _closed("sh1", exit_ts_ms=1_200, variant="shadow_trail"))
+    journal_db.commit()
+    rows = journal_repo.get_journal_rows_in_window(journal_db, 1_000, 2_000, variant=None)
+    assert len(rows) == 2
