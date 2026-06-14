@@ -42,7 +42,7 @@ export function FooterStatusBar({
   const spreadBps = market?.spreadBps ?? null
 
   return (
-    <div className="flex flex-wrap items-center gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]/70 px-4 py-2 text-xs">
+    <div className="flex flex-wrap items-center gap-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]/70 px-4 py-2 text-xs">
       <_ConnectionDot connection={connection} />
       {equity != null && (
         <_Stat label="Equity" value={`$${formatNumber(equity, 0)}`} />
@@ -52,13 +52,14 @@ export function FooterStatusBar({
           type="button"
           aria-label="Open daily performance"
           onClick={onDayPnlClick}
-          className="cursor-pointer rounded-md border border-transparent px-1 py-0.5 transition hover:border-[var(--color-border)] hover:bg-[var(--color-surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]/70"
+          className="cursor-pointer rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)]/60 px-2.5 py-1 transition hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]/70"
         >
-          <_Stat
-            label="Day PnL"
-            value={`${dayPnl >= 0 ? '+' : ''}$${formatNumber(dayPnl, 0)}`}
-            tone={_pnlTone(dayPnl, lossCap)}
-          />
+          <span className="flex items-baseline gap-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--color-text-faint)]">DAY PNL</span>
+            <span className={`font-mono font-semibold ${_toneClass(_pnlTone(dayPnl, lossCap))}`}>
+              {`${dayPnl >= 0 ? '+' : ''}$${formatNumber(dayPnl, 0)}`}
+            </span>
+          </span>
         </button>
       )}
       {account && (
@@ -111,20 +112,22 @@ function _Stat({
   value: string
   tone?: 'neutral' | 'success' | 'danger' | 'warning' | 'faint'
 }) {
-  const colorClass = {
+  return (
+    <div className="flex items-baseline gap-1">
+      <span className="text-[var(--color-text-faint)] uppercase tracking-[0.1em]">{label}</span>
+      <span className={`font-mono font-semibold ${_toneClass(tone)}`}>{value}</span>
+    </div>
+  )
+}
+
+function _toneClass(tone: 'neutral' | 'success' | 'danger' | 'warning' | 'faint') {
+  return {
     neutral: 'text-[var(--color-text)]',
     success: 'text-[var(--color-success)]',
     danger: 'text-[var(--color-danger)]',
     warning: 'text-[var(--color-warning)]',
     faint: 'text-[var(--color-text-faint)]',
   }[tone]
-
-  return (
-    <div className="flex items-baseline gap-1">
-      <span className="text-[var(--color-text-faint)] uppercase tracking-[0.1em]">{label}</span>
-      <span className={`font-mono font-semibold ${colorClass}`}>{value}</span>
-    </div>
-  )
 }
 
 function _HeatChip({ heatR, maxR }: { heatR: number; maxR: number }) {

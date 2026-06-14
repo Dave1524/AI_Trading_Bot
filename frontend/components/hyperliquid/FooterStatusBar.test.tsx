@@ -125,6 +125,7 @@ describe('FooterStatusBar', () => {
         onDayPnlClick={vi.fn()}
       />,
     )
+    expect(screen.getByText('DAY PNL')).toBeInTheDocument()
     expect(screen.getByText('+$100')).toBeInTheDocument()
   })
 
