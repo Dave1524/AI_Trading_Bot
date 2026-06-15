@@ -191,6 +191,7 @@ def _run_pipeline_only(cfg, meta, redis_client, logger):
 
 
 def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
+    from agents.hl_allocator_agent import HLAllocatorAgent
     from agents.hl_data_pipeline import HLDataPipelineAgent
     from agents.hl_executor_agent import HLExecutorAgent
     from agents.hl_risk_agent import HLRiskAgent
@@ -254,6 +255,17 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     )
     threading.Thread(
         target=regime_agent.start, daemon=True, name="hl-regime-agent"
+    ).start()
+
+    allocator_agent = HLAllocatorAgent(
+        config=global_cfg,
+        hl_config=cfg,
+        redis_client=redis_client,
+        risk_config=_DEFAULT_RISK_CONFIG,
+        db=db,
+    )
+    threading.Thread(
+        target=allocator_agent.start, daemon=True, name="hl-allocator-agent"
     ).start()
 
     logger.info(

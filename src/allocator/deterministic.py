@@ -1,0 +1,202 @@
+"""Deterministic portfolio allocator — rules-first, no AI, no I/O.
+
+compute_allocation(regime_by_symbol, metrics, config, ts_ms) → AllocationConfig
+
+Three steps (per M3.1 brief §What):
+  1. Active set from the regime floor  — regime_rules lookup → base active set.
+  2. Expectancy tilt                   — clamp(multiplier, band) per (setup_id, count).
+  3. Normalize + floors + max_concurrent — drop sub-floor; top-N by weight.
+
+Pure: no Redis, no DB, no clock reads. Deterministic: same inputs → same output.
+"""
+from __future__ import annotations
+
+import uuid
+
+from allocator.config import AllocationConfig
+from allocator.families import resolve_families
+
+# HL known setups — used to fully populate active dict (including inactive entries)
+_ALL_KNOWN_SETUPS: list[str] = [
+    "hl_trend_continuation",
+    "hl_breakout",
+    "hl_mean_reversion",
+]
+
+# Default tilt band if not supplied in config
+_DEFAULT_TILT_MIN = 0.5
+_DEFAULT_TILT_MAX = 1.5
+_DEFAULT_MIN_SAMPLE = 10
+
+
+def compute_allocation(
+    regime_by_symbol: dict[str, str],
+    metrics: dict[str, dict],
+    config: dict,
+    ts_ms: int,
+) -> AllocationConfig:
+    """Compute a deterministic AllocationConfig from regime + per-strategy metrics.
+
+    Parameters
+    ----------
+    regime_by_symbol:
+        Mapping of symbol → regime string (e.g. {"BTC": "TRENDING"}).
+        Empty dict or missing keys → treats as "unknown".
+    metrics:
+        Per-setup_id metric dict, keyed by setup_id.
+        Expected fields: {"avg_realized_R": float, "count": int}.
+        Missing or empty → neutral tilt (multiplier = 1.0).
+    config:
+        Risk-config dict containing the allocator_* knobs (from hl_default_risk_config).
+    ts_ms:
+        Wall-clock milliseconds for this snapshot (passed in, not read here).
+
+    Returns
+    -------
+    AllocationConfig with source="deterministic".
+    """
+    regime_rules: dict[str, list[str]] = config.get("allocator_regime_rules", {})
+    min_weight_floor: float = float(config.get("allocator_min_weight_floor", 0.25))
+    max_concurrent: int = int(config.get("allocator_max_concurrent_strategies", 3))
+    tilt_min: float = float(config.get("allocator_tilt_min_multiplier", _DEFAULT_TILT_MIN))
+    tilt_max: float = float(config.get("allocator_tilt_max_multiplier", _DEFAULT_TILT_MAX))
+    min_sample: int = int(config.get("allocator_min_sample", _DEFAULT_MIN_SAMPLE))
+    family_overrides: dict[str, str] = config.get("allocator_family_overrides", {})
+
+    # ── Step 1: active set from dominant regime ──────────────────────────────
+    dominant = _pick_dominant_regime(regime_by_symbol)
+    base_active_set: list[str] = regime_rules.get(dominant, regime_rules.get("unknown", _ALL_KNOWN_SETUPS[:]))
+
+    # ── Step 2: expectancy tilt ──────────────────────────────────────────────
+    raw_weights: dict[str, float] = {}
+    for setup_id in base_active_set:
+        raw_weights[setup_id] = _tilt_weight(setup_id, metrics, min_sample, tilt_min, tilt_max)
+
+    # ── Step 3: normalize, floors, max_concurrent ───────────────────────────
+    active_ids, final_weights = _normalize_and_filter(
+        raw_weights, min_weight_floor, max_concurrent
+    )
+
+    # Build full active dict — all known setups listed; inactive = False
+    all_setups = set(_ALL_KNOWN_SETUPS) | set(base_active_set)
+    active: dict[str, bool] = {sid: (sid in active_ids) for sid in all_setups}
+    weights: dict[str, float] = {sid: final_weights.get(sid, 0.0) for sid in all_setups}
+
+    # Families only for active setups
+    families = resolve_families(active_ids, family_overrides)
+    # Pad with "unknown" for the inactive ones (keeps the shape consistent)
+    for sid in all_setups:
+        if sid not in families:
+            families[sid] = "unknown"
+
+    return AllocationConfig(
+        allocator_id=str(uuid.uuid4()),
+        ts_ms=ts_ms,
+        source="deterministic",
+        regime_by_symbol=dict(regime_by_symbol),
+        active=active,
+        weights=weights,
+        families=families,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+def _pick_dominant_regime(regime_by_symbol: dict[str, str]) -> str:
+    """Return the most-common regime label across symbols.
+
+    Tie-breaking: first occurrence (sorted by symbol name for determinism).
+    Falls back to "unknown" when regime_by_symbol is empty or all labels
+    are missing/blank.
+    """
+    if not regime_by_symbol:
+        return "unknown"
+
+    counts: dict[str, int] = {}
+    for regime in regime_by_symbol.values():
+        label = (regime or "unknown").strip()
+        if not label:
+            label = "unknown"
+        counts[label] = counts.get(label, 0) + 1
+
+    if not counts:
+        return "unknown"
+
+    # Deterministic tie-break: highest count first, then lexicographic label
+    dominant = max(counts, key=lambda r: (counts[r], r))
+    return dominant
+
+
+def _tilt_weight(
+    setup_id: str,
+    metrics: dict[str, dict],
+    min_sample: int,
+    tilt_min: float,
+    tilt_max: float,
+) -> float:
+    """Compute the raw (pre-normalization) weight for one active setup.
+
+    Base weight = 1.0.  Apply a monotonic multiplier derived from avg_realized_R
+    if count >= min_sample, else neutral multiplier = 1.0.  Multiplier clamped
+    to [tilt_min, tilt_max].
+
+    The mapping is additive: multiplier = 1.0 + avg_realized_R (clamped).
+    avg_realized_R typically lives in [-2, +2] R; we clamp the result so the
+    allocator cannot amplify luck on a short streak.
+    """
+    m = metrics.get(setup_id)
+    if m is None:
+        return 1.0
+
+    count = int(m.get("count", 0))
+    if count < min_sample:
+        return 1.0  # neutral — not enough data (Vision §10)
+
+    avg_r: float = float(m.get("avg_realized_R", 0.0))
+    # Additive tilt: 1.0 + avg_realized_R, bounded to [tilt_min, tilt_max]
+    multiplier = max(tilt_min, min(tilt_max, 1.0 + avg_r))
+    return multiplier
+
+
+def _normalize_and_filter(
+    raw_weights: dict[str, float],
+    min_weight_floor: float,
+    max_concurrent: int,
+) -> tuple[set[str], dict[str, float]]:
+    """Normalize raw weights, drop sub-floor strategies, enforce top-N.
+
+    Returns (active_ids, normalized_weight_dict).  active_ids is the set that
+    survived both the floor filter and max_concurrent cap.
+    """
+    if not raw_weights:
+        return set(), {}
+
+    total = sum(raw_weights.values())
+    if total <= 0.0:
+        # All weights non-positive — equal share among all
+        n = len(raw_weights)
+        normed = {sid: 1.0 / n for sid in raw_weights}
+    else:
+        normed = {sid: w / total for sid, w in raw_weights.items()}
+
+    # Drop strategies whose normalized weight is below the floor
+    survivors = {sid: w for sid, w in normed.items() if w >= min_weight_floor}
+
+    if not survivors:
+        # All fell below floor — keep the top one to avoid empty active set
+        best = max(normed, key=lambda s: normed[s])
+        survivors = {best: normed[best]}
+
+    # Apply max_concurrent cap: keep the top-N by weight (descending, deterministic tie-break)
+    if len(survivors) > max_concurrent:
+        ranked = sorted(survivors, key=lambda s: (-survivors[s], s))
+        survivors = {s: survivors[s] for s in ranked[:max_concurrent]}
+
+    # Re-normalize after trimming (so active weights sum to 1.0)
+    survivor_total = sum(survivors.values())
+    if survivor_total > 0.0:
+        survivors = {sid: w / survivor_total for sid, w in survivors.items()}
+
+    return set(survivors.keys()), survivors
