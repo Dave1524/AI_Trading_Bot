@@ -84,3 +84,55 @@ class ScorecardResponse(BaseModel):
     total_trades: int
     since_ts: int | None
     variant: str
+
+
+# ---------------------------------------------------------------------------
+# M3.3 — Per-strategy risk-contribution view
+# ---------------------------------------------------------------------------
+
+
+class RiskContributionRow(BaseModel):
+    """One row of the per-strategy risk-contribution table (M3.3).
+
+    ``setup_id`` is the strategy key. When ``hl:executor:positions`` has no
+    ``setup_id`` field on the position record the service degrades to per-symbol
+    rather than fabricate a setup_id. ``family`` and ``weight`` come from the
+    published AllocationConfig (m3-0 floor defaults when the key is absent).
+
+    VaR estimate uses the simple-var formula (label as estimate):
+        var_usd ≈ open_notional_usd × volatility_R × risk_pct
+    This is a transparent, deterministic per-strategy risk proxy; no third-party
+    statistical library required.
+
+    ``liq_dist_pct`` = min stop-proximity across open positions for this key:
+        abs(mark − stop) / mark × 100
+    Smaller = closer to the stop (more danger-colored in the UI).
+    Zero when no stop price is set on the position.
+    """
+
+    setup_id: str
+    family: str
+    weight: float  # from AllocationConfig.weight_for (1.0 floor)
+    volatility_R: float  # sample stddev of recent realized_R for this setup
+    risk_pct: float  # avg risk per trade (0..1)
+    var_usd: float  # simple-var estimate (open_notional × volatility_R × risk_pct)
+    concentration_pct: float  # this setup's share of total open notional (0..100)
+    liq_dist_pct: float  # min stop-proximity across open positions (0..100)
+
+
+class RiskContributionResponse(BaseModel):
+    """Risk-contribution view payload (M3.3).
+
+    ``rows`` is empty when there are no open positions or no journal data.
+    Fail-safe: any backend error → empty rows, HTTP 200 (mirrors scorecard_service).
+    ``portfolio_var_usd`` is the sum of per-row var_usd (a rough portfolio estimate).
+    ``total_open_notional_usd`` is the sum of notionalUsd across all open positions.
+    ``as_of_ts`` is the wall-clock ms when the snapshot was assembled.
+    ``variant`` mirrors the journal arm used for volatility/risk metrics.
+    """
+
+    rows: list[RiskContributionRow]
+    portfolio_var_usd: float
+    total_open_notional_usd: float
+    as_of_ts: int
+    variant: str
