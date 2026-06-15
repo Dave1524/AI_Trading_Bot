@@ -81,10 +81,15 @@ def _btc_position(
     mark_px: float = 51_000.0,
     stop_px: float = 49_000.0,
     size: float = 0.1,
+    setup_id: str | None = "hl_trend_continuation",
 ) -> dict:
-    """Minimal open-position dict matching hl:executor:positions schema."""
+    """Minimal open-position dict matching hl:executor:positions schema.
+
+    The executor writes setup_id into the position payload (_position_payload), so the
+    fixture carries it too; pass setup_id=None to exercise the legacy fallback.
+    """
     notional = mark_px * size
-    return {
+    pos = {
         "side": "LONG",
         "size": size,
         "entryPrice": entry_px,
@@ -96,6 +101,9 @@ def _btc_position(
         "unrealizedPnlUsd": (mark_px - entry_px) * size,
         "notionalUsd": notional,
     }
+    if setup_id is not None:
+        pos["setup_id"] = setup_id
+    return pos
 
 
 def _eth_position(
@@ -104,9 +112,10 @@ def _eth_position(
     mark_px: float = 3_100.0,
     stop_px: float = 2_900.0,
     size: float = 1.0,
+    setup_id: str | None = "hl_mean_reversion",
 ) -> dict:
     notional = mark_px * size
-    return {
+    pos = {
         "side": "LONG",
         "size": size,
         "entryPrice": entry_px,
@@ -118,9 +127,10 @@ def _eth_position(
         "unrealizedPnlUsd": (mark_px - entry_px) * size,
         "notionalUsd": notional,
     }
+    if setup_id is not None:
+        pos["setup_id"] = setup_id
+    return pos
 
-
-_ALLOC_KEY = "hl:allocator:config"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -199,22 +209,36 @@ def test_ops_none_returns_empty_response(journal_db: DatabaseManager) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_single_position_one_row(journal_db: DatabaseManager) -> None:
-    """One open BTC position + journal data → one RiskContributionRow."""
+def test_single_position_keyed_by_setup_with_metrics(journal_db: DatabaseManager) -> None:
+    """One open BTC position (setup_id) + matching journal data → per-strategy row.
+
+    realized_R = [-1, 0, 1] → sample stddev = 1.0 (volatility_R), risk_pct from the
+    journal — both must surface on the row (proving the setup_id join resolves).
+    """
     for i in range(3):
         journal_repo.insert_journal_entry(
             journal_db,
-            _closed(f"t{i}", setup_id="trend_continuation", realized_R=float(i - 1)),
+            _closed(f"t{i}", setup_id="hl_trend_continuation", realized_R=float(i - 1)),
         )
     journal_db.commit()
 
-    ops = _FakeOps(positions={"BTC": _btc_position()})
+    ops = _FakeOps(positions={"BTC": _btc_position(setup_id="hl_trend_continuation")})
     resp = risk_contribution_service.get_risk_contribution(journal_db, ops)
     assert len(resp.rows) == 1
     row = resp.rows[0]
     assert isinstance(row, RiskContributionRow)
-    assert row.setup_id == "BTC"  # per-symbol fallback (no setup_id on position)
+    assert row.setup_id == "hl_trend_continuation"  # grouped by strategy, not symbol
     assert row.concentration_pct == pytest.approx(100.0)
+    assert row.volatility_R == pytest.approx(1.0, rel=0.01)  # journal metric joined
+    assert row.risk_pct > 0.0
+
+
+def test_position_without_setup_id_falls_back_to_symbol(journal_db: DatabaseManager) -> None:
+    """A legacy position record with no setup_id degrades to its symbol, not dropped."""
+    ops = _FakeOps(positions={"BTC": _btc_position(setup_id=None)})
+    resp = risk_contribution_service.get_risk_contribution(journal_db, ops)
+    assert len(resp.rows) == 1
+    assert resp.rows[0].setup_id == "BTC"
 
 
 # ---------------------------------------------------------------------------
@@ -231,11 +255,16 @@ def test_two_positions_concentration_sums_to_100(journal_db: DatabaseManager) ->
 
     ops = _FakeOps(positions={"BTC": btc, "ETH": eth})
     resp = risk_contribution_service.get_risk_contribution(journal_db, ops)
+    # Rows are keyed by strategy: BTC→hl_trend_continuation, ETH→hl_mean_reversion.
     concentrations = {r.setup_id: r.concentration_pct for r in resp.rows}
     total_conc = sum(concentrations.values())
     assert total_conc == pytest.approx(100.0, abs=0.1)
-    assert concentrations["BTC"] == pytest.approx(btc_notional / total * 100, rel=0.01)
-    assert concentrations["ETH"] == pytest.approx(eth_notional / total * 100, rel=0.01)
+    assert concentrations["hl_trend_continuation"] == pytest.approx(
+        btc_notional / total * 100, rel=0.01
+    )
+    assert concentrations["hl_mean_reversion"] == pytest.approx(
+        eth_notional / total * 100, rel=0.01
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -313,6 +342,23 @@ def test_no_allocator_key_uses_floor_weight(journal_db: DatabaseManager) -> None
     # Floor AllocationConfig.weight_for → 1.0 for any unknown setup_id
     assert row.weight == pytest.approx(1.0)
     assert row.family == "unknown"
+
+
+def test_allocator_weight_and_family_resolve_by_setup_id(journal_db: DatabaseManager) -> None:
+    """A published allocation config is looked up by the position's setup_id."""
+    alloc_raw = _make_alloc_raw(
+        weights={"hl_trend_continuation": 0.6},
+        families={"hl_trend_continuation": "momentum"},
+    )
+    ops = _FakeOps(
+        positions={"BTC": _btc_position(setup_id="hl_trend_continuation")},
+        alloc_raw=alloc_raw,
+    )
+    resp = risk_contribution_service.get_risk_contribution(journal_db, ops)
+    row = resp.rows[0]
+    assert row.setup_id == "hl_trend_continuation"
+    assert row.weight == pytest.approx(0.6)
+    assert row.family == "momentum"
 
 
 # ---------------------------------------------------------------------------

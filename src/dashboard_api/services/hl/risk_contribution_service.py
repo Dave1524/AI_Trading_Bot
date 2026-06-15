@@ -9,10 +9,10 @@ Transparent, deterministic, no external deps. Labelled as an estimate in the mod
 Fail-safe at the boundary: any error or missing DB/Redis → empty response, HTTP 200.
 Read-only: never mutates trading state or calls the executor.
 
-Caveat: ``hl:executor:positions`` does not carry a ``setup_id`` field at the position
-level (M3.2 caveat inherited here). The service degrades to per-symbol grouping
-(key = symbol) rather than per-strategy. If setup_id is added to the position record
-in a future story the grouping logic can be updated without touching the response model.
+Grouping: ``hl:executor:positions`` records carry a ``setup_id`` field (written by the
+executor at ``_position_payload``), so each row is keyed by the position's strategy.
+A position that lacks one (legacy/partial record) degrades gracefully to its symbol so
+the view never drops a position. Per-setup journal metrics join on this same setup_id.
 """
 
 from __future__ import annotations
@@ -41,11 +41,11 @@ def get_risk_contribution(
     since_ts: int | None = None,
     variant: str = "live",
 ) -> RiskContributionResponse:
-    """Assemble the per-symbol risk-contribution snapshot.
+    """Assemble the per-strategy risk-contribution snapshot.
 
-    Groups open positions by symbol (degraded from setup_id — see module docstring).
-    Enriches each group with volatility/risk metrics from the journal when available.
-    Fail-safe: any error → empty response, HTTP 200.
+    Groups open positions by their ``setup_id`` (falling back to the symbol when a
+    position lacks one). Enriches each row with volatility/risk metrics from the
+    journal, joined on setup_id. Fail-safe: any error → empty response, HTTP 200.
     """
     as_of_ts = int(time.time() * 1000)
     try:
@@ -86,13 +86,12 @@ def _build(
         safe_float(pos.get("notionalUsd")) or 0.0 for pos in positions.values()
     )
 
-    # --- assemble rows (one per symbol / degraded per-symbol key) ---
+    # --- assemble rows (one per open position, keyed by its strategy) ---
     rows: list[RiskContributionRow] = []
     for symbol, pos in positions.items():
-        # Degradation: use symbol as the setup_id key when no setup_id on position.
-        # If the executor ever writes setup_id into the position record this becomes:
-        #   key = pos.get("setup_id") or symbol
-        key = symbol
+        # Group by the position's strategy; fall back to symbol for a record that
+        # predates setup_id on the position payload, so a position is never dropped.
+        key = pos.get("setup_id") or symbol
 
         notional = safe_float(pos.get("notionalUsd")) or 0.0
         mark = safe_float(pos.get("markPrice")) or 0.0
@@ -150,11 +149,9 @@ def _load_setup_metrics(
       volatility_R: sample stddev of realized_R (0.0 when N < 2)
       risk_pct: average risk per trade (fraction of capital)
 
-    NOTE: The key here is setup_id from the journal, which does not yet match the
-    degraded per-symbol key used in _build. For now it is loaded but remains unused
-    for the symbol-level degradation path. When the executor writes setup_id into the
-    position record and grouping is lifted to per-setup, this dict becomes the primary
-    enrichment source.
+    The key is the journal's setup_id, which matches the setup_id _build now reads
+    off each open position — so this dict is the primary per-strategy enrichment
+    source (volatility_R / risk_pct feed the row and the simple-var estimate).
     """
     sql_variant: str | None = None if variant == "all" else variant
     churn_floor = journal_repo.DEFAULT_CHURN_MIN_HOLD_SEC
