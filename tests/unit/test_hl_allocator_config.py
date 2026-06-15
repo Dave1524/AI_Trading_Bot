@@ -1,0 +1,184 @@
+"""Tests for the M3.0 allocation contract: AllocationConfig, family taxonomy, Redis key.
+
+TDD: write failing tests first, then implement src/allocator/.
+"""
+
+import json
+import pytest
+
+from allocator import AllocationConfig, DEFAULT_FAMILIES, resolve_families
+from redis_layer.keys import hl_allocator_config, KEY_REGISTRY
+
+
+# ---------------------------------------------------------------------------
+# AllocationConfig round-trip
+# ---------------------------------------------------------------------------
+
+class TestAllocationConfigRoundTrip:
+    def _sample_config(self) -> AllocationConfig:
+        return AllocationConfig(
+            allocator_id="test-001",
+            ts_ms=1718400000000,
+            source="deterministic",
+            regime_by_symbol={"BTC": "TRENDING", "ETH": "RANGE"},
+            active={"hl_trend_continuation": True, "hl_mean_reversion": False},
+            weights={"hl_trend_continuation": 1.0, "hl_mean_reversion": 0.5},
+            families={"hl_trend_continuation": "momentum", "hl_mean_reversion": "reversion"},
+        )
+
+    def test_to_json_produces_valid_json(self):
+        cfg = self._sample_config()
+        raw = cfg.to_json()
+        parsed = json.loads(raw)
+        assert parsed["allocator_id"] == "test-001"
+        assert parsed["source"] == "deterministic"
+        assert parsed["active"]["hl_trend_continuation"] is True
+        assert parsed["weights"]["hl_mean_reversion"] == 0.5
+
+    def test_round_trip_exact(self):
+        cfg = self._sample_config()
+        restored = AllocationConfig.from_json(cfg.to_json())
+        assert restored.allocator_id == cfg.allocator_id
+        assert restored.ts_ms == cfg.ts_ms
+        assert restored.source == cfg.source
+        assert restored.regime_by_symbol == cfg.regime_by_symbol
+        assert restored.active == cfg.active
+        assert restored.weights == cfg.weights
+        assert restored.families == cfg.families
+
+    def test_frozen_dataclass_is_immutable(self):
+        cfg = self._sample_config()
+        with pytest.raises((AttributeError, TypeError)):
+            cfg.allocator_id = "mutated"  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# from_json fail-safe: None / garbage / empty object → floor config
+# ---------------------------------------------------------------------------
+
+class TestFromJsonFailSafe:
+    def _assert_is_floor(self, cfg: AllocationConfig):
+        """Floor must pass every accessor with defaults — for any arbitrary setup_id."""
+        assert cfg.source == "floor"
+        assert cfg.is_active("hl_trend_continuation") is True
+        assert cfg.is_active("any_unknown_setup") is True
+        assert cfg.weight_for("hl_trend_continuation") == 1.0
+        assert cfg.weight_for("nonexistent") == 1.0
+        assert cfg.family_for("hl_trend_continuation") == "unknown"
+        assert cfg.family_for("nonexistent") == "unknown"
+
+    def test_from_json_none_returns_floor(self):
+        cfg = AllocationConfig.from_json(None)
+        self._assert_is_floor(cfg)
+
+    def test_from_json_garbage_string_returns_floor(self):
+        cfg = AllocationConfig.from_json("this is not json at all!!")
+        self._assert_is_floor(cfg)
+
+    def test_from_json_empty_object_returns_floor(self):
+        cfg = AllocationConfig.from_json("{}")
+        self._assert_is_floor(cfg)
+
+    def test_from_json_never_raises(self):
+        """Any malformed input must not raise — fail-safe contract."""
+        for bad in [None, "", "{}", "null", "[]", '{"source": "bad"}', "garbage"]:
+            result = AllocationConfig.from_json(bad)
+            assert isinstance(result, AllocationConfig)
+
+    def test_floor_classmethod_returns_floor(self):
+        cfg = AllocationConfig.floor()
+        self._assert_is_floor(cfg)
+
+
+# ---------------------------------------------------------------------------
+# Accessor defaults for unknown setup_id
+# ---------------------------------------------------------------------------
+
+class TestAccessorDefaults:
+    def _known_config(self) -> AllocationConfig:
+        return AllocationConfig(
+            allocator_id="test-002",
+            ts_ms=0,
+            source="deterministic",
+            regime_by_symbol={},
+            active={"hl_trend_continuation": False},
+            weights={"hl_trend_continuation": 0.75},
+            families={"hl_trend_continuation": "momentum"},
+        )
+
+    def test_is_active_returns_false_for_known_false(self):
+        cfg = self._known_config()
+        assert cfg.is_active("hl_trend_continuation") is False
+
+    def test_is_active_returns_true_for_unknown(self):
+        cfg = self._known_config()
+        assert cfg.is_active("unknown_strategy") is True
+
+    def test_weight_for_returns_known_value(self):
+        cfg = self._known_config()
+        assert cfg.weight_for("hl_trend_continuation") == 0.75
+
+    def test_weight_for_returns_1_for_unknown(self):
+        cfg = self._known_config()
+        assert cfg.weight_for("unknown_strategy") == 1.0
+
+    def test_family_for_returns_known_value(self):
+        cfg = self._known_config()
+        assert cfg.family_for("hl_trend_continuation") == "momentum"
+
+    def test_family_for_returns_unknown_for_missing(self):
+        cfg = self._known_config()
+        assert cfg.family_for("not_in_families") == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# resolve_families + DEFAULT_FAMILIES
+# ---------------------------------------------------------------------------
+
+class TestFamilyTaxonomy:
+    def test_default_families_momentum_set(self):
+        assert DEFAULT_FAMILIES["hl_trend_continuation"] == "momentum"
+        assert DEFAULT_FAMILIES["hl_breakout"] == "momentum"
+
+    def test_default_families_reversion(self):
+        assert DEFAULT_FAMILIES["hl_mean_reversion"] == "reversion"
+
+    def test_resolve_families_all_known_no_overrides(self):
+        setup_ids = ["hl_trend_continuation", "hl_breakout", "hl_mean_reversion"]
+        result = resolve_families(setup_ids, {})
+        assert result["hl_trend_continuation"] == "momentum"
+        assert result["hl_breakout"] == "momentum"
+        assert result["hl_mean_reversion"] == "reversion"
+
+    def test_resolve_families_unknown_returns_unknown(self):
+        result = resolve_families(["brand_new_strategy"], {})
+        assert result["brand_new_strategy"] == "unknown"
+
+    def test_resolve_families_overrides_win(self):
+        overrides = {"hl_trend_continuation": "hybrid"}
+        result = resolve_families(["hl_trend_continuation", "hl_breakout"], overrides)
+        assert result["hl_trend_continuation"] == "hybrid"
+        # non-overridden still from default
+        assert result["hl_breakout"] == "momentum"
+
+    def test_resolve_families_override_for_unknown_setup(self):
+        overrides = {"custom_setup": "custom_family"}
+        result = resolve_families(["custom_setup"], overrides)
+        assert result["custom_setup"] == "custom_family"
+
+    def test_resolve_families_empty_input(self):
+        result = resolve_families([], {})
+        assert result == {}
+
+
+# ---------------------------------------------------------------------------
+# Redis key helper
+# ---------------------------------------------------------------------------
+
+class TestRedisKeyHelper:
+    def test_hl_allocator_config_returns_exact_string(self):
+        assert hl_allocator_config() == "hl:allocator:current_config"
+
+    def test_key_registry_contains_allocator_key(self):
+        assert "hl:allocator:current_config" in KEY_REGISTRY
+        assert KEY_REGISTRY["hl:allocator:current_config"] == "string"

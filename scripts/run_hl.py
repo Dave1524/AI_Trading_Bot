@@ -84,6 +84,19 @@ _DEFAULT_RISK_CONFIG = {
     "edge_vs_cost_enabled": True,
     "edge_vs_cost_min_ratio": 2.0,
     "edge_vs_cost_round_trip_bps": 5.0,
+    # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
+    "allocator_enabled": False,
+    "allocator_interval_sec": 300.0,
+    "allocator_min_weight_floor": 0.25,
+    "allocator_max_concurrent_strategies": 3,
+    "allocator_max_family_heat_R": 2.0,
+    "allocator_family_overrides": {},
+    "allocator_regime_rules": {
+        "TRENDING": ["hl_trend_continuation", "hl_breakout"],
+        "RANGE":    ["hl_mean_reversion"],
+        "VOLATILE": [],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout"],
+    },
 }
 
 _DEFAULT_STRATEGY_CONFIG = {
