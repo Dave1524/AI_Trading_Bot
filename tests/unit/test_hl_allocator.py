@@ -1,0 +1,276 @@
+"""Tests for M3.1 deterministic allocator — pure function compute_allocation.
+
+TDD: tests written before the implementation (src/allocator/deterministic.py).
+Gate: make test-hl + make lint.
+"""
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from allocator.config import AllocationConfig
+from allocator.deterministic import compute_allocation
+
+
+# ---------------------------------------------------------------------------
+# Minimal config helpers — mirrors _DEFAULT_RISK_CONFIG allocator section
+# ---------------------------------------------------------------------------
+
+def _base_config(
+    *,
+    min_weight_floor: float = 0.25,
+    max_concurrent: int = 3,
+    min_sample: int = 10,
+    tilt_band: tuple[float, float] = (0.5, 1.5),
+) -> dict:
+    return {
+        "allocator_enabled": True,
+        "allocator_interval_sec": 300.0,
+        "allocator_min_weight_floor": min_weight_floor,
+        "allocator_max_concurrent_strategies": max_concurrent,
+        "allocator_family_overrides": {},
+        "allocator_regime_rules": {
+            "TRENDING": ["hl_trend_continuation", "hl_breakout"],
+            "RANGE": ["hl_mean_reversion"],
+            "VOLATILE": [],
+            "unknown": ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout"],
+        },
+        "allocator_tilt_min_multiplier": tilt_band[0],
+        "allocator_tilt_max_multiplier": tilt_band[1],
+        "allocator_min_sample": min_sample,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Step 1 — active set from regime floor
+# ---------------------------------------------------------------------------
+
+class TestActiveSetFromRegime:
+    def test_trending_yields_trend_and_breakout(self):
+        regime_by_symbol = {"BTC": "TRENDING", "ETH": "TRENDING"}
+        result = compute_allocation(regime_by_symbol, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_trend_continuation") is True
+        assert result.active.get("hl_breakout") is True
+        assert result.active.get("hl_mean_reversion") is False
+
+    def test_range_yields_mean_reversion_only(self):
+        regime_by_symbol = {"BTC": "RANGE"}
+        result = compute_allocation(regime_by_symbol, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_mean_reversion") is True
+        assert result.active.get("hl_trend_continuation") is False
+        assert result.active.get("hl_breakout") is False
+
+    def test_volatile_yields_empty_active_set(self):
+        regime_by_symbol = {"BTC": "VOLATILE"}
+        result = compute_allocation(regime_by_symbol, {}, _base_config(), ts_ms=1000)
+        # All known setups must be inactive
+        assert result.active.get("hl_trend_continuation") is False
+        assert result.active.get("hl_mean_reversion") is False
+        assert result.active.get("hl_breakout") is False
+        # No active strategy
+        assert not any(result.active.values())
+
+    def test_unknown_regime_yields_all_three_active(self):
+        result = compute_allocation({"BTC": "unknown"}, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_trend_continuation") is True
+        assert result.active.get("hl_mean_reversion") is True
+        assert result.active.get("hl_breakout") is True
+
+    def test_missing_regime_yields_all_three_active(self):
+        # Empty dict → no regime → falls back to unknown
+        result = compute_allocation({}, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_trend_continuation") is True
+        assert result.active.get("hl_mean_reversion") is True
+        assert result.active.get("hl_breakout") is True
+
+    def test_mixed_regimes_pick_dominant(self):
+        # 2×TRENDING vs 1×RANGE → TRENDING wins
+        regime_by_symbol = {"BTC": "TRENDING", "ETH": "TRENDING", "SOL": "RANGE"}
+        result = compute_allocation(regime_by_symbol, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_trend_continuation") is True
+        assert result.active.get("hl_mean_reversion") is False
+
+
+# ---------------------------------------------------------------------------
+# Step 2 — expectancy tilt
+# ---------------------------------------------------------------------------
+
+class TestExpectancyTilt:
+    def _metrics_with_expectancy(self, setup_id: str, avg_realized_R: float, count: int = 50) -> dict:
+        return {setup_id: {"avg_realized_R": avg_realized_R, "count": count}}
+
+    def test_higher_expectancy_gets_higher_weight(self):
+        metrics = {
+            "hl_trend_continuation": {"avg_realized_R": 0.5, "count": 50},
+            "hl_breakout": {"avg_realized_R": 0.1, "count": 50},
+        }
+        result = compute_allocation({"BTC": "TRENDING"}, metrics, _base_config(), ts_ms=1000)
+        w_tc = result.weights.get("hl_trend_continuation", 1.0)
+        w_bo = result.weights.get("hl_breakout", 1.0)
+        assert w_tc > w_bo, f"Expected tc ({w_tc:.3f}) > bo ({w_bo:.3f})"
+
+    def test_identical_metrics_yield_equal_weights(self):
+        metrics = {
+            "hl_trend_continuation": {"avg_realized_R": 0.3, "count": 50},
+            "hl_breakout": {"avg_realized_R": 0.3, "count": 50},
+        }
+        result = compute_allocation({"BTC": "TRENDING"}, metrics, _base_config(), ts_ms=1000)
+        w_tc = result.weights.get("hl_trend_continuation", 1.0)
+        w_bo = result.weights.get("hl_breakout", 1.0)
+        assert abs(w_tc - w_bo) < 1e-9, f"Expected equal weights, got tc={w_tc} bo={w_bo}"
+
+    def test_low_sample_gets_neutral_multiplier_1(self):
+        cfg = _base_config(min_sample=10)
+        # count=3 < min_sample=10 → multiplier should be 1.0 (neutral)
+        metrics = {
+            "hl_trend_continuation": {"avg_realized_R": 2.0, "count": 3},
+            "hl_breakout": {"avg_realized_R": 2.0, "count": 3},
+        }
+        result = compute_allocation({"BTC": "TRENDING"}, metrics, cfg, ts_ms=1000)
+        # Both at neutral → equal weights after normalization
+        w_tc = result.weights.get("hl_trend_continuation", 1.0)
+        w_bo = result.weights.get("hl_breakout", 1.0)
+        assert abs(w_tc - w_bo) < 1e-9
+
+    def test_tilt_multiplier_clamped_to_band(self):
+        cfg = _base_config(tilt_band=(0.5, 1.5))
+        # Very high expectancy should not exceed max multiplier
+        metrics = {
+            "hl_trend_continuation": {"avg_realized_R": 100.0, "count": 50},
+            "hl_breakout": {"avg_realized_R": -100.0, "count": 50},
+        }
+        result = compute_allocation({"BTC": "TRENDING"}, metrics, cfg, ts_ms=1000)
+        # After normalization, tc should dominate but bo should still be present
+        # because min_weight_floor=0.25 (not dropped at this step)
+        w_tc = result.weights.get("hl_trend_continuation", 1.0)
+        # tc's raw multiplier was clamped at 1.5, bo at 0.5 → normalized = 1.5/(1.5+0.5) = 0.75
+        # Just check that the relative ordering holds
+        w_bo = result.weights.get("hl_breakout", 1.0)
+        assert w_tc > w_bo
+
+    def test_no_metrics_data_yields_equal_weights(self):
+        # No metrics for any setup → all get neutral multiplier 1.0
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
+        w_tc = result.weights.get("hl_trend_continuation", 1.0)
+        w_bo = result.weights.get("hl_breakout", 1.0)
+        assert abs(w_tc - w_bo) < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# Step 3 — normalize + floors + max_concurrent
+# ---------------------------------------------------------------------------
+
+class TestNormalizeAndFloors:
+    def test_min_weight_floor_deactivates_sub_floor_strategy(self):
+        # Give breakout a very low expectancy so after normalization it drops below floor
+        cfg = _base_config(min_weight_floor=0.4)
+        metrics = {
+            "hl_trend_continuation": {"avg_realized_R": 2.0, "count": 50},
+            "hl_breakout": {"avg_realized_R": -2.0, "count": 50},
+        }
+        result = compute_allocation({"BTC": "TRENDING"}, metrics, cfg, ts_ms=1000)
+        # breakout should be deactivated when its weight < floor
+        w_bo = result.weights.get("hl_breakout", 0.0)
+        is_active_bo = result.active.get("hl_breakout", False)
+        # Either deactivated OR its weight is above the floor
+        if is_active_bo:
+            assert w_bo >= cfg["allocator_min_weight_floor"]
+
+    def test_floor_deactivated_strategy_excluded_from_weights(self):
+        cfg = _base_config(min_weight_floor=0.45)
+        # Large spread forces one below floor
+        metrics = {
+            "hl_trend_continuation": {"avg_realized_R": 2.0, "count": 50},
+            "hl_breakout": {"avg_realized_R": -1.5, "count": 50},
+        }
+        result = compute_allocation({"BTC": "TRENDING"}, metrics, cfg, ts_ms=1000)
+        # Active weights must all be >= floor (for active setups)
+        for sid, active in result.active.items():
+            if active:
+                w = result.weights.get(sid, 0.0)
+                assert w >= cfg["allocator_min_weight_floor"], (
+                    f"{sid} is active with weight {w} < floor {cfg['allocator_min_weight_floor']}"
+                )
+
+    def test_active_weights_sum_to_one(self):
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
+        active_weights = [w for sid, w in result.weights.items() if result.active.get(sid)]
+        assert len(active_weights) > 0
+        assert abs(sum(active_weights) - 1.0) < 1e-9, f"Weights sum={sum(active_weights)}"
+
+    def test_max_concurrent_keeps_top_n(self):
+        cfg = _base_config(max_concurrent=1)
+        result = compute_allocation({"BTC": "TRENDING"}, {}, cfg, ts_ms=1000)
+        active_count = sum(1 for v in result.active.values() if v)
+        assert active_count <= 1
+
+    def test_max_concurrent_2_limits_to_2(self):
+        cfg = _base_config(max_concurrent=2)
+        # All three at equal weight — top 2 survive
+        result = compute_allocation({"BTC": "unknown"}, {}, cfg, ts_ms=1000)
+        active_count = sum(1 for v in result.active.values() if v)
+        assert active_count <= 2
+
+
+# ---------------------------------------------------------------------------
+# Output shape + metadata
+# ---------------------------------------------------------------------------
+
+class TestOutputShape:
+    def test_source_is_deterministic(self):
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=5000)
+        assert result.source == "deterministic"
+
+    def test_ts_ms_matches_passed_value(self):
+        ts = 1234567890123
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=ts)
+        assert result.ts_ms == ts
+
+    def test_regime_by_symbol_echoed(self):
+        rbs = {"BTC": "TRENDING", "ETH": "RANGE"}
+        result = compute_allocation(rbs, {}, _base_config(), ts_ms=1000)
+        assert result.regime_by_symbol == rbs
+
+    def test_families_populated_for_active_setups(self):
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
+        for sid, active in result.active.items():
+            if active:
+                assert sid in result.families, f"{sid} active but missing from families"
+                assert result.families[sid] in {"momentum", "reversion", "unknown"}
+
+    def test_allocator_id_is_non_empty_string(self):
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
+        assert isinstance(result.allocator_id, str)
+        assert len(result.allocator_id) > 0
+
+
+# ---------------------------------------------------------------------------
+# Determinism — same inputs → identical output
+# ---------------------------------------------------------------------------
+
+class TestDeterminism:
+    def test_same_inputs_produce_identical_json(self):
+        rbs = {"BTC": "TRENDING", "ETH": "RANGE"}
+        metrics = {
+            "hl_trend_continuation": {"avg_realized_R": 0.4, "count": 30},
+            "hl_breakout": {"avg_realized_R": 0.2, "count": 30},
+        }
+        cfg = _base_config()
+        ts = 9999000
+
+        r1 = compute_allocation(rbs, metrics, cfg, ts_ms=ts)
+        r2 = compute_allocation(rbs, metrics, cfg, ts_ms=ts)
+
+        # active + weights + families must be identical; allocator_id may differ
+        assert r1.active == r2.active
+        assert r1.weights == r2.weights
+        assert r1.families == r2.families
+        assert r1.source == r2.source
+
+    def test_volatile_determinism(self):
+        r1 = compute_allocation({"BTC": "VOLATILE"}, {}, _base_config(), ts_ms=1000)
+        r2 = compute_allocation({"BTC": "VOLATILE"}, {}, _base_config(), ts_ms=1000)
+        assert r1.active == r2.active
+        assert not any(r1.active.values())

@@ -56,6 +56,9 @@ vi.mock('../hooks/useHaltReset', () => ({
 vi.mock('../hooks/useHLScorecard', () => ({
   useHLScorecard: vi.fn(() => ({ data: null, loading: false, error: null })),
 }))
+vi.mock('../hooks/useHLRiskContribution', () => ({
+  useHLRiskContribution: vi.fn(() => ({ data: null, loading: false, error: null })),
+}))
 vi.mock('../hooks/useOrderCancel', () => ({
   useOrderCancel: vi.fn(() => ({ cancellingOrderId: null, cancelOrder: vi.fn() })),
 }))

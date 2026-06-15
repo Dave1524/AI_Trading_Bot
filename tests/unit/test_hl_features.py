@@ -686,3 +686,84 @@ def test_candle_agg_in_progress_updates_do_not_double_count_volume():
     assert len(five_m) == 1
     assert five_m[0].volume == 30.0 + 4 * 5.0
     assert five_m[0].bar_count == 5
+
+
+# ---------------------------------------------------------------------------
+# Fix regression: higher-TF chart lag — the forming bar must be persisted live,
+# and 1h must be aggregated. (brief: fix-hl-chart-mark-lag)
+# ---------------------------------------------------------------------------
+
+
+def test_fix_in_progress_5m_bar_persisted_before_close(redis_ops):
+    """In-progress 5m bar is written to the sorted set before its bucket closes.
+
+    Root cause of the chart-lags-mark bug: the aggregator only persisted a
+    higher-TF bar at the bucket boundary, so the chart showed the last *closed*
+    5m bar (up to 5 min stale) while MARK was live. Feed 3 distinct 1m bars
+    inside 5m bucket 0 (no boundary crossing) and assert the 5m sorted set
+    already holds the forming bar, tracking the latest 1m close.
+    """
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+    # 5m bucket 0 spans [0, 300_000); none of these cross the boundary
+    engine.on_event(make_candle(symbol, ts_ms=0, close=100.0))
+    engine.on_event(make_candle(symbol, ts_ms=60_000, close=110.0))
+    engine.on_event(make_candle(symbol, ts_ms=120_000, close=120.0))
+
+    members = redis_ops.sorted_set_rev_range_by_rank("hl:closed_candles:BTC:5m", 0, -1)
+    assert len(members) == 1, "forming 5m bar must be persisted (one member for bucket 0)"
+    bar = json.loads(members[0])
+    assert bar["time"] == 0, "5m bar ts == first 1m bar of the bucket"
+    assert bar["close"] == 120.0, "in-progress 5m close tracks the latest 1m close"
+    assert bar["high"] == 121.0, "high aggregates across the forming bar"
+
+
+def test_fix_in_progress_5m_write_does_not_advance_5m_ta(redis_ops):
+    """Persisting the forming 5m bar must NOT advance 5m TA indicators.
+
+    Guards the fix's core constraint: partial bars are chart-writes only, never
+    routed through the TA path — otherwise EMA/ATR would update on non-final
+    closes (the same defect already tracked for 1m). Within one 5m bucket no 5m
+    bar has truly closed, so all 5m TA must remain None.
+    """
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+    engine.on_event(make_candle(symbol, ts_ms=0, close=100.0))
+    engine.on_event(make_candle(symbol, ts_ms=60_000, close=110.0))
+    engine.on_event(make_candle(symbol, ts_ms=120_000, close=120.0))
+
+    snap = engine.get_snapshot(symbol)
+    assert snap["ema9_5m"] is None, "5m EMA must not advance on in-progress bars"
+    assert snap["ema20_5m"] is None
+    assert snap["atr_5m"] is None, "5m ATR must not advance on in-progress bars"
+
+
+def test_fix_1h_boundary_emits_1h_closed_bar():
+    """Crossing the 1h boundary emits exactly one 1h ClosedBar (was never produced)."""
+    agg = CandleAggregator()
+    agg.on_1m_close(make_candle("BTC", ts_ms=0, close=100.0))
+    agg.on_1m_close(make_candle("BTC", ts_ms=1_800_000, close=110.0))
+    bars = agg.on_1m_close(make_candle("BTC", ts_ms=3_600_000, close=120.0))
+
+    one_h = [b for b in bars if b.timeframe == "1h"]
+    assert len(one_h) == 1, "crossing the 1h boundary must emit one 1h bar"
+    assert one_h[0].open_ts_ms == 0
+    assert one_h[0].close == 110.0, "1h close = last 1m bar in the closed bucket"
+    assert one_h[0].bar_count == 2
+
+
+def test_fix_1h_bar_persisted_to_sorted_set(redis_ops):
+    """1h closed bar reaches hl:closed_candles:{sym}:1h.
+
+    Secondary root cause: 1h was never aggregated, so the 1h chart was served
+    entirely from a 3600s-stale REST cache.
+    """
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+    engine.on_event(make_candle(symbol, ts_ms=0, close=100.0))
+    engine.on_event(make_candle(symbol, ts_ms=1_800_000, close=110.0))
+    engine.on_event(make_candle(symbol, ts_ms=3_600_000, close=120.0))
+
+    members = redis_ops.sorted_set_rev_range_by_rank("hl:closed_candles:BTC:1h", 0, -1)
+    times = sorted(json.loads(m)["time"] for m in members)
+    assert 0 in times, "closed 1h bucket-0 bar must be persisted at ts=0"

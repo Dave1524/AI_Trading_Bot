@@ -84,6 +84,19 @@ _DEFAULT_RISK_CONFIG = {
     "edge_vs_cost_enabled": True,
     "edge_vs_cost_min_ratio": 2.0,
     "edge_vs_cost_round_trip_bps": 5.0,
+    # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
+    "allocator_enabled": False,
+    "allocator_interval_sec": 300.0,
+    "allocator_min_weight_floor": 0.25,
+    "allocator_max_concurrent_strategies": 3,
+    "allocator_max_family_heat_R": 2.0,
+    "allocator_family_overrides": {},
+    "allocator_regime_rules": {
+        "TRENDING": ["hl_trend_continuation", "hl_breakout"],
+        "RANGE":    ["hl_mean_reversion"],
+        "VOLATILE": [],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout"],
+    },
 }
 
 _DEFAULT_STRATEGY_CONFIG = {
@@ -191,6 +204,7 @@ def _run_pipeline_only(cfg, meta, redis_client, logger):
 
 
 def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
+    from agents.hl_allocator_agent import HLAllocatorAgent
     from agents.hl_data_pipeline import HLDataPipelineAgent
     from agents.hl_executor_agent import HLExecutorAgent
     from agents.hl_risk_agent import HLRiskAgent
@@ -254,6 +268,17 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     )
     threading.Thread(
         target=regime_agent.start, daemon=True, name="hl-regime-agent"
+    ).start()
+
+    allocator_agent = HLAllocatorAgent(
+        config=global_cfg,
+        hl_config=cfg,
+        redis_client=redis_client,
+        risk_config=_DEFAULT_RISK_CONFIG,
+        db=db,
+    )
+    threading.Thread(
+        target=allocator_agent.start, daemon=True, name="hl-allocator-agent"
     ).start()
 
     logger.info(

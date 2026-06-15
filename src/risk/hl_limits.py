@@ -180,20 +180,54 @@ class HLRiskLimits:
         """
         return self._heat_engine.check_sector_heat(sector_positions_r, new_trade_r)
 
+    def check_family_heat(
+        self,
+        family_positions_r: dict,
+        new_trade_r: float,
+        new_family: str,
+        max_family_heat_R: float | None = None,
+    ) -> RiskDecision:
+        """Gate (M3.2): a single strategy family's open R + new trade R must not exceed the cap.
+
+        Thin delegate to PortfolioHeatEngine (which owns the fail-open logic).
+        reason: "ok" | "family_heat_exceeded" | "gate_error".
+        """
+        return self._heat_engine.check_family_heat(
+            family_positions_r, new_trade_r, new_family, max_family_heat_R
+        )
+
+    def check_concurrency(
+        self,
+        open_setup_ids,
+        new_setup_id: str,
+        max_concurrent: int,
+    ) -> RiskDecision:
+        """Gate (M3.2): cap the number of DISTINCT active setups (capital-fragmentation floor).
+
+        Thin delegate to PortfolioHeatEngine (which owns the fail-open logic).
+        reason: "ok" | "concurrency_cap_exceeded" | "gate_error".
+        """
+        return self._heat_engine.check_concurrency(
+            open_setup_ids, new_setup_id, max_concurrent
+        )
+
     def compute_heat(
         self,
         positions: dict,
         risk_per_trade_pct: float,
         capital_usd: float,
         sector_assignments: dict,
+        family_assignments: dict | None = None,
     ):
-        """Aggregate the open book into R-heat (S10.1/S10.2) — delegate to the engine.
+        """Aggregate the open book into R-heat (S10.1/S10.2 + M3.2) — delegate to the engine.
 
-        Returns a HeatSnapshot (per_position_R + sector_heat). Fail-open zeros on a
-        corrupt positions dict. Story 06 wires this into HLRiskAgent's live heat gate;
-        ``positions`` is the parsed ``hl:executor:positions`` dict (each value may carry
-        a ``stop_px`` — a position without one counts as 1R, the conservative default).
+        Returns a HeatSnapshot (per_position_R + sector_heat + family_heat). Fail-open
+        zeros on a corrupt positions dict. Story 06 wires this into HLRiskAgent's live
+        heat gate; ``positions`` is the parsed ``hl:executor:positions`` dict (each value
+        may carry a ``stop_px`` — a position without one counts as 1R, the conservative
+        default). ``family_assignments`` (M3.2) maps symbol → strategy family for the
+        parallel family-heat axis; None leaves every position under DEFAULT_FAMILY.
         """
         return self._heat_engine.compute_heat(
-            positions, risk_per_trade_pct, capital_usd, sector_assignments
+            positions, risk_per_trade_pct, capital_usd, sector_assignments, family_assignments
         )

@@ -80,6 +80,7 @@ Source of truth: `KEY_REGISTRY` in `src/redis_layer/keys.py`. Every pattern belo
 - `hl:engine:lock` — singleton engine lock (JSON hostname/pid/started_at/token; TTL 30s + heartbeat refresh). A second engine instance refuses to start; `--steal-lock` recovers from a crashed holder
 - `hl:latency:{stage}` — sorted set of per-stage latency samples (score=latency_ms, cap 1000)
 - `hl:monitoring:metrics` — HL monitoring counters (fills_total, rejects_total, signals_total, etc.)
+- `hl:allocator:current_config` — JSON string: current portfolio allocation snapshot; writer = HLAllocatorAgent (~300s slow loop, m3-1), readers = HLRiskAgent (cached, fail-safe to floor) + dashboard. Shape: `AllocationConfig.to_json()` from `src/allocator/`. Helper: `hl_allocator_config()` in `src/redis_layer/keys.py`.
 
 **Shared:**
 - `system:health:{agent}` — heartbeats (1s; all agents publish)

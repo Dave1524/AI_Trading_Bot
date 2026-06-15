@@ -9,6 +9,7 @@ import { MobilePanelNav } from '../components/hyperliquid/MobilePanelNav'
 import { OrderTicketPanel } from '../components/hyperliquid/OrderTicketPanel'
 import { PositionCommandCenter } from '../components/hyperliquid/PositionCommandCenter'
 import { PortfolioStatsRibbon } from '../components/hyperliquid/PortfolioStatsRibbon'
+import { RiskContributionPanel } from '../components/hyperliquid/RiskContributionPanel'
 import { StrategyLeaderboardPanel } from '../components/hyperliquid/StrategyLeaderboardPanel'
 import { SystemRibbon } from '../components/hyperliquid/SystemRibbon'
 import { TerminalDock } from '../components/hyperliquid/TerminalDock'
@@ -18,6 +19,7 @@ import { useHLDailyAnalysis } from '../hooks/useHLDailyAnalysis'
 import { useHLDailyPerformance } from '../hooks/useHLDailyPerformance'
 import { useHLBootstrap } from '../hooks/useHLBootstrap'
 import { useHLCandles } from '../hooks/useHLCandles'
+import { useHLRiskContribution } from '../hooks/useHLRiskContribution'
 import { useHLScorecard } from '../hooks/useHLScorecard'
 import { useHLStream } from '../hooks/useHLStream'
 import { useHaltReset } from '../hooks/useHaltReset'
@@ -55,6 +57,7 @@ export function HyperliquidTerminalView() {
   const dailyPerformance = useHLDailyPerformance()
   const dailyAnalysis = useHLDailyAnalysis()
   const scorecard = useHLScorecard()
+  const riskContribution = useHLRiskContribution()
 
   const liveMode = topBar?.mode === 'live'
   const halted = !!systemStatus?.halted
@@ -140,6 +143,11 @@ export function HyperliquidTerminalView() {
                 data={scorecard.data}
                 loading={scorecard.loading}
                 error={scorecard.error}
+              />
+              <RiskContributionPanel
+                data={riskContribution.data}
+                loading={riskContribution.loading}
+                error={riskContribution.error}
               />
             </>
           )}
