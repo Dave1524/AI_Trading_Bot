@@ -70,6 +70,31 @@ echo "heartbeats (system:health:*):"
 for k in $(redis-cli --scan --pattern 'system:health:*'); do echo "  $k = $(redis-cli get "$k")"; done
 echo "hl features fresh:"
 for k in $(redis-cli --scan --pattern 'hl:features:*:latest'); do echo "  $k"; done
+echo
+echo "### NIGHTLY ANALYSES ###"
+YESTERDAY=$(TZ=Europe/Amsterdam date -d yesterday +%Y-%m-%d)
+TODAY=$(TZ=Europe/Amsterdam date +%Y-%m-%d)
+echo "yesterday (Amsterdam): $YESTERDAY   today: $TODAY"
+echo "hl-daily-analysis  timer last run: $(systemctl show hl-daily-analysis.timer  -p LastTriggerUSec --value 2>/dev/null || echo 'timer not found')"
+echo "hl-daily-analysis  service result: $(systemctl show hl-daily-analysis.service -p Result --value 2>/dev/null || echo 'not found')"
+echo "hl-edge-gate-replay timer last run: $(systemctl show hl-edge-gate-replay.timer  -p LastTriggerUSec --value 2>/dev/null || echo 'timer not found')"
+echo "hl-edge-gate-replay service result: $(systemctl show hl-edge-gate-replay.service -p Result --value 2>/dev/null || echo 'not found')"
+echo ""
+echo "P&L snapshot redis key hl:daily_analysis:$YESTERDAY:"
+redis-cli get "hl:daily_analysis:$YESTERDAY"
+echo ""
+echo "Edge-gate replay CSV (data/edge_gate_replay.csv — header + last 5 rows):"
+if [ -f data/edge_gate_replay.csv ]; then
+  head -1 data/edge_gate_replay.csv
+  tail -5 data/edge_gate_replay.csv
+else
+  echo "  not found (replay has not run yet, or check HL_SQLITE_PATH env)"
+fi
+echo ""
+echo "Daily analysis journal (last 10 lines):"
+journalctl -u hl-daily-analysis --no-pager -n 10 2>&1
+echo "Edge-gate replay journal (last 10 lines):"
+journalctl -u hl-edge-gate-replay --no-pager -n 10 2>&1
 EOS
 ```
 
@@ -87,6 +112,11 @@ Surface any tracebacks / repeated ERROR lines; quote the worst few.
 - **Heartbeats:** `system:health:hl_*` are written ~1s. Healthy < 10s old, warn 10–30s, critical > 30s / missing. Expect `hl_data_pipeline`, `hl_ta`, `hl_risk`, `hl_executor` (+ monitor). If a value is an epoch, age it against the box clock.
 - **"Latest code" is two conditions:** HEAD == origin/master **AND** the service restarted since the latest relevant commit. The engine is a long-running systemd process with no source mount, so a current checkout with an old (un-restarted) process is still running old code — compare the lock's `started_at` (or `systemctl ... ActiveEnterTimestamp`) to the `HEAD date`. If the engine started *before* the latest commit, flag "restart needed to pick up latest."
 - **Halted** if `kill_switch` == 1, `data_stale` == 1, or `breaker` shows tripped.
+- **Nightly analyses:**
+  - Timer `Result: success` = ran cleanly. Anything else (`failed`, `not found`) = investigate journal for root cause.
+  - **P&L snapshot** (`hl:daily_analysis:YYYY-MM-DD`): JSON — pull out `summary.netPnlUsd`, `summary.winRate`, `summary.trades`, `sharpe`, and `avgHoldSec`. A quiet day (no trades) writes an all-zero snapshot; that is normal.
+  - **Edge-gate replay CSV** (`shipped_net_usd` column): the leading performance indicator for entry quality. Trend direction is what matters: climbing toward / holding above 0 means the kept entries have statistical edge; flat or negative means the gate is still not filtering enough drag. `trend_continuation_net_usd` isolates the hl_trend_continuation setup — a persistently negative value flags that setup as a bleeder to watch.
+  - Show the last 5 rows so the user can read the direction at a glance.
 
 ## Step 3 — Verdict (print this)
 
@@ -106,6 +136,16 @@ Surface any tracebacks / repeated ERROR lines; quote the worst few.
 - Halts:      kill_switch [clear/SET:<reason>] · breaker [clear/TRIPPED] · data_stale [0 fresh / 1 HALTED]
 - Heartbeats: <N> agents, oldest <age>s  [all fresh / stale: <which>]
 - Features:   <N> symbols fresh · realized_pnl <usd> · open positions <n>
+
+## Nightly analyses (ran ~23:55–23:58 Amsterdam last night)
+- P&L analysis (hl-daily-analysis):    [ran OK / FAILED / timer not found]
+- Edge-gate replay (hl-edge-gate-replay): [ran OK / FAILED / timer not found]
+- Yesterday P&L: trades=<N>  win_rate=<X>%  net=$<±X.XX>  sharpe=<X.XXX>  avg_hold=<N>s
+  [profitable / breakeven / losing day]
+- Edge-gate trend (shipped_net_usd last ≤5 days):
+  <date>  net=$<X>  kept=<N>/<total>
+  ...
+  → [climbing toward edge / holding net-positive / still negative — watch trend_continuation setup]
 
 ## Action items (most urgent first)
 - ...
