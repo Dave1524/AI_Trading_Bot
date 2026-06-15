@@ -385,6 +385,40 @@ def test_hl_market_candles_local_bar_wins_timestamp_conflict(redis_ops):
     assert data["candles"][0]["close"] == 65250.0  # local value, not REST's 60000
 
 
+def test_fix_5m_candle_route_serves_live_in_progress_bar(redis_ops):
+    """End-to-end: the forming 5m bar reaches the candle route, beating stale REST.
+
+    Regression for the chart-lags-mark bug. Drive the real OnlineFeatureEngine
+    with 1m bars inside a single 5m bucket (no boundary crossing), then hit the
+    route the chart polls. The returned 5m bar must reflect the latest 1m close
+    (the live forming bar), not a stale closed REST bar at the same timestamp.
+    """
+    from features.online import OnlineFeatureEngine
+    from tests.unit._helpers.hl_factories import make_candle
+
+    engine = OnlineFeatureEngine(redis_ops)
+    # 5m bucket 0 spans [0, 300_000); none of these cross the boundary
+    engine.on_event(make_candle("BTC", ts_ms=0, close=100.0))
+    engine.on_event(make_candle("BTC", ts_ms=60_000, close=110.0))
+    engine.on_event(make_candle("BTC", ts_ms=120_000, close=130.0))
+
+    # Stale REST history for the SAME bucket ts — the live local bar must win.
+    remote = _FakeHLRemoteInfo(candles=[
+        {"time": 0, "open": 100.0, "high": 101.0, "low": 99.0, "close": 99.0, "volume": 1.0},
+    ])
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=remote)
+
+    client = TestClient(app)
+    response = client.get("/api/hl/market/BTC/candles?timeframe=5m")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["timeframe"] == "5m"
+    last = data["candles"][-1]
+    assert last["time"] == 0, "forming 5m bar sits at the bucket-start ts"
+    assert last["close"] == 130.0, "route serves the LIVE 5m close, not the stale REST bar"
+
+
 def test_hl_status_returns_200(redis_ops):
     """Regression: GET /hl/status must return 200 with automationStatus field."""
     _seed_hl_data(redis_ops)
