@@ -320,6 +320,16 @@ def test_hl_market_candles_returns_filtered_timeframe(redis_ops):
     assert data["candles"][0]["close"] == 65250.0
 
 
+def test_hl_market_candles_accepts_deep_history_limit(redis_ops):
+    """Zoom-out depth: limit up to 5000 bars is accepted; beyond is rejected."""
+    _seed_hl_data(redis_ops)
+    _override(ops=redis_ops, symbols=["BTC", "ETH"], remote=_FakeHLRemoteInfo(candles=[]))
+
+    client = TestClient(app)
+    assert client.get("/api/hl/market/BTC/candles?timeframe=1h&limit=5000").status_code == 200
+    assert client.get("/api/hl/market/BTC/candles?timeframe=1h&limit=5001").status_code == 422
+
+
 def test_hl_market_candles_merges_remote_history_under_local_bars(redis_ops):
     """Shallow sorted set (1 bar) + REST history → merged, ascending, local freshest."""
     _seed_hl_data(redis_ops)

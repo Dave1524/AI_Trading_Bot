@@ -98,7 +98,7 @@ def get_hl_bootstrap(
 def get_hl_market_candles(
     symbol: str,
     timeframe: str = Query(default="1m", pattern="^(1m|5m|15m|1h)$"),
-    limit: int = Query(default=300, ge=10, le=2000),
+    limit: int = Query(default=2000, ge=10, le=5000),
     ops: RedisOperations | None = Depends(get_redis_ops),
     symbols: list[str] = Depends(get_hl_symbol_source),
     remote: HLRemoteInfo = Depends(get_hl_remote_info),
