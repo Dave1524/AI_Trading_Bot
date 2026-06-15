@@ -1,0 +1,187 @@
+"""V-Reversal — DoopieCash APA sharp-reversal scalp (North Star M1, first book plugin).
+
+The first strategy authored *as a registered plugin*: it adds itself to the
+registry via ``@register`` and is enabled by config alone, with no kernel change.
+
+Pattern (DoopieCash Ch 9 — the V-shape reversal, book ch. "De V-Vorm"): an abrupt
+move prints a sharp V (inverted V for shorts); the trade is the snap-back out of
+the point of the V. We express the book's confirmation checklist with the M1
+condition vocabulary:
+
+  1. Sharp V          — a descent (longs) of ``descent_candles`` falling closes
+                        into a trough that flips to a rising impulse out of it.
+  3. Trend alignment  — EMA(9) vs EMA(21): long only when ema9 > ema21.
+  4. >= N candles in the impulse direction out of the V — ``consecutive_in_direction``,
+                        the "enough power" proof (>=3 by default).
+  + L2 imbalance confirms direction, mirroring the baseline strategies' gate.
+
+Confirmations 2 (a clean void / retest zone) and 5 (HTF level confluence) need
+structural levels the OnlineFeatureEngine does not yet expose; they are documented
+gaps left for a later feature, not silently dropped. The impulse-strength check is
+the interim proxy for "enough power off the void".
+
+Stateful: maintains a rolling close series (like ``BreakoutStrategy``); returns
+None during warmup. Mandatory ``volatility_lockout`` runs first. Emits an enriched
+Signal (rationale set; management profile resolved from config).
+"""
+
+from __future__ import annotations
+
+from collections import deque
+
+from domain.types import Side
+from strategy.base import BaseStrategy, Signal
+from strategy.conditions import Condition, ConditionOp, consecutive_in_direction
+from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_TRENDING, REGIME_VOLATILE
+from strategy.regimes import RegimeFilter
+from strategy.registry import register
+
+SETUP_ID = "hl_v_reversal"
+
+_META = StrategyMeta(
+    setup_id=SETUP_ID,
+    display_name="V-Reversal (APA sharp reversal)",
+    family="apa",
+    # APA is a counter-trend snap-back; it works in trending and volatile tape,
+    # not dead ranges. (Regime gating is advisory metadata for the allocator;
+    # the strategy's own guard is the volatility lockout + the V structure.)
+    valid_regimes=(REGIME_TRENDING, REGIME_VOLATILE),
+    capital_pct=0.30,
+    management_profile_key=SETUP_ID,
+)
+
+
+@register(_META)
+class VReversalStrategy(BaseStrategy):
+    """V-Reversal sharp-reversal scalp.
+
+    Config keys (with defaults):
+      v_reversal_impulse_candles: 3   — rising/falling closes required out of the V (#4)
+      v_reversal_descent_candles: 3   — opposite-direction closes into the V (the wall)
+      imbalance_min: 0.05             — |l2_imbalance| for direction confirmation
+      confidence: 0.62                — fixed signal confidence
+      default_size: 1.0               — placeholder size; sizing is the risk agent's job
+      spread_bps_lockout: 20.0        — passed through to RegimeFilter
+      vol_lockout_atr_bps: 100.0      — passed through to RegimeFilter
+    """
+
+    def __init__(self, config: dict) -> None:
+        super().__init__(config)
+        self._regime = RegimeFilter(config)
+        self._impulse_candles: int = int(config.get("v_reversal_impulse_candles", 3))
+        self._descent_candles: int = int(config.get("v_reversal_descent_candles", 3))
+        self._imbalance_min: float = float(config.get("imbalance_min", 0.05))
+        self._confidence: float = float(config.get("confidence", 0.62))
+        self._default_size: float = float(config.get("default_size", 1.0))
+        # Rolling close series: enough to hold the descent + the impulse + a margin.
+        maxlen = self._descent_candles + self._impulse_candles + 2
+        self._closes: deque[float] = deque(maxlen=maxlen)
+
+    def on_bar(self, features: dict) -> Signal | None:
+        """Evaluate one snapshot; return a LONG/SHORT V-Reversal signal or None.
+
+        Order of checks (mandatory):
+          1. volatility_lockout — always first.
+          2. Accumulate the close (mark_px, fallback oracle_px); warmup guard.
+          3. Detect the V (descent → trough → impulse) in either direction.
+          4. Trend alignment (EMA9 vs EMA21) for the impulse direction.
+          5. L2 imbalance confirms direction.
+        """
+        # 1. Mandatory volatility lockout — never skip.
+        if self._regime.volatility_lockout(features):
+            return None
+
+        # 2. Accumulate close; warmup guard.
+        close = features.get("mark_px")
+        if close is None:
+            close = features.get("oracle_px")
+        if close is not None:
+            self._closes.append(float(close))
+        if len(self._closes) < self._descent_candles + self._impulse_candles + 1:
+            return None
+
+        closes = list(self._closes)
+
+        # 3. Detect the V in either direction (impulse out of the trough/peak).
+        side = self._detect_v(closes)
+        if side is None:
+            return None
+
+        # 4. Trend alignment via the condition vocabulary (#3).
+        if not self._trend_aligned(features, side):
+            return None
+
+        # 5. L2 imbalance confirms direction.
+        imbalance = features.get("l2_imbalance")
+        if imbalance is None:
+            return None
+        if side == Side.LONG and imbalance <= self._imbalance_min:
+            return None
+        if side == Side.SHORT and imbalance >= -self._imbalance_min:
+            return None
+
+        return Signal(
+            symbol=features.get("symbol", ""),
+            side=side,
+            size=self._default_size,
+            confidence=self._confidence,
+            setup_id=SETUP_ID,
+            management_profile=self.management_profile_for(SETUP_ID),
+            rationale=self._rationale(side),
+            metadata={
+                "impulse_candles": self._impulse_candles,
+                "descent_candles": self._descent_candles,
+                "l2_imbalance": imbalance,
+                "ema9_5m": features.get("ema9_5m"),
+                "ema21_5m": features.get("ema21_5m"),
+            },
+            exchange_ts=features.get("updated_ts_ms", 0) or 0,
+        )
+
+    def _detect_v(self, closes: list[float]) -> Side | None:
+        """Return LONG for a V (down→up), SHORT for an inverted V (up→down), else None.
+
+        The trailing ``impulse_candles`` steps must run in the impulse direction
+        (#4, the snap-back out of the point), and the ``descent_candles`` steps
+        ending at the trough/peak must run the opposite way (the wall into the V).
+        """
+        impulse = self._impulse_candles
+        descent = self._descent_candles
+        # The trough/peak is `impulse` closes back from the latest bar.
+        trough_idx = len(closes) - impulse - 1
+        if trough_idx < descent:
+            return None
+        wall = closes[trough_idx - descent: trough_idx + 1]  # descent+1 points
+
+        if consecutive_in_direction(closes, direction="up", min_count=impulse):
+            if _monotonic(wall, direction="down"):
+                return Side.LONG
+        if consecutive_in_direction(closes, direction="down", min_count=impulse):
+            if _monotonic(wall, direction="up"):
+                return Side.SHORT
+        return None
+
+    def _trend_aligned(self, features: dict, side: Side) -> bool:
+        """APA confirmation #3 via a feature-vs-feature Condition: EMA9 vs EMA21."""
+        if side == Side.LONG:
+            cond = Condition(left="ema9_5m", op=ConditionOp.GT, right_feature="ema21_5m")
+        else:
+            cond = Condition(left="ema9_5m", op=ConditionOp.LT, right_feature="ema21_5m")
+        return cond.evaluate(features, [])
+
+    def _rationale(self, side: Side) -> str:
+        shape = "V" if side == Side.LONG else "inverted-V"
+        return (
+            f"V-Reversal {side.value}: {shape} snap-back, "
+            f">={self._impulse_candles} impulse candles, trend-aligned"
+        )
+
+
+def _monotonic(values: list[float], *, direction: str) -> bool:
+    """True when ``values`` strictly steps the given direction across every pair."""
+    if len(values) < 2:
+        return False
+    if direction == "down":
+        return all(b < a for a, b in zip(values, values[1:]))
+    return all(b > a for a, b in zip(values, values[1:]))

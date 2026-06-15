@@ -16,6 +16,14 @@ class UnifiedSignal:
     # M0.5: the strategy's declared exit behaviour as an opaque JSON string
     # ("" = none declared) — venue-neutral; HL parses it into a ManagementProfile.
     management_profile: str = ""
+    # M1 trade intent (parsed from the hl:signals wire fields written by
+    # strategy.base.publish_signal). stop_px/targets are HINTS: the risk agent
+    # prefers them only after validation (exits.trade_intent_hints) and otherwise
+    # falls back to its ATR/regime planners. rationale is log/journal-only.
+    # Defaults = the hint-absent wire, so legacy producers parse identically.
+    stop_px: float | None = None
+    targets: tuple[float, ...] = ()
+    rationale: str = ""
 
 
 @dataclass(frozen=True)

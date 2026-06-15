@@ -86,7 +86,17 @@ class HLSignalSource:
             )
 
     def get_signals(self) -> list[UnifiedSignal]:
-        """Read new signal entries from all symbol streams since last call."""
+        """Read new signal entries from all symbol streams since last call.
+
+        M1 trade intent: strategies write ``stop_px``, ``targets``, and
+        ``rationale`` into the ``hl:signals:{symbol}`` stream (see
+        ``strategy.base.publish_signal``); this parser surfaces them on
+        ``UnifiedSignal`` so the risk agent can prefer a validated hint over its
+        own ATR/regime planners (``exits.trade_intent_hints``). Absent fields
+        keep the pre-M1 defaults — a legacy producer parses byte-identically —
+        and malformed values degrade to those defaults rather than raising
+        (fail-safe: a bad hint must never break the trading path).
+        """
         signals: list[UnifiedSignal] = []
         for symbol in self._symbols:
             last_id = self._last_ids[symbol]
@@ -111,10 +121,35 @@ class HLSignalSource:
                         setup_id=f.get("setup_id", ""),
                         timestamp_ms=int(f.get("exchange_ts", 0)),
                         management_profile=f.get("management_profile", ""),
+                        stop_px=_parse_stop_px(f.get("stop_px")),
+                        targets=_parse_targets(f.get("targets")),
+                        rationale=f.get("rationale", ""),
                     )
                 )
                 self._last_ids[symbol] = entry_id_str
         return signals
+
+
+def _parse_stop_px(raw: str | None) -> float | None:
+    """Wire stop_px -> float; absent or unparseable -> None (fail-safe)."""
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        logger.warning("[hl_signal_source] Unparseable stop_px %r — dropping hint", raw)
+        return None
+
+
+def _parse_targets(raw: str | None) -> tuple[float, ...]:
+    """Wire targets JSON array -> tuple of floats; absent/garbage -> () (fail-safe)."""
+    if raw is None:
+        return ()
+    try:
+        return tuple(float(v) for v in json.loads(raw))
+    except (TypeError, ValueError):
+        logger.warning("[hl_signal_source] Unparseable targets %r — dropping hint", raw)
+        return ()
 
 
 class HLRiskSource:

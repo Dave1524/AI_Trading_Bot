@@ -18,14 +18,10 @@ from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
 from redis_layer.keys import hl_executor_positions, hl_features, hl_risk_feedback
-from strategy import (
-    BreakoutStrategy,
-    MeanReversionStrategy,
-    Signal,
-    TrendContinuationStrategy,
-    publish_signal,
-)
+import strategy.plugins  # noqa: F401 — registers all plugins as a side effect
+from strategy import Signal, publish_signal
 from strategy.feedback import FEEDBACK_WINDOW_SEC, compute_feedback_threshold
+from strategy.registry import build_enabled
 from venues.hyperliquid.config import HLConfig
 
 logger = logging.getLogger("polyscalper.agents.hl_ta")
@@ -103,17 +99,15 @@ class HLTAAgent(BaseAgent):
         """Create per-symbol strategy instances and init metrics."""
         try:
             for symbol in self._hl_config.symbols:
-                self._strategies[symbol] = [
-                    TrendContinuationStrategy(self._strategy_config),
-                    MeanReversionStrategy(self._strategy_config),
-                    BreakoutStrategy(self._strategy_config),
-                ]
+                # Fresh instances per symbol — strategies are stateful (rolling windows).
+                self._strategies[symbol] = build_enabled(self._strategy_config)
                 self._last_processed_ts[symbol] = 0
+            strategy_count = len(next(iter(self._strategies.values()), []))
             self._metrics = MetricsEmitter(self.redis_ops)
             logger.info(
                 "[hl_ta] Initialized with symbols=%s, strategies=%d per symbol",
                 self._hl_config.symbols,
-                3,
+                strategy_count,
             )
         except Exception as e:
             self._safe_state.enter(f"init_failure: {e}")
@@ -218,9 +212,9 @@ class HLTAAgent(BaseAgent):
 
         # Collect all firing signals first; publication is gated to the winner.
         fired: list[Signal] = []
-        for strategy in strategies:
+        for strat in strategies:
             try:
-                signal: Signal | None = strategy.on_bar(features)
+                signal: Signal | None = strat.on_bar(features)
                 if signal is None:
                     continue
 
@@ -266,7 +260,7 @@ class HLTAAgent(BaseAgent):
             except Exception:
                 logger.error(
                     "_evaluate_strategies: error in %s for %s",
-                    type(strategy).__name__,
+                    type(strat).__name__,
                     symbol,
                     exc_info=True,
                 )

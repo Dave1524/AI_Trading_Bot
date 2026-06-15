@@ -967,6 +967,131 @@ class TestStopPlanSizing:
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 
 
+class TestTradeIntentHintWiring:
+    """M1 seam completed — the risk agent PREFERS a signal's stop_px/targets hint.
+
+    Strategies publish trade-intent hints on hl:signals (M1); HLSignalSource now
+    surfaces them and _compute_stop_plan/_compute_target_plan apply them via
+    exits.trade_intent_hints — valid hints replace the planner prices, invalid
+    hints fall back to the ATR/regime planners (never loosening safety).
+
+    Shared arithmetic (mirrors TestStopPlanSizing): mark/oracle=50_000, atr=100,
+    no regime key -> k_atr_range=1.5 -> planner stop 49_850 (distance 150).
+    """
+
+    def _agent(self, client) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+
+    def _publish(
+        self,
+        ops,
+        *,
+        exchange_ts: int,
+        stop_px: float | None = None,
+        targets: list[float] | None = None,
+    ) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features(atr=100.0)), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=exchange_ts,
+                stop_px=stop_px,
+                targets=targets or [],
+            ),
+        )
+
+    def _approved_ctx(self, ops) -> dict:
+        entries = ops._r.xrange(hl_risk_approved("BTC"))
+        assert entries, "expected an approved signal"
+        return json.loads(entries[-1][1]["pre_trade_context"])
+
+    def test_stop_hint_preferred_end_to_end(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish(ops, exchange_ts=8100, stop_px=49_700.0)
+        agent.run_cycle()
+        ctx = self._approved_ctx(ops)
+        assert ctx["stop_loss"] == pytest.approx(49_700.0)
+        assert ctx["exit_rules"]["invalidation_price"] == pytest.approx(49_700.0)
+
+    def test_stop_hint_drives_stop_derived_sizing(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish(ops, exchange_ts=8101, stop_px=49_700.0)
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.001
+        ) as primary:
+            agent.run_cycle()
+        _sig, _capital, stop_distance, _cfg = primary.call_args.args
+        assert stop_distance == pytest.approx(300.0)  # hint distance, not planner 150
+
+    def test_wrong_side_stop_hint_falls_back_to_planner(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish(ops, exchange_ts=8102, stop_px=50_300.0)  # above entry on LONG
+        agent.run_cycle()
+        ctx = self._approved_ctx(ops)
+        assert ctx["stop_loss"] == pytest.approx(49_850.0)  # planner stop retained
+
+    def test_too_tight_stop_hint_falls_back_to_planner(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # 10 pts from entry — under the min_atr_pct floor (50 pts at 50k).
+        self._publish(ops, exchange_ts=8103, stop_px=49_990.0)
+        agent.run_cycle()
+        ctx = self._approved_ctx(ops)
+        assert ctx["stop_loss"] == pytest.approx(49_850.0)
+
+    def test_no_hint_keeps_legacy_planner_behavior(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish(ops, exchange_ts=8104)
+        agent.run_cycle()
+        ctx = self._approved_ctx(ops)
+        assert ctx["stop_loss"] == pytest.approx(49_850.0)
+
+    def test_target_hint_preferred_end_to_end(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Far beyond any net-of-costs first target the planner could produce here.
+        self._publish(ops, exchange_ts=8105, targets=[50_600.0])
+        agent.run_cycle()
+        ctx = self._approved_ctx(ops)
+        assert ctx["exit_rules"]["targets"][0] == pytest.approx(50_600.0)
+
+    def test_tight_target_hint_falls_back_to_planner(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Baseline run without a hint captures the planner's own net target...
+        self._publish(ops, exchange_ts=8106)
+        agent.run_cycle()
+        baseline = self._approved_ctx(ops)["exit_rules"]["targets"][0]
+        # ...then a hint NEARER than that net floor must be rejected.
+        self._publish(ops, exchange_ts=8107, targets=[50_010.0])
+        agent.run_cycle()
+        ctx = self._approved_ctx(ops)
+        assert ctx["exit_rules"]["targets"][0] == pytest.approx(baseline)
+        assert baseline > 50_010.0  # sanity: the hint really was tighter
+
+
 class TestStory06GuardWiring:
     """SPEC-009 Story 06 — blocking pre-trade validator (Snag #36) + live perps/heat vetoes."""
 

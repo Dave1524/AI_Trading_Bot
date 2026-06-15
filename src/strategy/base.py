@@ -55,6 +55,11 @@ class Signal:
                      leaf the strategy evaluated (regime gate + entry checks). Built
                      from local vars in on_bar() (no extra feature reads). None when a
                      strategy emits none — publish_signal then omits the stream field.
+        stop_px:     Trade-intent stop-price hint (M1) — the strategy's invalidation
+                     price; None = let the risk agent's stop planner decide.
+        targets:     Trade-intent take-profit price hints (M1), nearest-first;
+                     empty = let the risk agent's target planner decide.
+        rationale:   Short human-readable reason for the signal (M1); "" = none.
     """
 
     symbol: str
@@ -67,6 +72,9 @@ class Signal:
     price: float | None = None
     management_profile: ManagementProfile | None = None
     entry_conditions: list[ConditionStatus] | None = None
+    stop_px: float | None = None
+    targets: list[float] = field(default_factory=list)
+    rationale: str = ""
 
 
 class BaseStrategy(ABC):
@@ -126,6 +134,11 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
     failure-safe (a non-serializable value drops the diagnostic, never raises / blocks
     the signal). The field is omitted when absent/empty, so the legacy field set is
     byte-identical and downstream consumers (HLSignalSource, risk agent) ignore it.
+      [+ stop_px / targets (JSON array) / rationale (M1), each only when set]
+
+    The M1 trade-intent fields are ADDITIVE: when a strategy leaves them unset the
+    wire payload is byte-for-byte today's, so the existing HLSignalSource parser is
+    unchanged. Consumers that want them opt in by reading the extra fields.
     """
     fields = {
         "exchange_ts": str(signal.exchange_ts),
@@ -141,4 +154,10 @@ def publish_signal(redis_ops: RedisOperations, signal: Signal) -> None:
         encoded = _encode_entry_conditions(signal.entry_conditions)
         if encoded is not None:
             fields["entry_conditions"] = encoded
+    if signal.stop_px is not None:
+        fields["stop_px"] = str(signal.stop_px)
+    if signal.targets:
+        fields["targets"] = json.dumps(signal.targets)
+    if signal.rationale:
+        fields["rationale"] = signal.rationale
     redis_ops.stream_add(hl_signals(signal.symbol), fields, maxlen=1000)

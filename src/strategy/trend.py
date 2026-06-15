@@ -10,11 +10,25 @@ from __future__ import annotations
 
 from domain.types import Side
 from strategy.base import BaseStrategy, ConditionStatus, Signal
+from strategy.base import BaseStrategy, Signal
+from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_TRENDING
 from strategy.regimes import RegimeFilter
+from strategy.registry import register
 
 SETUP_ID = "hl_trend_continuation"
 
+_META = StrategyMeta(
+    setup_id=SETUP_ID,
+    display_name="Trend Continuation",
+    family="trend",
+    valid_regimes=(REGIME_TRENDING,),
+    capital_pct=0.30,
+    management_profile_key=SETUP_ID,
+)
 
+
+@register(_META)
 class TrendContinuationStrategy(BaseStrategy):
     """Trend continuation: 5m EMA crossover + L2 imbalance gate.
 
@@ -94,6 +108,7 @@ class TrendContinuationStrategy(BaseStrategy):
             ),
         ]
 
+        direction = "bullish" if candidate_side == Side.LONG else "bearish"
         return Signal(
             symbol=features.get("symbol", ""),
             side=candidate_side,
@@ -101,6 +116,7 @@ class TrendContinuationStrategy(BaseStrategy):
             confidence=self._confidence,
             setup_id=SETUP_ID,
             management_profile=self.management_profile_for(SETUP_ID),
+            rationale=f"EMA9/21 {direction} cross, L2 imbalance {imbalance:.2f}",
             metadata={
                 "ema9_5m": ema9_5m,
                 "ema21_5m": ema21_5m,

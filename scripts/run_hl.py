@@ -87,6 +87,14 @@ _DEFAULT_RISK_CONFIG = {
 }
 
 _DEFAULT_STRATEGY_CONFIG = {
+    # M1: enabled strategies list — registry-driven; append a setup_id here to add
+    # a strategy without any kernel change. Matches the registered @register setup_ids.
+    "strategies_enabled": [
+        "hl_trend_continuation",
+        "hl_mean_reversion",
+        "hl_breakout",
+        "hl_v_reversal",
+    ],
     "imbalance_min": 0.10,
     "confidence": 0.65,
     "default_size": 1.0,
@@ -100,6 +108,9 @@ _DEFAULT_STRATEGY_CONFIG = {
     "spread_cap_bps": 15.0,
     "imbalance_threshold": 0.05,
     "adx_range_max": 20.0,
+    # V-Reversal (APA) plugin knobs (defaults match VReversalStrategy.__init__ fallbacks).
+    "v_reversal_impulse_candles": 3,
+    "v_reversal_descent_candles": 3,
     # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
     # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
     # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
@@ -111,12 +122,14 @@ _DEFAULT_STRATEGY_CONFIG = {
     # North Star M0.5 — per-strategy management profile (stop style + TP split).
     # DoopieCash mapping: mean-reversion + breakout bank fast (40/40/20 — counter-
     # trend / retrace-prone), trend continuation rides a bigger runner (30/30/40).
+    # V-Reversal uses the scalp-fast profile (40/40/20 + ratchet stop).
     # All use the M0.3 manual ratchet (stop → entry after TP1, → TP(k-1) after TPk).
     # Remove an entry to revert that strategy to the legacy single-TP + trail engine.
     "management_profiles": {
         "hl_trend_continuation": {"stop_style": "ratchet", "tp_split": "30_30_40"},
         "hl_mean_reversion": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_breakout": {"stop_style": "ratchet", "tp_split": "40_40_20"},
+        "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
     },
 }
 

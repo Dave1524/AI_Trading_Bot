@@ -121,6 +121,17 @@ def _read_atr(features: dict[str, Any], config: dict[str, Any]) -> float | None:
     return atr if atr > 0 else None
 
 
+def min_stop_distance(entry_px: float, config: dict[str, Any]) -> float:
+    """The ``min_atr_pct`` floor as an absolute distance (Bug 3, SPEC-009 S3).
+
+    Public because the same floor gates strategy stop HINTS (M1,
+    ``exits.trade_intent_hints``): a hint tighter than this would size LARGER
+    via stop-derived sizing — the one direction that loosens risk.
+    """
+    min_pct = float(config.get("min_atr_pct", _DEFAULT_MIN_ATR_PCT))
+    return entry_px * min_pct
+
+
 def _floor_atr_distance(raw_distance: float, entry_px: float, config: dict[str, Any]) -> float:
     """Floor the ATR stop distance at ``min_atr_pct`` of entry (Bug 3, SPEC-009 S3).
 
@@ -130,8 +141,7 @@ def _floor_atr_distance(raw_distance: float, entry_px: float, config: dict[str, 
     which ATR the config selects. The ``atr<=0`` warmup guard stays in ``_read_atr``,
     so this never resurrects a no-plan case into a trade.
     """
-    min_pct = float(config.get("min_atr_pct", _DEFAULT_MIN_ATR_PCT))
-    return max(raw_distance, entry_px * min_pct)
+    return max(raw_distance, min_stop_distance(entry_px, config))
 
 
 def _resolve_regime(regime_json: dict[str, Any] | None) -> str:
