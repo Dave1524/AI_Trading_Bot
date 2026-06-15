@@ -72,6 +72,12 @@ _DEFAULT_RISK_CONFIG = {
     "volatile_regime_mode": "veto",
     # Shadow A/B exit experiment — passive bookkeeping only, never places orders.
     "shadow_exits_enabled": True,
+    # Maker execution spike — see hl_default_risk_config.py for full commentary.
+    # Default TAKER_IOC preserves existing behavior; set MAKER_POST_ONLY to A/B test.
+    "order_intent": "TAKER_IOC",
+    "maker_fill_max_wait_sec": 30.0,
+    "maker_fee_entry_bps": 1.5,
+    "maker_fee_exit_bps": 1.5,
     # Edge-vs-cost entry gate — see hl_default_risk_config.py for full commentary.
     # Vetoes entries whose planned TP cannot clear round-trip fees by min_ratio.
     # Floor = min_ratio × round_trip_bps (default 2.0 × 5.0 = 10 bps).

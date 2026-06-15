@@ -43,13 +43,14 @@ class PaperSimConfig:
 
 @dataclass
 class PaperFillResult:
-    """Result of a simulated fill attempt (IOC or trigger)."""
+    """Result of a simulated fill attempt (IOC, trigger, or maker)."""
     filled: bool
     filled_size: float
     avg_px: float | None
     slippage_bps: float | None
-    reject_reason: str | None  # "min_notional" | "oracle_distance" | None
+    reject_reason: str | None  # "min_notional" | "oracle_distance" | "maker_expired" | None
     trigger_fired: bool = False  # True when a stop/TP trigger condition was met
+    liquidity_role: str = "taker"  # "taker" | "maker"
 
 
 _UNFILLED = PaperFillResult(
@@ -59,6 +60,56 @@ _UNFILLED = PaperFillResult(
     slippage_bps=None,
     reject_reason=None,
 )
+
+
+def check_maker_fill(
+    order: Order,
+    limit_px: float,
+    mark_px: float,
+    placed_at: float,
+    max_wait_sec: float,
+    now: float,
+) -> PaperFillResult:
+    """Check if a resting post-only maker limit fills at this mark_px tick.
+
+    Fill condition (adverse selection / passive fill):
+      LONG at bid: fills when mark_px <= limit_px (a seller crossed our bid)
+      SHORT at ask: fills when mark_px >= limit_px (a buyer lifted our ask)
+
+    Boundary: mark_px == limit_px → filled.
+    Expired: (now - placed_at) >= max_wait_sec → "maker_expired", no fill.
+    Never raises.
+    """
+    if now - placed_at >= max_wait_sec:
+        return PaperFillResult(
+            filled=False,
+            filled_size=0.0,
+            avg_px=None,
+            slippage_bps=None,
+            reject_reason="maker_expired",
+            liquidity_role="maker",
+        )
+    crossed = (
+        (order.side == Side.LONG and mark_px <= limit_px)
+        or (order.side == Side.SHORT and mark_px >= limit_px)
+    )
+    if not crossed:
+        return PaperFillResult(
+            filled=False,
+            filled_size=0.0,
+            avg_px=None,
+            slippage_bps=None,
+            reject_reason=None,
+            liquidity_role="maker",
+        )
+    return PaperFillResult(
+        filled=True,
+        filled_size=order.size,
+        avg_px=limit_px,
+        slippage_bps=0.0,  # maker fills at the posted price — no slippage
+        reject_reason=None,
+        liquidity_role="maker",
+    )
 
 
 def _trigger_fired(side: Side, tpsl: str, trigger_px: float, mark_px: float) -> bool:

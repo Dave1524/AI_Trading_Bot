@@ -658,6 +658,82 @@ class TestAntiChurnGuard:
         assert "BTC" not in agent._open_positions  # protective stop path is never gated
 
 
+class TestOrderIntentRouting:
+    """Maker execution spike — order_intent knob routes to maker or taker path.
+
+    TAKER_IOC (default): existing paper path, fills immediately on current cycle.
+    MAKER_POST_ONLY: enqueues a pending resting limit; fills only when mark crosses it.
+
+    The synthetic L2 sets bid=ask=mid=mark_px, so a LONG maker limit at bid=mark
+    fills at the boundary in the same cycle. Tests verify ROUTING, not fill absence.
+    """
+
+    def _agent(self, client, **risk_overrides) -> HLExecutorAgent:
+        cfg = {**_risk_config(), **risk_overrides}
+        return HLExecutorAgent(load_config(), _hl_config(), client, cfg)
+
+    def _publish_and_cycle(self, ops, agent, ts: str = "5001") -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        ops.stream_add(hl_risk_approved("BTC"), _approved_payload(ts=ts))
+        agent.run_cycle()
+
+    def test_taker_ioc_default_fills_via_taker_path(self, global_config):
+        # Default TAKER_IOC: position present and maker_fills_total stays at 0.
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish_and_cycle(ops, agent)
+        positions_raw = ops.string_get(hl_executor_positions())
+        positions = json.loads(positions_raw) if positions_raw else {}
+        assert "BTC" in positions
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("maker_fills_total", 0) or 0) == 0
+
+    def test_maker_post_only_routes_fill_through_maker_path(self, global_config):
+        # MAKER_POST_ONLY: fill routed via maker path → maker_fills_total increments.
+        # (With synthetic L2 bid==mark, the boundary fill happens on same cycle.)
+        client, ops = _redis()
+        agent = self._agent(client, order_intent="MAKER_POST_ONLY", maker_fill_max_wait_sec=30.0)
+        agent._initialize()
+        self._publish_and_cycle(ops, agent, ts="5002")
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("maker_fills_total", 0) or 0) >= 1
+
+    def test_maker_pending_order_clears_on_expiry(self, global_config):
+        # Inject an already-expired pending order directly, then run a cycle.
+        # After the cycle, the pending order should be cleared (maker_misses_total ≥ 1).
+        client, ops = _redis()
+        agent = self._agent(client, order_intent="MAKER_POST_ONLY", maker_fill_max_wait_sec=30.0)
+        agent._initialize()
+        ops.string_set(hl_features("BTC"), json.dumps(_feat()), ttl=None)
+        # Inject an expired pending maker order with placed_at far in the past.
+        from agents.hl_executor_agent import _PendingMaker
+        from domain.types import Side as DomainSide
+        from strategy.base import Signal as Sig
+        dummy_signal = Sig(
+            symbol="BTC", side=DomainSide.LONG, size=0.01,
+            confidence=0.65, setup_id="test", exchange_ts=5003
+        )
+        agent._pending_makers["BTC"] = _PendingMaker(
+            signal=dummy_signal,
+            pre_ctx=None,
+            pre_trade_score=None,
+            features=_feat(),
+            limit_px=50_000.0,
+            placed_at=time.time() - 1000.0,  # well past the 30s max_wait
+        )
+        agent.run_cycle()
+        assert "BTC" not in agent._pending_makers
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("maker_misses_total", 0) or 0) >= 1
+
+    def test_taker_ioc_default_confirmed(self, global_config):
+        # No order_intent in config → default _ORDER_INTENT_TAKER.
+        client, ops = _redis()
+        agent = self._agent(client)
+        assert agent._order_intent == "TAKER_IOC"
+
+
 def test_track_boundary_no_contracts_in_hl_executor_agent():
     root = Path(__file__).resolve().parents[2] / "src" / "agents" / "hl_executor_agent.py"
     tree = ast.parse(root.read_text(encoding="utf-8"))

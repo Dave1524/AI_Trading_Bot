@@ -32,7 +32,7 @@ from config.schema import GlobalConfig
 from domain.manual_intent import ManualIntent, ManualIntentAction, parse_manual_intent
 from domain.types import Side
 from execution.lifecycle import LifecycleManager, TradeLifecycle
-from execution.paper_sim import Order, PaperSim
+from execution.paper_sim import Order, PaperSim, check_maker_fill
 from exits.chandelier import chandelier_level
 from exits.shadow_exit import ShadowBookkeeper, ShadowOutcome
 from exits.stop_styles import STOP_STYLE_RATCHET
@@ -76,6 +76,20 @@ _FUNDING_INTERVAL_HOURS = 8.0
 # Non-policy close reasons — both arms close at the same fill price for these.
 # Policy exits (stop/target/trail/time/ratchet) may diverge between arms.
 _NON_POLICY_EXITS = frozenset({"reversal_signal", "manual_close", "flatten"})
+
+_ORDER_INTENT_TAKER = "TAKER_IOC"
+_ORDER_INTENT_MAKER = "MAKER_POST_ONLY"
+
+
+@dataclass
+class _PendingMaker:
+    """A resting post-only maker entry waiting for fill or expiry."""
+    signal: object          # Signal (avoid circular import in type hint)
+    pre_ctx: object | None
+    pre_trade_score: float | None
+    features: dict
+    limit_px: float
+    placed_at: float
 
 
 def compute_paper_funding_usd(
@@ -235,6 +249,13 @@ class HLExecutorAgent(BaseAgent):
         )
         self._session_baseline_equity: float | None = None
         self._session_date_utc: str | None = None
+        # Maker execution spike (fix-hl-maker-execution-spike.md).
+        # Pending maker orders (keyed by symbol) waiting for fill or expiry.
+        # Default order_intent is TAKER_IOC — maker path is behind config flag.
+        self._order_intent = str(risk_config.get("order_intent", _ORDER_INTENT_TAKER))
+        self._maker_fill_max_wait_sec = float(risk_config.get("maker_fill_max_wait_sec", 30.0))
+        self._maker_fee_entry_bps = float(risk_config.get("maker_fee_entry_bps", 1.5))
+        self._pending_makers: dict[str, _PendingMaker] = {}
 
         sys_cfg = config.system
         self._heartbeat = HeartbeatPublisher(
@@ -569,6 +590,11 @@ class HLExecutorAgent(BaseAgent):
                     continue
 
                 order = Order(market=signal.symbol, side=signal.side, size=signal.size)
+
+                if self._order_intent == _ORDER_INTENT_MAKER:
+                    self._enqueue_maker_entry(signal, order, l2, pre_ctx, pre_trade_score, features)
+                    continue
+
                 paper_result = self._paper_sim.fill(
                     order, l2, oracle_px=oracle_px, mid_px=mid_px
                 )
@@ -625,6 +651,81 @@ class HLExecutorAgent(BaseAgent):
             if last_exit is not None and (time.time() - last_exit) < self._entry_cooldown_sec:
                 return "entry_cooldown"
         return None
+
+    # --- Maker execution spike (TAKER_IOC default; MAKER_POST_ONLY behind flag) ---
+
+    def _enqueue_maker_entry(
+        self,
+        signal: Signal,
+        order: Order,
+        l2: dict,
+        pre_ctx: object | None,
+        pre_trade_score: float | None,
+        features: dict,
+    ) -> None:
+        """Queue a resting post-only maker limit at near-touch. Called when order_intent=MAKER."""
+        assert self._metrics is not None
+        bids = l2.get("bids", [])
+        asks = l2.get("asks", [])
+        try:
+            if order.side == Side.LONG:
+                limit_px = float(bids[0][0]) if bids else 0.0
+            else:
+                limit_px = float(asks[0][0]) if asks else 0.0
+        except (IndexError, TypeError, ValueError):
+            limit_px = 0.0
+        if limit_px <= 0:
+            self._metrics.increment("maker_misses_total")
+            return
+        self._pending_makers[signal.symbol] = _PendingMaker(
+            signal=signal,
+            pre_ctx=pre_ctx,
+            pre_trade_score=pre_trade_score,
+            features=features,
+            limit_px=limit_px,
+            placed_at=time.time(),
+        )
+        logger.info(
+            "[hl_executor] Maker limit queued symbol=%s side=%s limit_px=%.4f",
+            signal.symbol,
+            signal.side.value,
+            limit_px,
+        )
+
+    def _check_pending_makers(self, symbol: str, mark_px: float) -> None:
+        """Attempt to fill or expire a pending maker order for this symbol."""
+        assert self._metrics is not None
+        pending = self._pending_makers.get(symbol)
+        if pending is None:
+            return
+        signal = pending.signal
+        order = Order(market=symbol, side=signal.side, size=signal.size)
+        result = check_maker_fill(
+            order=order,
+            limit_px=pending.limit_px,
+            mark_px=mark_px,
+            placed_at=pending.placed_at,
+            max_wait_sec=self._maker_fill_max_wait_sec,
+            now=time.time(),
+        )
+        if result.filled and result.avg_px is not None:
+            del self._pending_makers[symbol]
+            self._apply_fill(
+                signal, result.avg_px, result, pending.pre_ctx, pending.pre_trade_score, pending.features
+            )
+            self._metrics.increment("maker_fills_total")
+            self._metrics.increment("fills_total")
+            logger.info(
+                "[hl_executor] Maker fill symbol=%s limit_px=%.4f fee_bps=%.2f",
+                symbol,
+                pending.limit_px,
+                self._maker_fee_entry_bps,
+            )
+        elif result.reject_reason == "maker_expired":
+            del self._pending_makers[symbol]
+            self._metrics.increment("maker_misses_total")
+            self._metrics.increment("rejects_total")
+            logger.info("[hl_executor] Maker limit expired symbol=%s", symbol)
 
     # --- Entry fill → protect-or-flatten (SPEC-009 S1, S8, S9) ---
 
@@ -855,6 +956,14 @@ class HLExecutorAgent(BaseAgent):
                 self._manage_one(sym)
             except Exception:
                 logger.error("[hl_executor] manage failed for %s", sym, exc_info=True)
+        # Maker spike: check pending resting orders against current mark price.
+        for sym in list(self._pending_makers.keys()):
+            try:
+                mark = self._read_mark_px(sym)
+                if mark is not None:
+                    self._check_pending_makers(sym, mark)
+            except Exception:
+                logger.error("[hl_executor] maker-check failed for %s", sym, exc_info=True)
 
     def _manage_one(self, sym: str) -> None:
         pos = self._open_positions.get(sym)

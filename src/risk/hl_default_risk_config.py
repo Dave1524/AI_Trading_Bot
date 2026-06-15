@@ -76,6 +76,14 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # experiment is passive bookkeeping only; it never places orders or affects
     # live PnL.  Disable to opt out of the experiment entirely.
     "shadow_exits_enabled": True,
+    # Maker execution spike (fix-hl-maker-execution-spike.md). Post-only maker
+    # entry path behind a config flag. Default TAKER_IOC preserves existing behavior.
+    # Set order_intent="MAKER_POST_ONLY" to A/B test. Measurement: maker_fills_total
+    # and maker_misses_total metrics tell fill rate. Do NOT flip default in this spike.
+    "order_intent": "TAKER_IOC",
+    "maker_fill_max_wait_sec": 30.0,
+    "maker_fee_entry_bps": 1.5,
+    "maker_fee_exit_bps": 1.5,
     # Edge-vs-cost entry gate (fix-hl-edge-vs-cost-gate.md). Rejects signals whose
     # planned TP distance does not clear round-trip fees by min_ratio.
     # Gate rule: expected_move_bps < min_ratio × round_trip_bps → veto "edge_below_cost".

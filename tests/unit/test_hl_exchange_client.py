@@ -242,6 +242,21 @@ class TestCancelOrder:
         assert result is False
 
 
+class TestEncodeOrderType:
+    """_encode_order_type static method: Market→Ioc, PostOnly→Alo, default→Gtc."""
+
+    def test_market_encodes_as_ioc(self):
+        assert HLExchangeClient._encode_order_type("Market") == {"limit": {"tif": "Ioc"}}
+
+    def test_post_only_encodes_as_alo(self):
+        # Add-Liquidity-Only: rejected if it would cross (not filled as taker)
+        assert HLExchangeClient._encode_order_type("PostOnly") == {"limit": {"tif": "Alo"}}
+
+    def test_default_encodes_as_gtc(self):
+        assert HLExchangeClient._encode_order_type("Limit") == {"limit": {"tif": "Gtc"}}
+        assert HLExchangeClient._encode_order_type("") == {"limit": {"tif": "Gtc"}}
+
+
 class TestCancelAll:
     def test_cancel_all_returns_count(self, hl_client):
         """cancel_all with no symbol returns count of cancellations attempted."""

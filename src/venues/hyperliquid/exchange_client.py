@@ -247,8 +247,11 @@ class HLExchangeClient:
     def _encode_order_type(order_type: str) -> dict[str, Any]:
         """Encode order type into the HL API format."""
         if order_type == "Market":
-            # IOC market order
             return {"limit": {"tif": "Ioc"}}
+        if order_type == "PostOnly":
+            # Add-Liquidity-Only: rejected by the exchange if it would cross immediately.
+            # The executor must treat a rejected entry as no-fill, not an error.
+            return {"limit": {"tif": "Alo"}}
         # Default: GTC limit
         return {"limit": {"tif": "Gtc"}}
 
