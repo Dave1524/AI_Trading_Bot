@@ -17,6 +17,7 @@ from agents.concerns import (
 )
 from agents.staleness_gate import is_data_fresh
 from allocator.config import AllocationConfig
+from allocator.families import resolve_families
 from config.schema import GlobalConfig
 from domain.types import Side
 from exits.management_profile import management_profile_from
@@ -451,11 +452,17 @@ class HLRiskAgent(BaseAgent):
                 self._metrics.increment("rejects_total")
                 return
 
-            # SPEC-009 S10 portfolio + sector heat gate (Story 07 modules, wired live here).
-            heat = self._check_heat(positions, symbol, signal, stop_plan)
+            # SPEC-009 S10 portfolio + sector heat gate (Story 07) + M3.2 family /
+            # concurrency portfolio constraints — all wired live here.
+            heat = self._check_heat(positions, symbol, signal, stop_plan, allocation)
             if not heat.approved:
                 self._write_feedback(symbol, heat.reason, signal.confidence)
                 self._metrics.increment("rejects_total")
+                # Named counters for the two M3.2 gates (dashboard / attribution).
+                if heat.reason == "family_heat_exceeded":
+                    self._metrics.increment("family_heat_total")
+                elif heat.reason == "concurrency_cap_exceeded":
+                    self._metrics.increment("concurrency_cap_total")
                 return
 
         fields = {
@@ -539,19 +546,36 @@ class HLRiskAgent(BaseAgent):
         age_ms = int(time.time() * 1000) - ts_ms
         return age_ms > int(self.config.risk.stale_data_threshold_sec * 1000)
 
-    def _check_heat(self, positions: dict, symbol: str, signal: Signal, stop_plan: StopPlan):
-        """Live portfolio + sector heat gate (SPEC-009 S10.3).
+    def _check_heat(
+        self,
+        positions: dict,
+        symbol: str,
+        signal: Signal,
+        stop_plan: StopPlan,
+        allocation: AllocationConfig,
+    ):
+        """Live portfolio + sector + family heat gate and concurrency floor (S10.3 + M3.2).
 
         Open-position R is computed from the published stop_px (HLExecutorAgent now
         writes it into hl:executor:positions); a position without a stop counts as 1R.
-        new_trade_r is the sized trade's risk in R. Rejects when either cap is exceeded.
+        new_trade_r is the sized trade's risk in R. Rejects when any cap is exceeded.
+
+        M3.2 adds two PORTFOLIO constraints alongside the existing sector gate:
+          * family heat — momentum (trend_continuation + breakout) cannot stack past
+            ``allocator_max_family_heat_R``. The family of every open position (and of
+            the new trade) is resolved from its setup_id via DEFAULT_FAMILIES +
+            ``allocator_family_overrides`` — so this enforces even with the allocator
+            disabled, because the family taxonomy is config, not allocator state.
+          * concurrency — a NEW distinct setup is rejected once the book already holds
+            ``allocator_max_concurrent_strategies`` distinct setups.
         """
         assert self._risk_limits is not None
         risk_pct = self.config.risk.risk_per_trade_pct
         new_trade_r = self._new_trade_r(signal, stop_plan, risk_pct)
         sector_map = self._risk_config.get("sector_assignments", {})
+        family_by_symbol, open_setup_ids = self._build_family_map(positions, allocation)
         snapshot = self._risk_limits.compute_heat(
-            positions, risk_pct, self._capital_usd, sector_map
+            positions, risk_pct, self._capital_usd, sector_map, family_by_symbol
         )
         portfolio = self._risk_limits.check_portfolio_heat(
             list(snapshot.per_position_R.values()), new_trade_r
@@ -560,7 +584,71 @@ class HLRiskAgent(BaseAgent):
             return portfolio
         sector = sector_map.get(symbol, "other")
         sector_r = snapshot.sector_heat.get(sector, 0.0)
-        return self._risk_limits.check_sector_heat([sector_r], new_trade_r)
+        sector_decision = self._risk_limits.check_sector_heat([sector_r], new_trade_r)
+        if not sector_decision.approved:
+            return sector_decision
+
+        # M3.2 family / correlation heat — the new trade's family resolved the same
+        # way the open-position map is.
+        new_family = self._family_for(signal.setup_id, allocation)
+        family_decision = self._risk_limits.check_family_heat(
+            snapshot.family_heat,
+            new_trade_r,
+            new_family,
+            float(self._risk_config.get("allocator_max_family_heat_R", 2.0)),
+        )
+        if not family_decision.approved:
+            return family_decision
+
+        # M3.2 concurrency floor — distinct active setups in the open book.
+        return self._risk_limits.check_concurrency(
+            open_setup_ids,
+            signal.setup_id,
+            int(self._risk_config.get("allocator_max_concurrent_strategies", 3)),
+        )
+
+    def _build_family_map(
+        self, positions: dict, allocation: AllocationConfig
+    ) -> tuple[dict[str, str], set[str]]:
+        """Map each open position symbol → its strategy family, plus the distinct setup set.
+
+        The family of a position comes from its ``setup_id`` (published on the
+        hl:executor:positions record). We resolve via DEFAULT_FAMILIES merged with
+        ``allocator_family_overrides`` so the taxonomy holds even when the allocator
+        has published nothing (floor config). A position without a setup_id is left
+        out of the family map (falls into DEFAULT_FAMILY inside compute_heat) and is
+        NOT counted as a distinct concurrent setup.
+        """
+        setup_by_symbol: dict[str, str] = {}
+        open_setup_ids: set[str] = set()
+        for sym, pdata in positions.items():
+            if not isinstance(pdata, dict):
+                continue
+            sid = str(pdata.get("setup_id", "") or "")
+            if not sid:
+                continue
+            setup_by_symbol[sym] = sid
+            open_setup_ids.add(sid)
+        overrides = self._risk_config.get("allocator_family_overrides", {})
+        family_by_setup = resolve_families(open_setup_ids, overrides)
+        family_by_symbol = {
+            sym: family_by_setup.get(sid, "unknown")
+            for sym, sid in setup_by_symbol.items()
+        }
+        return family_by_symbol, open_setup_ids
+
+    def _family_for(self, setup_id: str, allocation: AllocationConfig) -> str:
+        """Resolve the new trade's family from its setup_id (config taxonomy first).
+
+        DEFAULT_FAMILIES + allocator_family_overrides is the authority (works without
+        the allocator); the published AllocationConfig.families is a fallback only
+        when the config taxonomy returns "unknown".
+        """
+        overrides = self._risk_config.get("allocator_family_overrides", {})
+        family = resolve_families([setup_id], overrides).get(setup_id, "unknown")
+        if family == "unknown":
+            family = allocation.family_for(setup_id)
+        return family
 
     def _new_trade_r(self, signal: Signal, stop_plan: StopPlan, risk_pct: float) -> float:
         """R units the new trade risks = stop_distance * size / (risk% * capital)."""

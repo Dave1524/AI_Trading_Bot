@@ -1338,6 +1338,177 @@ class TestAllocatorWeighting:
         assert fields["allocator_active"] == "True"
 
 
+class TestPortfolioRiskGate:
+    """M3.2 — family/correlation heat + concurrency floor enforced in HLRiskAgent.
+
+    Two new portfolio constraints run beside the existing portfolio/sector heat
+    gates (Story 07), before approval:
+      * family heat — momentum (trend_continuation + breakout) cannot stack past
+        ``allocator_max_family_heat_R``; a reversion trade in the same state passes.
+      * concurrency — a NEW distinct setup is rejected once the open book already
+        holds ``allocator_max_concurrent_strategies`` distinct setups.
+
+    These are config-driven (the family taxonomy is DEFAULT_FAMILIES + overrides),
+    so they enforce even with ``allocator_enabled=False`` (the floor rollout).
+    """
+
+    # Each test symbol in its OWN sector so the per-sector heat gate (which runs
+    # before the family/concurrency gates) can never pre-empt the M3.2 constraints
+    # under test. Callers may override sector_assignments via risk_overrides.
+    _ISOLATING_SECTORS = {
+        "BTC": "s_btc",
+        "ETH": "s_eth",
+        "SOL": "s_sol",
+        "DOGE": "s_doge",
+    }
+
+    def _agent(self, client, **risk_overrides) -> HLRiskAgent:
+        risk_overrides.setdefault("sector_assignments", self._ISOLATING_SECTORS)
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(**risk_overrides),
+            _strategy_config(),
+        )
+
+    def _publish(self, ops, setup: str, exchange_ts: int) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id=setup,
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def _seed_positions(self, ops, positions: dict) -> None:
+        """Seed hl:executor:positions with a managed-position dict (must carry setup_id)."""
+        ops.string_set(hl_executor_positions(), json.dumps(positions), ttl=None)
+
+    def test_family_heat_vetoes_second_momentum_entry(self, global_config):
+        from risk.hl_limits import RiskDecision
+
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # One momentum position already open on a different symbol.
+        self._seed_positions(
+            ops,
+            {
+                "ETH": {
+                    "side": "LONG",
+                    "size": 0.2,
+                    "entry_px": 3_000.0,
+                    "stop_px": 2_500.0,
+                    "setup_id": "hl_trend_continuation",
+                }
+            },
+        )
+        self._publish(ops, setup="hl_breakout", exchange_ts=11_001)
+        with patch.object(
+            agent._risk_limits,
+            "check_family_heat",
+            return_value=RiskDecision(approved=False, reason="family_heat_exceeded"),
+        ):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        assert ops.hash_get(hl_risk_feedback("BTC")).get("reason") == "family_heat_exceeded"
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+        assert int(m.get("family_heat_total", 0) or 0) >= 1
+
+    def test_reversion_entry_passes_family_gate_when_momentum_loaded(self, global_config):
+        # A reversion signal in a momentum-loaded book is a DIFFERENT family →
+        # the real (un-patched) family gate must let it through.
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._seed_positions(
+            ops,
+            {
+                "ETH": {
+                    "side": "LONG",
+                    "size": 0.2,
+                    "entry_px": 3_000.0,
+                    "stop_px": 2_500.0,
+                    "setup_id": "hl_trend_continuation",
+                }
+            },
+        )
+        self._publish(ops, setup="hl_mean_reversion", exchange_ts=11_002)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_concurrency_cap_rejects_fourth_distinct_setup(self, global_config):
+        from risk.hl_limits import RiskDecision
+
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # Three distinct setups already open (cap = 3).
+        self._seed_positions(
+            ops,
+            {
+                "ETH": {"side": "LONG", "size": 0.1, "entry_px": 3_000.0,
+                        "stop_px": 2_900.0, "setup_id": "hl_trend_continuation"},
+                "SOL": {"side": "LONG", "size": 1.0, "entry_px": 150.0,
+                        "stop_px": 140.0, "setup_id": "hl_breakout"},
+                "DOGE": {"side": "LONG", "size": 100.0, "entry_px": 0.5,
+                         "stop_px": 0.45, "setup_id": "hl_mean_reversion"},
+            },
+        )
+        self._publish(ops, setup="hl_fourth_setup", exchange_ts=11_003)
+        with patch.object(
+            agent._risk_limits,
+            "check_concurrency",
+            return_value=RiskDecision(approved=False, reason="concurrency_cap_exceeded"),
+        ):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        assert ops.hash_get(hl_risk_feedback("BTC")).get("reason") == "concurrency_cap_exceeded"
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("concurrency_cap_total", 0) or 0) >= 1
+
+    def test_floor_families_enforced_without_allocator(self, global_config):
+        # No allocator config published (floor). The family taxonomy still resolves
+        # via DEFAULT_FAMILIES, so a real second-momentum entry trips a tightened
+        # family cap — proving the gate works while allocator_enabled is False.
+        client, ops = _redis()
+        # Tighten the family cap and split BTC/ETH into distinct SECTORS so the
+        # sector gate cannot pre-empt — isolating the family-correlation gate.
+        agent = self._agent(
+            client,
+            allocator_max_family_heat_R=1.0,
+            sector_assignments={"BTC": "btc_sector", "ETH": "eth_sector"},
+        )
+        agent._initialize()
+        # ETH momentum position already at ~1.0R (the family cap), in its own sector.
+        # Small NOTIONAL (size 0.05 × 3000 = $150) keeps the exposure gate (0.20 ×
+        # 10_000 = $2_000) from pre-empting; R = |3000-2000| × 0.05 / (0.005 × 10_000)
+        # = 50 / 50 = 1.0R, exactly the tightened 1.0 family cap.
+        self._seed_positions(
+            ops,
+            {
+                "ETH": {
+                    "side": "LONG",
+                    "size": 0.05,
+                    "entry_px": 3_000.0,
+                    "stop_px": 2_000.0,
+                    "setup_id": "hl_trend_continuation",
+                }
+            },
+        )
+        self._publish(ops, setup="hl_breakout", exchange_ts=11_004)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        assert ops.hash_get(hl_risk_feedback("BTC")).get("reason") == "family_heat_exceeded"
+
+
 def test_track_boundary_no_contracts_in_hl_risk_agent():
     root = Path(__file__).resolve().parents[2] / "src" / "agents" / "hl_risk_agent.py"
     tree = ast.parse(root.read_text(encoding="utf-8"))
