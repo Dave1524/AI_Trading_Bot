@@ -5,15 +5,15 @@ PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 # Default: fast (unit + integration, parallel, no slow e2e)
 test:
-	$(PYTHON) -m pytest tests/unit/ tests/integration/ -n auto -q -m "not slow"
+	TZ=UTC $(PYTHON) -m pytest tests/unit/ tests/integration/ -n auto -q -m "not slow"
 
 # Unit tests only — fastest, use during active development
 test-unit:
-	$(PYTHON) -m pytest tests/unit/ -n auto -q
+	TZ=UTC $(PYTHON) -m pytest tests/unit/ -n auto -q
 
 # Integration tests only
 test-integration:
-	$(PYTHON) -m pytest tests/integration/ -n auto -q
+	TZ=UTC $(PYTHON) -m pytest tests/integration/ -n auto -q
 
 # Slow e2e tests (large simulations, sleep loops, docker) — run before PR/merge
 test-slow:
@@ -21,7 +21,7 @@ test-slow:
 
 # Full suite — CI only
 test-all:
-	$(PYTHON) -m pytest tests/ -n auto -q
+	TZ=UTC $(PYTHON) -m pytest tests/ -n auto -q
 
 # Scenario suite — operator+market scenario tests from the scenario-factory workflow
 # (tests/e2e + tests/integration so HL scenario tests run alongside PM/shared ones)
@@ -30,7 +30,7 @@ test-scenarios:
 
 # HL sprint: unit tests only (tests/unit/test_hl_*.py) — use during active HL development
 test-hl:
-	PYTHONPATH=src $(PYTHON) -m pytest tests/unit/ -k "test_hl" -n auto -q -m "not hl_net"
+	TZ=UTC PYTHONPATH=src $(PYTHON) -m pytest tests/unit/ -k "test_hl" -n auto -q -m "not hl_net"
 
 # HL sprint: tests requiring real testnet/mainnet access — never run in CI
 test-hl-net:
@@ -68,13 +68,13 @@ preflight:
 
 # Run all agents locally (requires Redis + venv + .env). Ctrl+C to stop.
 run-local:
-	./scripts/run_all_agents.sh
+	TZ=UTC ./scripts/run_all_agents.sh
 
 start:
-	./scripts/start.sh
+	TZ=UTC ./scripts/start.sh
 
 tui:
-	$(PYTHON) scripts/tui_dashboard.py
+	TZ=UTC PYTHONPATH=src $(PYTHON) scripts/tui_dashboard.py
 
 logs:
 	@echo "=== Agent Logs ==="

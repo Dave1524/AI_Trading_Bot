@@ -25,6 +25,16 @@ lands inside the intended Amsterdam day. If you cannot use the `OnCalendar`
 timezone suffix (systemd < v252), set the **server** timezone to Europe/Amsterdam
 instead (see the note in the `.timer`).
 
+## Environment & timezone (ADR-006)
+
+This unit (and the engine + dashboard units) run with `Environment=TZ=UTC`, so the
+**process** timezone is UTC on every box regardless of the host OS — dev
+(macOS/Amsterdam) and prod (VPS/UTC) behave identically. Human-facing times and the
+Amsterdam trading-day boundary are applied explicitly in code via `APP_TZ` (default
+`Europe/Amsterdam`), **not** via the OS clock — so do NOT set the server timezone to
+Amsterdam. The `OnCalendar=… Europe/Amsterdam` suffix needs systemd ≥ v252 (the VPS
+has it; verify with `systemctl --version`).
+
 ## Install
 
 1. The `.service` is pre-filled for the live VPS layout (`/root/AI_Trading_Bot`,

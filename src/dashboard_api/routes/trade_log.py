@@ -4,15 +4,13 @@ import logging
 import time
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
-
-_TZ = ZoneInfo("Europe/Amsterdam")
 
 from fastapi import APIRouter, HTTPException, Query
 
 logger = logging.getLogger(__name__)
 
 from config.loader import load_config
+from config.app_timezone import display_tz
 from dashboard_api.models.trade_log_models import (
     ExitReasonRow,
     ExitReasonsResponse,
@@ -330,7 +328,7 @@ def get_latest_trade_events(limit: int = 20) -> dict[str, Any]:
     for t in logs:
         pnl = t.pnl_pct
         outcome = t.outcome.value
-        ts = datetime.fromtimestamp(t.timestamp_placed, tz=_TZ).strftime("%H:%M:%S")
+        ts = datetime.fromtimestamp(t.timestamp_placed, tz=display_tz()).strftime("%H:%M:%S")
         pnl_display = pnl * 100
         msg = (
             f"{'WIN' if outcome == 'win' else 'LOSS'} "

@@ -3,11 +3,10 @@
 import time
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
-
-_TZ = ZoneInfo("Europe/Amsterdam")
 
 from fastapi import APIRouter, Query
+
+from config.app_timezone import display_tz
 
 router = APIRouter()
 
@@ -45,7 +44,7 @@ def get_system_logs(
         return {
             "logs": [
                 {
-                    "time": datetime.now(_TZ).strftime("%H:%M:%S"),
+                    "time": datetime.now(display_tz()).strftime("%H:%M:%S"),
                     "level": "error",
                     "msg": "Redis unavailable — unable to fetch logs"
                 }
@@ -64,7 +63,7 @@ def get_system_logs(
             return {
                 "logs": [
                     {
-                        "time": datetime.now(_TZ).strftime("%H:%M:%S"),
+                        "time": datetime.now(display_tz()).strftime("%H:%M:%S"),
                         "level": "info",
                         "msg": "No logs available yet"
                     }
@@ -108,7 +107,7 @@ def get_system_logs(
         return {
             "logs": [
                 {
-                    "time": datetime.now(_TZ).strftime("%H:%M:%S"),
+                    "time": datetime.now(display_tz()).strftime("%H:%M:%S"),
                     "level": "error",
                     "msg": f"Failed to fetch logs: {str(e)}"
                 }
