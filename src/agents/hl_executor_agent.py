@@ -69,9 +69,38 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("polyscalper.agents.hl_executor")
 
+# funding_rate in hl:features is the per-8h HL rate (SPEC-009 S5.1, domain/events.py).
+# Prorate it to the actual hold duration for paper settlement accuracy.
+_FUNDING_INTERVAL_HOURS = 8.0
+
 # Non-policy close reasons — both arms close at the same fill price for these.
 # Policy exits (stop/target/trail/time/ratchet) may diverge between arms.
 _NON_POLICY_EXITS = frozenset({"reversal_signal", "manual_close", "flatten"})
+
+
+def compute_paper_funding_usd(
+    side_raw: str,
+    size: float,
+    entry_px: float,
+    funding_rate: float | None,
+    hold_seconds: float,
+) -> float:
+    """Estimated funding cost/credit for a paper trade (module-level for testability).
+
+    Sign convention (HL perps): LONG pays when rate > 0 (funding_usd < 0);
+    SHORT receives (funding_usd > 0). Reversed when rate < 0.
+
+    ``funding_rate`` is the per-8h HL rate (e.g. 0.0001 = 0.01% per 8h).
+    Fail-safe: returns 0.0 when rate is None, rate is 0, or hold is non-positive.
+    """
+    if funding_rate is None or funding_rate == 0.0 or hold_seconds <= 0:
+        return 0.0
+    notional = size * entry_px
+    rate_per_hour = float(funding_rate) / _FUNDING_INTERVAL_HOURS
+    hold_hours = hold_seconds / 3600.0
+    side_upper = side_raw.upper()
+    side_sign = -1.0 if side_upper in {"LONG", "BUY"} else 1.0
+    return side_sign * notional * rate_per_hour * hold_hours
 
 
 @dataclass
@@ -1362,7 +1391,7 @@ class HLExecutorAgent(BaseAgent):
         entry_fee = float(data.get("fee_usd") or 0.0)
         exit_fee = self._paper_fee_usd(size, exit_px, "exit")
         fee = entry_fee + exit_fee
-        funding = 0.0
+        funding = self._paper_funding_usd(data, size, entry_px, side_raw)
         net = gross - fee + funding
         return {
             "gross_pnl_usd": str(gross),
@@ -1375,6 +1404,25 @@ class HLExecutorAgent(BaseAgent):
             "fee_token": "USDC",
             "liquidity_role": "taker",
         }
+
+    def _paper_funding_usd(
+        self, trade_data: dict, size: float, entry_px: float, side_raw: str
+    ) -> float:
+        """Estimate funding cost/credit from the live feature snapshot. Fail-safe → 0."""
+        try:
+            symbol = str(trade_data.get("symbol") or "")
+            if not symbol:
+                return 0.0
+            filled_ts = float(trade_data.get("filled_ts") or 0.0)
+            hold_seconds = time.time() - filled_ts if filled_ts > 0 else 0.0
+            raw = self.redis_ops.string_get(hl_features(symbol))
+            if not raw:
+                return 0.0
+            features = json.loads(raw)
+            funding_rate = features.get("funding_rate")
+            return compute_paper_funding_usd(side_raw, size, entry_px, funding_rate, hold_seconds)
+        except Exception:
+            return 0.0
 
     @staticmethod
     def _safe_float(value: object) -> float | None:
