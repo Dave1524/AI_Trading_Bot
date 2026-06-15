@@ -1915,3 +1915,12 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## frontend/components/hyperliquid/PortfolioStatsRibbon.tsx — M2.4 (new)  [2026-06-14 — North Star M2]
 - `PortfolioStatsRibbon({systemStatus, netPnlUsd, className?})` — always-rendered (not null-on-nominal, unlike `SystemRibbon`); hero P&L + 0..100 session risk score in 3-band colour via internal `computeSessionRiskScore`
+
+## src/risk/hl_edge_vs_cost.py  [2026-06-15 — edge-vs-cost gate]
+- `edge_vs_cost_reason(target_plan, entry_px: float, config: dict) → str | None` — returns "edge_below_cost" when size-weighted TP distance < min_ratio × round_trip_bps; None on disabled / no target_plan / degenerate entry_px (fail-open)
+
+## src/agents/hl_executor_agent.py — funding pnl  [2026-06-15 — funding in paper P&L]
+- `compute_paper_funding_usd(side_raw, size, entry_px, funding_rate, hold_seconds) → float` — module-level; LONG pays (negative) when rate > 0; prorates by hold_seconds / _FUNDING_INTERVAL_HOURS (8.0); fail-open 0.0 on None/zero rate or hold ≤ 0
+
+## src/execution/paper_sim.py — maker fill model  [2026-06-15 — maker execution spike]
+- `check_maker_fill(order, limit_px, mark_px, placed_at, max_wait_sec, now) → PaperFillResult` — resting limit fills when mark crosses within max_wait_sec; expires as reject_reason="maker_expired"; slippage_bps=0.0 on fill; PaperFillResult.liquidity_role: str added (default "taker")
