@@ -1924,3 +1924,14 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## src/execution/paper_sim.py — maker fill model  [2026-06-15 — maker execution spike]
 - `check_maker_fill(order, limit_px, mark_px, placed_at, max_wait_sec, now) → PaperFillResult` — resting limit fills when mark crosses within max_wait_sec; expires as reject_reason="maker_expired"; slippage_bps=0.0 on fill; PaperFillResult.liquidity_role: str added (default "taker")
+
+## src/config/environment.py — dev/prod environment  [2026-06-15 — clock-tz fix Phase 1/3]
+- `app_env() → str` — resolved environment "production" | "development" (default); reads APP_ENV, case-insensitive with prod/dev aliases, unknown → development (fail-safe)
+- `is_production() → bool`
+- `is_development() → bool`
+
+## src/config/app_timezone.py — display timezone (single source of truth)  [2026-06-15 — clock-tz fix Phase 1/3]
+- `app_tz_name() → str` — APP_TZ env, default "Europe/Amsterdam"
+- `display_tz() → ZoneInfo` — ZoneInfo for the configured display/trading-day zone (used only at the edges; storage stays UTC)
+- `now_display() → datetime` — aware `now()` in the display zone
+- `tz_label(when: datetime | None = None) → str` — DST-aware abbrev ("CEST"/"CET"/"UTC"); attaches display tz to a naive input

@@ -27,6 +27,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from config.app_timezone import display_tz
+
 # ──────────────────────────────────────────────────────────────────
 # Constants
 # ──────────────────────────────────────────────────────────────────
@@ -413,7 +415,7 @@ def render_metrics(state: DashState) -> Panel:
 
 
 def render_footer(state: DashState) -> Panel:
-    updated = datetime.fromtimestamp(state.last_updated).strftime("%H:%M:%S")
+    updated = datetime.fromtimestamp(state.last_updated, tz=display_tz()).strftime("%H:%M:%S %Z")
     mode_style = "bold red" if state.mode == "LIVE" else "bold yellow"
     t = Text()
     t.append("[q]", style="bold white")
@@ -443,7 +445,7 @@ def build_layout(state: DashState) -> Layout:
 
     # Header
     mode_style = "bold red" if state.mode == "LIVE" else "bold yellow"
-    now_str = datetime.now().strftime("%H:%M:%S")
+    now_str = datetime.now(display_tz()).strftime("%H:%M:%S %Z")
     header_text = Text()
     header_text.append(" PolyScalper AI ", style="bold cyan")
     header_text.append("│ ", style="dim")

@@ -9,6 +9,9 @@ Type=oneshot
 # dashboard already run as host systemd services. Adjust if your checkout differs.
 WorkingDirectory=/root/AI_Trading_Bot
 Environment=PYTHONPATH=/root/AI_Trading_Bot/src
+Environment=TZ=UTC
+Environment=APP_ENV=production
+Environment=APP_TZ=Europe/Amsterdam
 # Optional: reuse the same env the engine service uses (Redis host, HL_SQLITE_PATH).
 # The leading "-" makes a missing file non-fatal.
 EnvironmentFile=-/root/AI_Trading_Bot/.env
