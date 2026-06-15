@@ -107,9 +107,12 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     should receive less than 25% of its normal allocation. Consumed by m3-1/m3-2.
     "allocator_min_weight_floor": 0.25,
     # allocator_max_concurrent_strategies: maximum number of setups the allocator
-    #     may mark active simultaneously. Default 3 = all three current setups.
-    #     Consumed by m3-2 (portfolio-heat layer). Reduce to 2 to force selection.
-    "allocator_max_concurrent_strategies": 3,
+    #     may mark active simultaneously. Default 4 = all four current live setups
+    #     (trend_continuation, mean_reversion, breakout, v_reversal). Aligns with the
+    #     0.25 weight floor (4 × 0.25 = 1.0). At 3 the cold-start "unknown" set (4-wide)
+    #     would trim by weight and bench v_reversal on the lexicographic tie-break.
+    #     Consumed by m3-1 (active-set trim) + m3-2 (concurrency floor). Reduce to force selection.
+    "allocator_max_concurrent_strategies": 4,
     # allocator_max_family_heat_R: maximum total open R allowed for a single
     #     strategy family (e.g. "momentum"). Default 2.0 R. Consumed by m3-2.
     #     trend_continuation + breakout share "momentum" — two concurrent LONG
@@ -121,13 +124,22 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "allocator_family_overrides": {},
     # allocator_regime_rules: deterministic floor table consumed by m3-1.
     #     Maps regime label → list of setup_ids that are active in that regime.
-    #     "VOLATILE": [] matches the shipped volatile-regime veto (no active set
-    #     while volatility is elevated). "unknown" is the cold-start / missing-key
-    #     fallback — all three setups are permitted so the bot keeps running.
+    #     Per-strategy regime validity comes from each plugin's StrategyMeta.valid_regimes:
+    #     trend_continuation+breakout = TRENDING; mean_reversion = RANGE; v_reversal
+    #     (APA snap-back) = TRENDING+VOLATILE.
+    #     "VOLATILE": [] DELIBERATELY stays empty even though v_reversal declares VOLATILE
+    #     valid: the standing volatile_regime_mode="veto" hard-rejects ALL entries in
+    #     VOLATILE at the risk agent BEFORE this active-set gate is consulted, so listing
+    #     v_reversal here would be dead config (active per allocator, vetoed per risk).
+    #     COUPLING: when volatile_regime_mode is relaxed to "reduce"/"off" to let
+    #     V-Reversal play volatile reversals, set "VOLATILE": ["hl_v_reversal"] in the
+    #     SAME change to keep the two gates coherent.
+    #     "unknown" is the cold-start / missing-key fallback — all four live setups
+    #     are permitted so the bot keeps running.
     "allocator_regime_rules": {
-        "TRENDING": ["hl_trend_continuation", "hl_breakout"],
+        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal"],
         "RANGE":    ["hl_mean_reversion"],
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout"],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal"],
     },
 }
