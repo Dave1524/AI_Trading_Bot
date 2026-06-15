@@ -1126,6 +1126,86 @@ class TestVolatileRegimeVeto:
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 
 
+class TestEdgeVsCostGate:
+    """Edge-vs-cost gate — veto entries whose planned TP cannot clear round-trip fees.
+
+    With _features(atr=100), mark_px=50_000, k_atr=2.0:
+      stop_distance = 200; net_target_1_px ≈ 50_225 → TP distance ≈ 45 bps.
+
+    Default floor (2.0 × 5.0 = 10 bps) → 45 bps passes easily.
+    Tightened floor (2.0 × 25.0 = 50 bps) → 45 bps < 50 → veto fires.
+    """
+
+    def _agent(self, client, **risk_overrides) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(**risk_overrides),
+            _strategy_config(),
+        )
+
+    def _publish(self, ops, exchange_ts: int = 9001) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id="hl_trend_continuation",
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def test_sub_floor_tp_vetoed_with_reason(self, global_config):
+        # Floor raised to 50 bps; computed TP ≈ 45 bps → veto.
+        client, ops = _redis()
+        agent = self._agent(
+            client,
+            edge_vs_cost_enabled=True,
+            edge_vs_cost_min_ratio=2.0,
+            edge_vs_cost_round_trip_bps=25.0,
+        )
+        agent._initialize()
+        self._publish(ops)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "edge_below_cost"
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    def test_above_floor_tp_approved(self, global_config):
+        # Default floor 10 bps; computed TP ≈ 45 bps → approved.
+        client, ops = _redis()
+        agent = self._agent(
+            client,
+            edge_vs_cost_enabled=True,
+            edge_vs_cost_min_ratio=2.0,
+            edge_vs_cost_round_trip_bps=5.0,
+        )
+        agent._initialize()
+        self._publish(ops, exchange_ts=9002)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_gate_disabled_passes_sub_floor_tp(self, global_config):
+        # Gate off → signal with ≈45 bps TP passes even if floor would veto.
+        client, ops = _redis()
+        agent = self._agent(
+            client,
+            edge_vs_cost_enabled=False,
+            edge_vs_cost_min_ratio=2.0,
+            edge_vs_cost_round_trip_bps=25.0,
+        )
+        agent._initialize()
+        self._publish(ops, exchange_ts=9003)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+
 def test_track_boundary_no_contracts_in_hl_risk_agent():
     root = Path(__file__).resolve().parents[2] / "src" / "agents" / "hl_risk_agent.py"
     tree = ast.parse(root.read_text(encoding="utf-8"))

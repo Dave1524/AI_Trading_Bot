@@ -37,6 +37,7 @@ from redis_layer.keys import (
 )
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
+from risk.hl_edge_vs_cost import edge_vs_cost_reason
 from risk.hl_no_trade_zone import no_trade_zone_reason
 from risk.hl_position_anomaly import is_size_anomalous
 from risk.hl_volatile_gate import volatile_regime_reason, volatile_regime_size_factor
@@ -262,6 +263,22 @@ class HLRiskAgent(BaseAgent):
         target_plan = self._compute_target_plan(
             signal, stop_plan, features, tp_split=profile.tp_split if profile else None
         )
+
+        # Edge-vs-cost gate: reject entries whose planned TP cannot clear round-trip
+        # fees by the configured ratio. Runs after target_plan so the gate uses the
+        # real computed target distance. Fail-open when target_plan is None.
+        ec_reason = edge_vs_cost_reason(target_plan, ref_px, self._risk_config)
+        if ec_reason is not None:
+            logger.info(
+                "[hl_risk] Edge-vs-cost veto symbol=%s setup=%s side=%s",
+                symbol,
+                unified.setup_id,
+                side.value,
+            )
+            self._write_feedback(symbol, ec_reason, float(unified.confidence))
+            self._metrics.increment("rejects_total")
+            return
+
         signal.size = self._size_signal(signal, stop_plan, atr)
 
         # reduce mode: apply a further size multiplier on top of SPEC-009's

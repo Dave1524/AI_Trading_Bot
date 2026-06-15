@@ -76,4 +76,13 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # experiment is passive bookkeeping only; it never places orders or affects
     # live PnL.  Disable to opt out of the experiment entirely.
     "shadow_exits_enabled": True,
+    # Edge-vs-cost entry gate (fix-hl-edge-vs-cost-gate.md). Rejects signals whose
+    # planned TP distance does not clear round-trip fees by min_ratio.
+    # Gate rule: expected_move_bps < min_ratio × round_trip_bps → veto "edge_below_cost".
+    # At paper defaults (round_trip=5 bps, ratio=2.0) → floor=10 bps; vetoes the ~25%
+    # of signals whose declared TP target is mathematically below break-even.
+    # Bump round_trip_bps for live slippage. Fail-open on missing target_plan.
+    "edge_vs_cost_enabled": True,
+    "edge_vs_cost_min_ratio": 2.0,
+    "edge_vs_cost_round_trip_bps": 5.0,
 }

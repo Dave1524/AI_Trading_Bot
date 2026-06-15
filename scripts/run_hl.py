@@ -72,6 +72,12 @@ _DEFAULT_RISK_CONFIG = {
     "volatile_regime_mode": "veto",
     # Shadow A/B exit experiment — passive bookkeeping only, never places orders.
     "shadow_exits_enabled": True,
+    # Edge-vs-cost entry gate — see hl_default_risk_config.py for full commentary.
+    # Vetoes entries whose planned TP cannot clear round-trip fees by min_ratio.
+    # Floor = min_ratio × round_trip_bps (default 2.0 × 5.0 = 10 bps).
+    "edge_vs_cost_enabled": True,
+    "edge_vs_cost_min_ratio": 2.0,
+    "edge_vs_cost_round_trip_bps": 5.0,
 }
 
 _DEFAULT_STRATEGY_CONFIG = {
