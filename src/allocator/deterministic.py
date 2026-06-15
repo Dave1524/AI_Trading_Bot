@@ -21,6 +21,7 @@ _ALL_KNOWN_SETUPS: list[str] = [
     "hl_trend_continuation",
     "hl_breakout",
     "hl_mean_reversion",
+    "hl_v_reversal",
 ]
 
 # Default tilt band if not supplied in config

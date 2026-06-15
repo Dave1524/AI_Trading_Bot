@@ -66,6 +66,10 @@ class TestFromJsonFailSafe:
         assert cfg.weight_for("nonexistent") == 1.0
         assert cfg.family_for("hl_trend_continuation") == "unknown"
         assert cfg.family_for("nonexistent") == "unknown"
+        # hl_v_reversal (M1 4th live strategy) is fully active at weight 1.0 on the
+        # floor — the allocator-disabled rollback guarantee is unchanged by M1.
+        assert cfg.is_active("hl_v_reversal") is True
+        assert cfg.weight_for("hl_v_reversal") == 1.0
 
     def test_from_json_none_returns_floor(self):
         cfg = AllocationConfig.from_json(None)
@@ -143,12 +147,23 @@ class TestFamilyTaxonomy:
     def test_default_families_reversion(self):
         assert DEFAULT_FAMILIES["hl_mean_reversion"] == "reversion"
 
+    def test_default_families_v_reversal_is_apa(self):
+        # M1: V-Reversal gets its own risk family so allocator_max_family_heat_R
+        # caps it independently of the momentum bucket.
+        assert DEFAULT_FAMILIES["hl_v_reversal"] == "apa"
+
     def test_resolve_families_all_known_no_overrides(self):
-        setup_ids = ["hl_trend_continuation", "hl_breakout", "hl_mean_reversion"]
+        setup_ids = [
+            "hl_trend_continuation",
+            "hl_breakout",
+            "hl_mean_reversion",
+            "hl_v_reversal",
+        ]
         result = resolve_families(setup_ids, {})
         assert result["hl_trend_continuation"] == "momentum"
         assert result["hl_breakout"] == "momentum"
         assert result["hl_mean_reversion"] == "reversion"
+        assert result["hl_v_reversal"] == "apa"
 
     def test_resolve_families_unknown_returns_unknown(self):
         result = resolve_families(["brand_new_strategy"], {})

@@ -21,10 +21,11 @@ from allocator.deterministic import compute_allocation
 def _base_config(
     *,
     min_weight_floor: float = 0.25,
-    max_concurrent: int = 3,
+    max_concurrent: int = 4,
     min_sample: int = 10,
     tilt_band: tuple[float, float] = (0.5, 1.5),
 ) -> dict:
+    """Mirrors the _DEFAULT_RISK_CONFIG allocator section (4 live setups post-M1)."""
     return {
         "allocator_enabled": True,
         "allocator_interval_sec": 300.0,
@@ -32,10 +33,15 @@ def _base_config(
         "allocator_max_concurrent_strategies": max_concurrent,
         "allocator_family_overrides": {},
         "allocator_regime_rules": {
-            "TRENDING": ["hl_trend_continuation", "hl_breakout"],
+            "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal"],
             "RANGE": ["hl_mean_reversion"],
             "VOLATILE": [],
-            "unknown": ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout"],
+            "unknown": [
+                "hl_trend_continuation",
+                "hl_mean_reversion",
+                "hl_breakout",
+                "hl_v_reversal",
+            ],
         },
         "allocator_tilt_min_multiplier": tilt_band[0],
         "allocator_tilt_max_multiplier": tilt_band[1],
@@ -65,25 +71,29 @@ class TestActiveSetFromRegime:
     def test_volatile_yields_empty_active_set(self):
         regime_by_symbol = {"BTC": "VOLATILE"}
         result = compute_allocation(regime_by_symbol, {}, _base_config(), ts_ms=1000)
-        # All known setups must be inactive
+        # All known setups must be inactive — incl. hl_v_reversal (Decision A:
+        # VOLATILE stays [] to mirror the standing volatile_regime_mode veto).
         assert result.active.get("hl_trend_continuation") is False
         assert result.active.get("hl_mean_reversion") is False
         assert result.active.get("hl_breakout") is False
+        assert result.active.get("hl_v_reversal") is False
         # No active strategy
         assert not any(result.active.values())
 
-    def test_unknown_regime_yields_all_three_active(self):
+    def test_unknown_regime_yields_all_four_active(self):
         result = compute_allocation({"BTC": "unknown"}, {}, _base_config(), ts_ms=1000)
         assert result.active.get("hl_trend_continuation") is True
         assert result.active.get("hl_mean_reversion") is True
         assert result.active.get("hl_breakout") is True
+        assert result.active.get("hl_v_reversal") is True
 
-    def test_missing_regime_yields_all_three_active(self):
+    def test_missing_regime_yields_all_four_active(self):
         # Empty dict → no regime → falls back to unknown
         result = compute_allocation({}, {}, _base_config(), ts_ms=1000)
         assert result.active.get("hl_trend_continuation") is True
         assert result.active.get("hl_mean_reversion") is True
         assert result.active.get("hl_breakout") is True
+        assert result.active.get("hl_v_reversal") is True
 
     def test_mixed_regimes_pick_dominant(self):
         # 2×TRENDING vs 1×RANGE → TRENDING wins
@@ -238,7 +248,7 @@ class TestOutputShape:
         for sid, active in result.active.items():
             if active:
                 assert sid in result.families, f"{sid} active but missing from families"
-                assert result.families[sid] in {"momentum", "reversion", "unknown"}
+                assert result.families[sid] in {"momentum", "reversion", "apa", "unknown"}
 
     def test_allocator_id_is_non_empty_string(self):
         result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
@@ -274,3 +284,54 @@ class TestDeterminism:
         r2 = compute_allocation({"BTC": "VOLATILE"}, {}, _base_config(), ts_ms=1000)
         assert r1.active == r2.active
         assert not any(r1.active.values())
+
+
+# ---------------------------------------------------------------------------
+# V-Reversal (hl_v_reversal) wiring — North Star M1 4th live strategy (family "apa")
+# ---------------------------------------------------------------------------
+
+class TestVReversalAllocation:
+    def test_trending_activates_v_reversal_with_apa_family(self):
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_v_reversal") is True
+        assert result.families.get("hl_v_reversal") == "apa"
+
+    def test_trending_v_reversal_weight_is_sane(self):
+        # No metrics → 3 equal-weight active setups in TRENDING → 1/3 each.
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
+        w = result.weights.get("hl_v_reversal", 0.0)
+        floor = _base_config()["allocator_min_weight_floor"]
+        assert w == pytest.approx(1.0 / 3.0)
+        assert floor <= w <= 1.0  # active ⇒ at/above floor, never over 1.0
+
+    def test_unknown_regime_activates_v_reversal(self):
+        result = compute_allocation({"BTC": "unknown"}, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_v_reversal") is True
+        assert result.families.get("hl_v_reversal") == "apa"
+
+    def test_range_lists_v_reversal_but_inactive(self):
+        # V-Reversal is not valid in RANGE. It must be EXPLICITLY listed (False),
+        # not absent — i.e. it is in _ALL_KNOWN_SETUPS so consumers do not fall
+        # through to the is_active=True default.
+        result = compute_allocation({"BTC": "RANGE"}, {}, _base_config(), ts_ms=1000)
+        assert "hl_v_reversal" in result.active
+        assert result.active.get("hl_v_reversal") is False
+        assert result.weights.get("hl_v_reversal") == 0.0
+
+    def test_volatile_excludes_v_reversal(self):
+        # Decision A: VOLATILE stays [] (mirrors the standing volatile_regime veto).
+        result = compute_allocation({"BTC": "VOLATILE"}, {}, _base_config(), ts_ms=1000)
+        assert result.active.get("hl_v_reversal") is False
+
+    def test_cap_4_keeps_all_four_in_unknown(self):
+        # Decision B: cap=4 governs all four live setups in the cold-start regime.
+        result = compute_allocation({"BTC": "unknown"}, {}, _base_config(max_concurrent=4), ts_ms=1000)
+        assert sum(1 for v in result.active.values() if v) == 4
+
+    def test_cap_3_would_trim_v_reversal_in_unknown(self):
+        # Regression lock for the tie-break that motivated Decision B: at cap=3
+        # with equal cold-start weights, the alphabetically-last setup (hl_v_reversal)
+        # loses the trim and is benched — the gap Decision B (cap=4) closes.
+        result = compute_allocation({"BTC": "unknown"}, {}, _base_config(max_concurrent=3), ts_ms=1000)
+        assert sum(1 for v in result.active.values() if v) == 3
+        assert result.active.get("hl_v_reversal") is False

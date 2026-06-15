@@ -11,13 +11,17 @@ M3 from the unmerged North Star M1 strategy registry — see README §4.5.
 
 from __future__ import annotations
 
-# Default family mapping for the three live HL setups.
+# Default family mapping for the live HL setups.
 # trend_continuation and breakout share the "momentum" family because both fire
 # in the same direction during a trend — they are NOT independent bets.
+# v_reversal (DoopieCash APA snap-back, North Star M1) is a counter-trend reversal,
+# uncorrelated with the momentum bucket, so it gets its own "apa" family — capped
+# independently by allocator_max_family_heat_R.
 DEFAULT_FAMILIES: dict[str, str] = {
     "hl_trend_continuation": "momentum",
     "hl_breakout": "momentum",
     "hl_mean_reversion": "reversion",
+    "hl_v_reversal": "apa",
 }
 
 

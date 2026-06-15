@@ -85,17 +85,20 @@ _DEFAULT_RISK_CONFIG = {
     "edge_vs_cost_min_ratio": 2.0,
     "edge_vs_cost_round_trip_bps": 5.0,
     # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
+    # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).
     "allocator_enabled": False,
     "allocator_interval_sec": 300.0,
     "allocator_min_weight_floor": 0.25,
-    "allocator_max_concurrent_strategies": 3,
+    "allocator_max_concurrent_strategies": 4,
     "allocator_max_family_heat_R": 2.0,
     "allocator_family_overrides": {},
+    # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
+    # this gate). When that veto is relaxed, add "hl_v_reversal" to VOLATILE here too.
     "allocator_regime_rules": {
-        "TRENDING": ["hl_trend_continuation", "hl_breakout"],
+        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal"],
         "RANGE":    ["hl_mean_reversion"],
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout"],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal"],
     },
 }
 
