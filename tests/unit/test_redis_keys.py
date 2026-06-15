@@ -137,7 +137,7 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["learner:gate:state"] == "string"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 63
+        assert len(KEY_REGISTRY) == 64
 
     def test_hl_manual_intent_keys(self):
         # Phase 3 Slice C: operator manual-intent stream + executor ack.
