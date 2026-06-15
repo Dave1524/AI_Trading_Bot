@@ -120,7 +120,7 @@ _DEFAULT_STRATEGY_CONFIG = {
     "vol_lockout_atr_bps": 100.0,
     "z_threshold": 1.5,
     "vol_cap_bps": 100.0,
-    "compression_ratio": 0.70,
+    "compression_ratio": 0.90,
     "atr_window": 20,
     "spread_cap_bps": 15.0,
     "imbalance_threshold": 0.05,

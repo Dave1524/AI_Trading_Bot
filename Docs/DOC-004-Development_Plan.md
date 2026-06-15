@@ -904,3 +904,10 @@ Updated after each session.
 - New interfaces: `app_env`/`is_production`/`is_development` (`config.environment`); `app_tz_name`/`display_tz`/`now_display`/`tz_label` (`config.app_timezone`) — see `memory/interfaces.md`
 - Tests added: `test_config_environment.py` (3), `test_config_app_timezone.py` (7). Full suite green under `TZ=UTC`: **3007 passed / 1 skipped**.
 - Decision (ADR-006): UTC internally; one configurable `APP_TZ` display zone at the edges; process pinned to `TZ=UTC` in both environments (OS-TZ-independent); canonical trading day = `Europe/Amsterdam`; `APP_ENV` selects dev/prod.
+
+### [2026-06-15] — Fix: hl_breakout ATR compression gate (dormant strategy)
+- Spec: N/A (diagnosis brief `.claude/briefs/fix-hl-breakout-dormant.md`)
+- Files modified: `src/strategy/breakout.py` (compression_ratio default 0.70→0.90; removed duplicate import), `scripts/run_hl.py` (compression_ratio 0.70→0.90)
+- Files created: `tests/unit/test_hl_breakout_strategy.py`
+- New interfaces: none — existing BreakoutStrategy.on_bar() contract unchanged
+- Tests added: `tests/unit/test_hl_breakout_strategy.py` (14: volatility lockout, warmup guard, compression gate boundaries, spread cap, imbalance direction, signal shape)

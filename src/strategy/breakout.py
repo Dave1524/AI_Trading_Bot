@@ -16,7 +16,6 @@ from collections import deque
 
 from domain.types import Side
 from strategy.base import BaseStrategy, ConditionStatus, Signal
-from strategy.base import BaseStrategy, Signal
 from strategy.meta import StrategyMeta
 from strategy.regime_classifier import REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
@@ -42,7 +41,7 @@ class BreakoutStrategy(BaseStrategy):
     """Breakout / volatility expansion: ATR compression + range break.
 
     Config keys (with defaults):
-      compression_ratio: 0.70    — current atr_5m / rolling_mean < this
+      compression_ratio: 0.90    — current atr_5m / rolling_mean < this
       atr_window: 20             — rolling ATR window size (5m bars)
       spread_cap_bps: 15.0       — spread must be below this
       imbalance_threshold: 0.05  — |l2_imbalance| threshold for direction gate
@@ -55,7 +54,7 @@ class BreakoutStrategy(BaseStrategy):
     def __init__(self, config: dict) -> None:
         super().__init__(config)
         self._regime = RegimeFilter(config)
-        self._compression_ratio: float = float(config.get("compression_ratio", 0.70))
+        self._compression_ratio: float = float(config.get("compression_ratio", 0.90))
         self._atr_window: int = int(config.get("atr_window", 20))
         self._spread_cap_bps: float = float(config.get("spread_cap_bps", 15.0))
         self._imbalance_threshold: float = float(config.get("imbalance_threshold", 0.05))
