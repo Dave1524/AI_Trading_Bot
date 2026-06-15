@@ -86,7 +86,8 @@ _DEFAULT_RISK_CONFIG = {
     "edge_vs_cost_round_trip_bps": 5.0,
     # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
     # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).
-    "allocator_enabled": False,
+    # Enabled 2026-06-15 (paper): allocator now governs the 4 live setups by regime.
+    "allocator_enabled": True,
     "allocator_interval_sec": 300.0,
     "allocator_min_weight_floor": 0.25,
     "allocator_max_concurrent_strategies": 4,
