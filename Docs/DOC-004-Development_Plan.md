@@ -920,3 +920,32 @@ Updated after each session.
 - Tests added: runner trail (14), dynamic confidence (20), replay tool (20); rewrote the M0 exit sim for the trailing runner. Full suite **3077 passed / 4 skipped**.
 - Deployed: commit `5dd70b4` FF-pushed to origin/master + **live on VPS** (engine restarted; `Edge-vs-cost veto … hl_trend_continuation` firing); daily `hl-edge-gate-replay.timer` installed (fires 23:58 Europe/Amsterdam, appends `data/edge_gate_replay.csv`). **Live replay over 198 fills: baseline net −$1.11 → shipped 24-bip gate +$0.11; `hl_trend_continuation` = 175/198 (88%), −$0.83 = the bleeder.**
 - Decision: all three RECs config-gated default-ON (reversible); the irreversible sizing/maker levers (brief §7 "notes") deliberately left untouched pending ≥3-day confirmation via the daily replay trend + `report_shadow_ab.py`.
+
+### [2026-06-16] — PLANNED
+
+#### Morning ritual (before coding)
+1. **`/vps`** — pull the nightly analyses section: did both timers run? Yesterday P&L (trades / win rate / net $ / sharpe)? Edge-gate `shipped_net_usd` trend direction?
+2. **Pull master on VPS** — `git pull origin master` on the box to pick up the `/vps` morning report update (2 docs commits behind as of 2026-06-15).
+
+#### Investigate: why is `hl_v_reversal` absent from live P&L? (Snag #47)
+- Check strategy registry: is the V-Reversal plugin loaded in `HLTAAgent._evaluate_strategies`?
+- `redis-cli xread COUNT 50 STREAMS hl:signals:BTC 0` — do `hl_v_reversal` signals appear in the stream at all?
+- If signals appear → check risk rejections: `redis-cli hgetall hl:risk:feedback:BTC`, edge-vs-cost veto rate, confidence threshold.
+- If no signals → the plugin is not firing; check market conditions against the 3 implemented confirmations (ADX > 25, EMA cross, imbalance) and tune `v_reversal_descent_candles` / `v_reversal_impulse_candles`.
+- Outcome: V-Reversal either firing in live data or root cause identified and a fix brief written.
+
+#### DoopieCash doctrine alignment — structural level features (Snag #46, #50)
+- **Goal:** add daily range high/low/midpoint to `OnlineFeatureEngine` (`src/features/online.py`) so the no-trade-zone veto and V-Reversal confirmations #2/#5 become implementable.
+- Scope: rolling M15 high/low over a configurable lookback (default 96 bars = 1 Amsterdam trading day), reset at midnight Amsterdam. Expose as `range_high_{symbol}`, `range_low_{symbol}`, `range_mid_{symbol}` in `FEATURE_NAMES` (`src/features/registry.py`).
+- Once features exist: add `StructuralFilter.is_mid_range()` predicate to `src/strategy/conditions.py` and gate all three strategies through it (like the existing `volatility_lockout` guard).
+- Brief first if scope grows beyond a single session.
+
+#### DoopieCash APA 2 — plan De Abrupte Ontsnapping (Snag #48)
+- Decision point: does volume data exist in the WS stream (and just not surfaced as a feature), or is it not available at all? Check `HLDataPipelineAgent` and the Hyperliquid WS candle/trade payloads.
+- If volume is available → write a brief for the Abrupte Ontsnapping plugin: escape detection (volume-confirmed bar breaking N-bar range), retest window, imbalance confirmation on the retest.
+- If volume is not available → document the gap and decide on a proxy (e.g., bar range expansion as a volume proxy, or HL trade-count stream).
+
+#### Watch: edge-gate replay trend (3-day confirmation window)
+- The irreversible levers (sizing, maker-only mode) from the 2026-06-15 trade analysis are gated on ≥3 days of `shipped_net_usd > 0` in `data/edge_gate_replay.csv`.
+- Do NOT change sizing or force-maker until Jun 18 replay confirms the trend.
+- If `shipped_net_usd` is still negative → diagnose before adjusting (run `replay_edge_gate.py --min-tp1-bps 30` to test a tighter floor).
