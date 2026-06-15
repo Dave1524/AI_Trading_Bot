@@ -98,7 +98,8 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     family resolved from allocator_family_overrides or DEFAULT_FAMILIES).
     #     Set True to let HLAllocatorAgent publish allocation snapshots every
     #     allocator_interval_sec and have HLRiskAgent cache + consume them.
-    "allocator_enabled": False,
+    # Enabled 2026-06-15 (paper): allocator now governs the 4 live setups by regime.
+    "allocator_enabled": True,
     # allocator_interval_sec: how often the slow-loop allocator re-publishes
     #     hl:allocator:current_config. Off the critical path (~300s default).
     "allocator_interval_sec": 300.0,
