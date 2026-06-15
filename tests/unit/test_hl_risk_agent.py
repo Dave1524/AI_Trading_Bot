@@ -18,11 +18,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 from adapters.interfaces import ExecutionAdapter, RiskSource
 from adapters.types import UnifiedOrder
 from agents.hl_risk_agent import HLRiskAgent
+from allocator.config import AllocationConfig
 from config.loader import load_config
 from config.schema import RedisConfig
 from domain.types import Side
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    hl_allocator_config,
     hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
@@ -1204,6 +1206,136 @@ class TestEdgeVsCostGate:
         self._publish(ops, exchange_ts=9003)
         agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+
+class TestAllocatorWeighting:
+    """M3.4 — the risk agent consumes the published AllocationConfig.
+
+    Two behaviours: (1) an inactive setup_id is vetoed before sizing
+    (``allocator_inactive``); (2) an active setup_id's stop-derived size is
+    scaled by its capital weight, then re-clamped so a weight > 1.0 can never
+    breach the ``max_position_pct`` notional cap.
+
+    Sizing arithmetic shared below: mark_px/oracle_px=50_000, capital=10_000,
+    max_position_pct=0.003 → notional cap in units = (10_000 * 0.003) / 50_000
+    = 0.0006. compute_size_from_stop is patched so the *base* size is fixed and
+    only the weight multiply + clamp under test vary.
+    """
+
+    _SETUP = "hl_trend_continuation"
+
+    def _agent(self, client) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+
+    def _publish(self, ops, exchange_ts: int = 10_001) -> None:
+        ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="BTC",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id=self._SETUP,
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def _write_config(self, ops, *, active=None, weights=None) -> None:
+        cfg = AllocationConfig(
+            allocator_id="test",
+            ts_ms=1,
+            source="deterministic",
+            regime_by_symbol={},
+            active=active or {},
+            weights=weights or {},
+            families={},
+        )
+        ops.string_set(hl_allocator_config(), cfg.to_json(), ttl=None)
+
+    def _approved_size(self, ops) -> float:
+        entries = ops._r.xrange(hl_risk_approved("BTC"))
+        assert entries, "expected an approved entry"
+        return float(entries[-1][1]["size"])
+
+    def test_inactive_setup_is_vetoed_with_reason(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._write_config(ops, active={self._SETUP: False})
+        self._publish(ops)
+        agent.run_cycle()
+        # Nothing approved.
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        # Exact reject reason on the feedback hash + reject counters.
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "allocator_inactive"
+        assert fb.get("confidence") == "0.65"
+        m = ops.hash_get(hl_monitoring_metrics()) or {}
+        assert int(m.get("rejects_total", 0) or 0) >= 1
+        assert int(m.get("allocator_inactive_total", 0) or 0) >= 1
+
+    def test_active_weight_half_halves_the_size(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # base 0.0004 (below the 0.0006 cap) → 0.5x = 0.0002, clamp is a no-op.
+        self._write_config(ops, weights={self._SETUP: 0.5})
+        self._publish(ops)
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004
+        ):
+            agent.run_cycle()
+        assert self._approved_size(ops) == pytest.approx(0.0002)
+
+    def test_active_weight_above_one_clamped_to_notional_cap(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        # base 0.0004 → 2x = 0.0008, but the cap (0.0006) bounds it: NOT 0.0008.
+        self._write_config(ops, weights={self._SETUP: 2.0})
+        self._publish(ops)
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004
+        ):
+            agent.run_cycle()
+        assert self._approved_size(ops) == pytest.approx(0.0006)
+
+    def test_no_allocator_key_is_floor_identical_to_pre_m3(self, global_config):
+        # Rollback guarantee: no key → weight 1.0, all active → size == base,
+        # the clamp is a no-op. This is the regression guard for pre-M3 sizing.
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._publish(ops)
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004
+        ):
+            agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+        assert self._approved_size(ops) == pytest.approx(0.0004)
+
+    def test_decision_log_carries_weight_and_active_flag(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._write_config(ops, weights={self._SETUP: 0.5})
+        self._publish(ops)
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004
+        ):
+            agent.run_cycle()
+        entries = ops._r.xrange(hl_risk_approved("BTC"))
+        assert entries
+        fields = entries[-1][1]
+        assert float(fields["strategy_weight"]) == pytest.approx(0.5)
+        assert fields["allocator_active"] == "True"
 
 
 def test_track_boundary_no_contracts_in_hl_risk_agent():

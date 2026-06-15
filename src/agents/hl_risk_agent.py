@@ -16,6 +16,7 @@ from agents.concerns import (
     SyncCycleLoop,
 )
 from agents.staleness_gate import is_data_fresh
+from allocator.config import AllocationConfig
 from config.schema import GlobalConfig
 from domain.types import Side
 from exits.management_profile import management_profile_from
@@ -26,6 +27,7 @@ from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
 from redis_layer.keys import (
+    hl_allocator_config,
     hl_dedupe,
     hl_executor_paused,
     hl_executor_positions,
@@ -159,10 +161,31 @@ class HLRiskAgent(BaseAgent):
             logger.warning("[hl_risk] Data stale — abstaining")
             return
 
+        # M3.4: read the portfolio allocation snapshot once per cycle (fail-safe to
+        # floor — all active, weight 1.0). Applied per-signal below: inactive setups
+        # are vetoed, active ones have their stop-derived size scaled by capital weight.
+        allocation = self._read_allocation()
         for unified in self._signal_source.get_signals():
-            self._process_signal(unified)
+            self._process_signal(unified, allocation)
 
-    def _process_signal(self, unified: UnifiedSignal) -> None:
+    def _read_allocation(self) -> AllocationConfig:
+        """Read hl:allocator:current_config; fail-safe to the floor config.
+
+        AllocationConfig.from_json (m3-0) returns the floor (all active, weight 1.0,
+        family "unknown") on a missing key or any parse/validation error, so this
+        never raises and never blocks the risk path. A missing allocator reproduces
+        pre-M3 behaviour exactly (the rollback guarantee).
+        """
+        try:
+            raw = self.redis_ops.string_get(hl_allocator_config())
+        except Exception:
+            logger.warning("[hl_risk] allocator config read failed; using floor", exc_info=True)
+            return AllocationConfig.floor()
+        return AllocationConfig.from_json(raw)
+
+    def _process_signal(
+        self, unified: UnifiedSignal, allocation: AllocationConfig
+    ) -> None:
         """Process one UnifiedSignal from HLSignalSource (already consumed from hl:signals)."""
         assert self._metrics is not None
         assert self._risk_limits is not None
@@ -245,12 +268,29 @@ class HLRiskAgent(BaseAgent):
             self._metrics.increment("rejects_total")
             return
 
+        # M3.4 active-set gate: reject signals from strategies the allocator has
+        # turned off. Floor config (missing/garbage key) marks every setup active,
+        # so this is a no-op until the allocator publishes. Runs before sizing so a
+        # deactivated strategy wastes no stop/target compute.
+        setup_id = unified.setup_id or ""
+        if not allocation.is_active(setup_id):
+            logger.info(
+                "[hl_risk] Allocator-inactive veto symbol=%s setup=%s side=%s",
+                symbol,
+                setup_id,
+                side.value,
+            )
+            self._write_feedback(symbol, "allocator_inactive", float(unified.confidence))
+            self._metrics.increment("rejects_total")
+            self._metrics.increment("allocator_inactive_total")
+            return
+
         signal = Signal(
             symbol=unified.symbol,
             side=side,
             size=0.0,
             confidence=float(unified.confidence),
-            setup_id=unified.setup_id or "",
+            setup_id=setup_id,
             exchange_ts=int(unified.timestamp_ms),
         )
         signal.price = ref_px
@@ -279,7 +319,10 @@ class HLRiskAgent(BaseAgent):
             self._metrics.increment("rejects_total")
             return
 
-        signal.size = self._size_signal(signal, stop_plan, atr)
+        # M3.4: scale the stop-derived size by this strategy's capital weight
+        # (clamp to max_position_pct notional happens inside _size_signal).
+        strategy_weight = allocation.weight_for(setup_id)
+        signal.size = self._size_signal(signal, stop_plan, atr, strategy_weight)
 
         # reduce mode: apply a further size multiplier on top of SPEC-009's
         # wider stop — a gentler alternative to the hard veto for VOLATILE signals.
@@ -425,6 +468,9 @@ class HLRiskAgent(BaseAgent):
             "price": str(ref_px),
             "pre_trade_score": str(pre_trade_score),
             "pre_trade_context": pre_trade_ctx.to_json(),
+            # M3.4 decision visibility: why the size is what it is.
+            "strategy_weight": str(strategy_weight),
+            "allocator_active": str(allocation.is_active(setup_id)),
         }
         if not self._claim_approval_once(symbol, fields):
             self._metrics.increment("risk_duplicate_approvals_suppressed_total")
@@ -578,27 +624,62 @@ class HLRiskAgent(BaseAgent):
             return None
 
     def _size_signal(
-        self, signal: Signal, stop_plan: StopPlan | None, atr: float | None
+        self,
+        signal: Signal,
+        stop_plan: StopPlan | None,
+        atr: float | None,
+        strategy_weight: float = 1.0,
     ) -> float:
         """Size from the real stop distance; legacy ATR proxy only as fallback.
 
         Primary (SPEC-009 S4): compute_size_from_stop on StopPlan.stop_distance.
         Fallback (brief AC #7): legacy compute_size when the StopPlan is absent or
         its stop_distance is non-positive (warmup), logged at WARNING.
+
+        M3.4: the base size is then multiplied by ``strategy_weight`` (the
+        allocator's capital weight for this setup) and re-clamped to the
+        max_position_pct notional so a weight > 1.0 can never breach the hard
+        cap. A weight of 1.0 (the floor default) leaves the base size unchanged.
         """
         if stop_plan is not None and stop_plan.stop_distance > 0:
-            return compute_size_from_stop(
+            base_size = compute_size_from_stop(
                 signal,
                 self._capital_usd,
                 stop_plan.stop_distance,
                 self._sizing_config(stop_plan),
             )
-        logger.warning(
-            "[hl_risk] No StopPlan for symbol=%s (warmup/regime missing) — "
-            "falling back to legacy ATR-proxy sizing",
-            signal.symbol,
-        )
-        return compute_size(signal, self._capital_usd, atr, self._risk_config)
+        else:
+            logger.warning(
+                "[hl_risk] No StopPlan for symbol=%s (warmup/regime missing) — "
+                "falling back to legacy ATR-proxy sizing",
+                signal.symbol,
+            )
+            base_size = compute_size(signal, self._capital_usd, atr, self._risk_config)
+        return self._apply_strategy_weight(base_size, signal.price, strategy_weight)
+
+    def _apply_strategy_weight(
+        self, base_size: float, entry_px: float, strategy_weight: float
+    ) -> float:
+        """Scale ``base_size`` by ``strategy_weight``, then clamp so weighting never breaches the cap.
+
+        clamp-after fork (brief §Design fork): the multiply happens at the agent
+        layer; the hard cap is re-applied here as an explicit safety net so a
+        weight > 1.0 can never breach max_position_pct, and compute_size_from_stop
+        stays pure. The ceiling is the notional cap (capital * max_position_pct /
+        entry_px) — the same bound the sizer already enforces internally.
+
+        Invariant: weighting only ever *attenuates* the breach risk it could add.
+        The ceiling is ``max(base_size, cap_size)`` so a weight of 1.0 is always a
+        no-op (returns ``base_size`` exactly, the pre-M3 rollback guarantee) — even
+        when ``base_size`` itself already exceeds the cap (which only the real sizer
+        prevents; tests that inject an over-cap base rely on the downstream risk
+        gates, not this net, to reject it).
+        """
+        sized = base_size * strategy_weight
+        if entry_px <= 0:
+            return sized
+        cap_size = (self._capital_usd * self.config.risk.max_position_pct) / entry_px
+        return min(sized, max(base_size, cap_size))
 
     def _sizing_config(self, stop_plan: StopPlan) -> dict:
         """HL sizing sub-dict + RiskConfig risk%/notional cap + VOLATILE reduce flag.
