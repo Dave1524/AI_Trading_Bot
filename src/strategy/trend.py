@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from domain.types import Side
 from strategy.base import BaseStrategy, ConditionStatus, Signal
-from strategy.base import BaseStrategy, Signal
+from strategy.confidence import blend_confidence, excess_strength
 from strategy.meta import StrategyMeta
 from strategy.regime_classifier import REGIME_TRENDING
 from strategy.regimes import RegimeFilter
@@ -47,6 +47,15 @@ class TrendContinuationStrategy(BaseStrategy):
         self._imbalance_min: float = float(config.get("imbalance_min", 0.10))
         self._confidence: float = float(config.get("confidence", 0.65))
         self._default_size: float = float(config.get("default_size", 1.0))
+        # REC 3 (2026-06-15): dynamic confidence from signal strength (un-stub).
+        # A marginal trend (ADX/imbalance barely above their gates) lands near the
+        # floor — below min_confidence_threshold (0.58) so the TA gate suppresses
+        # chop; a strong trend approaches the ceiling. confidence_dynamic=False
+        # restores the fixed stub for A/B.
+        self._confidence_dynamic: bool = bool(config.get("confidence_dynamic", True))
+        self._adx_trend_min: float = float(config.get("adx_trend_min", 25.0))
+        self._confidence_floor: float = float(config.get("confidence_floor", 0.50))
+        self._confidence_ceiling: float = float(config.get("confidence_ceiling", 0.92))
 
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate features and return a LONG or SHORT signal, or None.
@@ -113,7 +122,7 @@ class TrendContinuationStrategy(BaseStrategy):
             symbol=features.get("symbol", ""),
             side=candidate_side,
             size=self._default_size,
-            confidence=self._confidence,
+            confidence=self._signal_confidence(adx_1m, imbalance),
             setup_id=SETUP_ID,
             management_profile=self.management_profile_for(SETUP_ID),
             rationale=f"EMA9/21 {direction} cross, L2 imbalance {imbalance:.2f}",
@@ -125,4 +134,18 @@ class TrendContinuationStrategy(BaseStrategy):
             },
             exchange_ts=features.get("updated_ts_ms", 0) or 0,
             entry_conditions=entry_conditions,
+        )
+
+    def _signal_confidence(self, adx_1m: float | None, imbalance: float) -> float:
+        """Confidence from trend strength: how far ADX and |imbalance| clear their
+        gates. Fixed stub when confidence_dynamic is off."""
+        if not self._confidence_dynamic:
+            return self._confidence
+        return blend_confidence(
+            [
+                excess_strength(adx_1m or 0.0, self._adx_trend_min, span=self._adx_trend_min),
+                excess_strength(abs(imbalance), self._imbalance_min, span=self._imbalance_min * 4.0),
+            ],
+            floor=self._confidence_floor,
+            ceiling=self._confidence_ceiling,
         )

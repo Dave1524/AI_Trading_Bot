@@ -136,7 +136,10 @@ class TestRegimeFilter:
 # ---------------------------------------------------------------------------
 
 def _make_trend_strategy():
-    return TrendContinuationStrategy({})
+    # confidence_dynamic=False pins the fixed 0.65 stub so these direction/field
+    # tests stay decoupled from the dynamic-confidence formula (covered separately
+    # in test_hl_strategy_confidence.py). The live default is dynamic (REC 3).
+    return TrendContinuationStrategy({"confidence_dynamic": False})
 
 
 def _prime_trend_regime(strategy, adx=30.0, ema20_15m_start=100.0):

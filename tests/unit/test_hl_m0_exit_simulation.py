@@ -7,9 +7,11 @@ Drives the REAL pipeline end-to-end on fakeredis (M0 success criteria):
   M0.5/M0.4) → publish_signal → HLRiskAgent (stop engine + ladder planner +
   context, M0.1) → hl:risk_approved → HLExecutorAgent paper fill → marks walk
   the ladder: TP1 banks 40% and ratchets the stop to entry, TP2 banks 40% and
-  ratchets to TP1 (M0.3), the 20% runner persists far past TP2 with NO trail
-  movement (manual ratchet, M0.2) until the retrace stops it out at TP1 — with
-  whole-trade blended-VWAP accounting on the trade log.
+  ratchets to TP1 (M0.3), then the 20% runner TRAILS via Chandelier once the
+  priced ladder is exhausted (REC 2, 2026-06-15): its stop hangs k_trail·ATR
+  below the favorable extreme, tighten-only, banking the run instead of riding to
+  time_stop — until a retrace stops it out at the trailed level (exit_reason
+  "runner_trail_stop") with whole-trade blended-VWAP accounting on the trade log.
 
 The sim follows the system's OWN plan: ladder prices are read from the
 approved pre-trade context (real cost model), never hardcoded.
@@ -160,29 +162,41 @@ class TestM0ExitSimulation:
         banked = 0.4 * size0 * (tp1 - entry_px) + 0.4 * size0 * (tp2 - entry_px)
         assert executor._realized_pnl_usd == pytest.approx(banked)
 
-        # --- Runner persists far past TP2; manual ratchet means NO trail ------
-        for mark in (tp2 + 300, tp2 + 800, tp2 + 1500, tp2 + 1500, tp2 + 1500):
+        # --- Runner TRAILS via Chandelier once the ladder is exhausted (REC 2) -
+        # k_trail=3, atr=100 -> the stop hangs 300 below the favorable extreme,
+        # tighten-only. (At TP2 the chandelier (tp2-300) was still below the
+        # ratcheted TP1 stop, so the trail only starts biting above TP2.)
+        trail_gap = 3.0 * ATR
+        for mark, peak in ((tp2 + 300, tp2 + 300), (tp2 + 800, tp2 + 800), (tp2 + 1500, tp2 + 1500)):
             cycle_at(mark)
             pos = executor._open_positions["BTC"]
             assert pos.size == pytest.approx(0.2 * size0)
-            assert pos.stop_loss_px == pytest.approx(tp1)   # parked at TP1, not trailing
+            assert pos.stop_loss_px == pytest.approx(peak - trail_gap)  # trails up
+            assert pos.runner_trailing is True
 
-        # Published state carries the ladder for the terminal (M0.1 payload).
+        trailed_stop = (tp2 + 1500) - trail_gap  # highest peak so far, less the gap
+
+        # A pullback that stays above the trailed stop must not widen it (tighten-only).
+        cycle_at(trailed_stop + 50.0)
+        assert executor._open_positions["BTC"].stop_loss_px == pytest.approx(trailed_stop)
+
+        # Published state carries the ladder + the trailing flag for the terminal.
         published = json.loads(ops.string_get(hl_executor_positions()))["BTC"]
         assert published["tranches_filled"] == 2
         assert published["runner_fraction"] == pytest.approx(0.20)
         assert published["stop_style"] == STOP_STYLE_RATCHET
+        assert published["runner_trailing"] is True
 
-        # --- Retrace to TP1: the ratcheted stop exits the runner --------------
-        cycle_at(tp1 - 1.0)
+        # --- Retrace through the trailed stop: the runner exits via the trail --
+        cycle_at(trailed_stop - 1.0)
         assert "BTC" not in executor._open_positions
 
         log = ops.hash_get(hl_trade_log(trade_id))
-        assert log["exit_reason"] == "ratchet_stop"  # profit-protective, not a stop-out
-        vwap = (0.4 * size0 * tp1 + 0.4 * size0 * tp2 + 0.2 * size0 * tp1) / size0
+        assert log["exit_reason"] == "runner_trail_stop"  # banked the run, not given back
+        vwap = (0.4 * size0 * tp1 + 0.4 * size0 * tp2 + 0.2 * size0 * trailed_stop) / size0
         assert float(log["exit_vwap_px"]) == pytest.approx(vwap)
         r_dist = entry_px - initial_stop
         assert float(log["realized_r"]) == pytest.approx((vwap - entry_px) / r_dist, abs=1e-3)
-        total = banked + 0.2 * size0 * (tp1 - entry_px)
+        total = banked + 0.2 * size0 * (trailed_stop - entry_px)
         assert executor._realized_pnl_usd == pytest.approx(total)
-        assert total > 0  # the trade banked profit on the way up and kept it
+        assert total > banked  # REC 2: the runner banked MORE than parking at TP1

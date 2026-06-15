@@ -4,10 +4,16 @@ ONE responsibility: decide whether a signal's planned TP distance clears the
 round-trip fee by a configurable factor. No Redis, no agent state, no I/O.
 
 Gate rule (in bps of entry price):
-    expected_move_bps = size-weighted mean of TP-tranche distances
-                        (degrades to single net_target_1_px when no ladder)
+    expected_move_bps = distance to TP1 (the first realized target — rung 0 of the
+                        ladder, or net_target_1_px when no ladder)
     round_trip_cost_bps = edge_vs_cost_round_trip_bps (config knob)
     veto if expected_move_bps < edge_vs_cost_min_ratio × round_trip_cost_bps
+
+TP1, not the size-weighted ladder mean: most exits land at or below TP1
+(reversal_signal / stop_hit), so the edge a trade actually realizes is the TP1
+distance. The mean (~1.5×TP1 on a 30/30 ladder) let a 6.7-bip TP1 clear a 10-bip
+floor — the calibration hole that leaked 41/87 sub-edge trades on 2026-06-15
+(HL trade analysis 2026-06-15 §4.1).
 
 Fail-safe: never raises. Disabled gate, None target_plan, entry_px <= 0, or
 any missing field → None (no veto). Consistent with codebase "do not lock out
@@ -40,25 +46,13 @@ def edge_vs_cost_reason(
 
 
 def _expected_move_bps(target_plan: TargetPlan, entry_px: float) -> float | None:
-    """Size-weighted mean of TP distances in bps; falls back to single net TP."""
-    targets = target_plan.targets_px
-    fractions = target_plan.tranche_fractions
-    if targets and fractions and len(targets) == len(fractions):
-        return _weighted_distance_bps(targets, fractions, entry_px)
-    return _single_tp_distance_bps(target_plan.net_target_1_px, entry_px)
+    """Distance to TP1 (the first realized target) in bps.
 
-
-def _weighted_distance_bps(
-    targets: tuple[float, ...], fractions: tuple[float, ...], entry_px: float
-) -> float | None:
-    total_weight = sum(fractions)
-    if total_weight <= 0:
-        return None
-    weighted = sum(
-        f * abs(tp - entry_px) / entry_px * _BPS
-        for f, tp in zip(fractions, targets)
-    )
-    return weighted / total_weight
+    TP1 is rung 0 of the priced ladder when one exists, else ``net_target_1_px``
+    (rung 0 == net target 1 by construction in ``target_planner._ladder_px``).
+    """
+    tp1_px = target_plan.targets_px[0] if target_plan.targets_px else target_plan.net_target_1_px
+    return _single_tp_distance_bps(tp1_px, entry_px)
 
 
 def _single_tp_distance_bps(tp_px: float | None, entry_px: float) -> float | None:

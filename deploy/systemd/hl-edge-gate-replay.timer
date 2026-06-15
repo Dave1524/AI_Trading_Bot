@@ -1,0 +1,15 @@
+[Unit]
+Description=Run PolyScalper HL edge-gate replay daily at 23:58 Europe/Amsterdam
+
+[Timer]
+# Fires just after the EOD analysis (23:55) so the Amsterdam day is ~complete.
+# The timezone suffix needs systemd >= v252 (the VPS runs 259). If yours is older,
+# set the server TZ to Europe/Amsterdam and use:  OnCalendar=*-*-* 23:58:00
+# The replay is window-agnostic (full history by default), so the exact minute
+# only needs to land after the day's trading is done.
+OnCalendar=*-*-* 23:58:00 Europe/Amsterdam
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

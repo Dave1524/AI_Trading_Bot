@@ -31,7 +31,13 @@ from collections import deque
 
 from domain.types import Side
 from strategy.base import BaseStrategy, Signal
-from strategy.conditions import Condition, ConditionOp, consecutive_in_direction
+from strategy.conditions import (
+    Condition,
+    ConditionOp,
+    consecutive_in_direction,
+    trailing_run_length,
+)
+from strategy.confidence import blend_confidence, excess_strength
 from strategy.meta import StrategyMeta
 from strategy.regime_classifier import REGIME_TRENDING, REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
@@ -74,6 +80,14 @@ class VReversalStrategy(BaseStrategy):
         self._imbalance_min: float = float(config.get("imbalance_min", 0.05))
         self._confidence: float = float(config.get("confidence", 0.62))
         self._default_size: float = float(config.get("default_size", 1.0))
+        # REC 3 (2026-06-15): dynamic confidence (un-stub). A confirmed V-Reversal is
+        # a higher-quality structural entry than a trend-into-chop, so it uses a
+        # higher floor than trend_continuation — a valid V out-ranks a marginal trend
+        # on the TA agent's confidence arbitration, promoting M1 with no new selection
+        # code. The variable part is impulse-run strength + |imbalance|.
+        self._confidence_dynamic: bool = bool(config.get("confidence_dynamic", True))
+        self._confidence_floor: float = float(config.get("v_reversal_confidence_floor", 0.66))
+        self._confidence_ceiling: float = float(config.get("v_reversal_confidence_ceiling", 0.98))
         # Rolling close series: enough to hold the descent + the impulse + a margin.
         maxlen = self._descent_candles + self._impulse_candles + 2
         self._closes: deque[float] = deque(maxlen=maxlen)
@@ -125,7 +139,7 @@ class VReversalStrategy(BaseStrategy):
             symbol=features.get("symbol", ""),
             side=side,
             size=self._default_size,
-            confidence=self._confidence,
+            confidence=self._signal_confidence(closes, side, imbalance),
             setup_id=SETUP_ID,
             management_profile=self.management_profile_for(SETUP_ID),
             rationale=self._rationale(side),
@@ -137,6 +151,23 @@ class VReversalStrategy(BaseStrategy):
                 "ema21_5m": features.get("ema21_5m"),
             },
             exchange_ts=features.get("updated_ts_ms", 0) or 0,
+        )
+
+    def _signal_confidence(self, closes: list[float], side: Side, imbalance: float) -> float:
+        """Confidence from impulse-run strength + |imbalance|, in the V-Reversal band
+        (a higher floor than trend_continuation — a confirmed V is higher quality).
+        Fixed stub when confidence_dynamic is off."""
+        if not self._confidence_dynamic:
+            return self._confidence
+        direction = "up" if side == Side.LONG else "down"
+        run_len = trailing_run_length(closes, direction=direction)
+        return blend_confidence(
+            [
+                excess_strength(run_len, self._impulse_candles, span=self._impulse_candles),
+                excess_strength(abs(imbalance), self._imbalance_min, span=self._imbalance_min * 4.0),
+            ],
+            floor=self._confidence_floor,
+            ceiling=self._confidence_ceiling,
         )
 
     def _detect_v(self, closes: list[float]) -> Side | None:

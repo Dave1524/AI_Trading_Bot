@@ -1,6 +1,8 @@
 """Unit tests for the HL edge-vs-cost entry gate (pure module).
 
-Gate rule: veto when expected_move_bps < min_ratio × round_trip_cost_bps.
+Gate rule: veto when expected_move_bps < min_ratio × round_trip_cost_bps, where
+expected_move_bps is the distance to **TP1** (the first realized target) — NOT the
+size-weighted ladder mean (HL trade analysis 2026-06-15 §4.1).
 Defaults: min_ratio=2.0, round_trip_bps=5.0 → floor = 10 bps.
 
 Price math: bps = distance / entry_px * 10_000.
@@ -82,25 +84,46 @@ class TestSingleTpGate:
         assert edge_vs_cost_reason(plan, _ENTRY, _cfg()) == "edge_below_cost"
 
 
-class TestMultiTrancheGate:
-    def test_weighted_mean_above_floor_passes(self):
-        # TP1=12 bps (w=0.5), TP2=24 bps (w=0.5) → weighted mean=18 bps > 10 → pass
+class TestTp1Measurement:
+    """The gate measures TP1 (rung 0), never the size-weighted ladder mean."""
+
+    def test_tp1_above_floor_passes(self):
+        # TP1=12 bps > 10 floor → pass (TP2 irrelevant to the decision).
         tp1 = _ENTRY + 60.0
         tp2 = _ENTRY + 120.0
         plan = _plan(net_tp=tp1, targets=(tp1, tp2), fractions=(0.5, 0.5))
         assert edge_vs_cost_reason(plan, _ENTRY, _cfg()) is None
 
-    def test_weighted_mean_below_floor_vetoed(self):
-        # TP_near=3 bps (w=0.8), TP_far=15 bps (w=0.2) → weighted=5.4 bps < 10 → veto
-        tp_near = _ENTRY + 15.0
-        tp_far = _ENTRY + 75.0
-        plan = _plan(net_tp=tp_near, targets=(tp_near, tp_far), fractions=(0.8, 0.2))
+    def test_tp1_below_floor_vetoed(self):
+        # TP1=3 bps < 10 floor → veto regardless of the far rung.
+        tp1 = _ENTRY + 15.0
+        tp2 = _ENTRY + 75.0
+        plan = _plan(net_tp=tp1, targets=(tp1, tp2), fractions=(0.8, 0.2))
         assert edge_vs_cost_reason(plan, _ENTRY, _cfg()) == "edge_below_cost"
 
-    def test_weighted_mean_at_floor_passes(self):
-        # Both tranches at 10 bps → weighted mean=10 bps exactly → passes
-        tp = _ENTRY + 50.0
-        plan = _plan(net_tp=tp, targets=(tp, tp), fractions=(0.5, 0.5))
+    def test_tp1_at_floor_passes(self):
+        # TP1=10 bps exactly = floor → passes.
+        tp1 = _ENTRY + 50.0
+        tp2 = _ENTRY + 200.0
+        plan = _plan(net_tp=tp1, targets=(tp1, tp2), fractions=(0.5, 0.5))
+        assert edge_vs_cost_reason(plan, _ENTRY, _cfg()) is None
+
+    def test_weighted_mean_passes_but_tp1_vetoes(self):
+        # The crux (§4.1): TP1=8 bps (frac 0.7), TP2=40 bps (frac 0.3).
+        # size-weighted mean = 0.7·8 + 0.3·40 = 17.6 bps → would PASS the 10-bip
+        # floor under the old code. TP1=8 bps < 10 → the gate now VETOES, because
+        # most exits land at or below TP1, so the realized edge is the small one.
+        tp1 = _ENTRY + 40.0   # 8 bps
+        tp2 = _ENTRY + 200.0  # 40 bps
+        plan = _plan(net_tp=tp1, targets=(tp1, tp2), fractions=(0.7, 0.3))
+        assert edge_vs_cost_reason(plan, _ENTRY, _cfg()) == "edge_below_cost"
+
+    def test_ladder_uses_first_rung_not_net_tp_when_they_differ(self):
+        # Defensive: targets_px[0] is authoritative for TP1 even if net_target_1_px
+        # were set lower; here rung0=12 bps passes while net_tp is a stale 3 bps.
+        rung0 = _ENTRY + 60.0  # 12 bps
+        rung1 = _ENTRY + 120.0
+        plan = _plan(net_tp=_ENTRY + 15.0, targets=(rung0, rung1), fractions=(0.5, 0.5))
         assert edge_vs_cost_reason(plan, _ENTRY, _cfg()) is None
 
 

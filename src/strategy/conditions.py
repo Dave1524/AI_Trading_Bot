@@ -171,6 +171,30 @@ def evaluate_all(conditions: list[Condition], snapshot: dict, history: list[dict
     return all(c.evaluate(snapshot, history) for c in conditions)
 
 
+def trailing_run_length(values: list[float | None], *, direction: str) -> int:
+    """Length of the most-recent monotonic run in ``direction`` ("up"/"down").
+
+    ``values`` is a close series oldest-first; counts consecutive same-direction
+    steps from the latest print backward, stopping at the first break. None entries
+    are skipped. This is the "enough power" magnitude behind V-Reversal confirmation
+    #4 — ``consecutive_in_direction`` thresholds it; the strength of the run beyond
+    the minimum feeds dynamic confidence (strategy.confidence).
+    """
+    clean = [float(v) for v in values if v is not None]
+    run = 0
+    for a, b in zip(reversed(clean), reversed(clean[:-1])):
+        # a = later print, b = the print before it
+        step_up = a > b
+        step_down = a < b
+        if direction == "up" and step_up:
+            run += 1
+        elif direction == "down" and step_down:
+            run += 1
+        else:
+            break
+    return run
+
+
 def consecutive_in_direction(
     values: list[float | None], *, direction: str, min_count: int
 ) -> bool:
@@ -185,15 +209,4 @@ def consecutive_in_direction(
     clean = [float(v) for v in values if v is not None]
     if len(clean) < min_count + 1:
         return False
-    run = 0
-    for a, b in zip(reversed(clean), reversed(clean[:-1])):
-        # a = later print, b = the print before it
-        step_up = a > b
-        step_down = a < b
-        if direction == "up" and step_up:
-            run += 1
-        elif direction == "down" and step_down:
-            run += 1
-        else:
-            break
-    return run >= min_count
+    return trailing_run_length(values, direction=direction) >= min_count

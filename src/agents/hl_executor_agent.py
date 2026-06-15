@@ -156,6 +156,10 @@ class _OpenPosition:
     # M0.3 stop style: "" = legacy MFE-breakeven + Chandelier trail; "ratchet" =
     # stop moves only on tranche fills (entry after TP1, TP(k-1) after TPk).
     stop_style: str = ""
+    # REC 2 (2026-06-15): set once the runner-only Chandelier trail has advanced the
+    # ratchet runner's stop. Distinguishes a runner-trail exit ("runner_trail_stop")
+    # from a priced-rung ratchet exit for A/B attribution. Survives restart.
+    runner_trailing: bool = False
 
 
 def _synthetic_l2_from_features(features: dict) -> tuple[dict, float, float]:
@@ -223,6 +227,12 @@ class HLExecutorAgent(BaseAgent):
         self._trail_atr_key = str(
             config.hyperliquid.stop_engine_config().get("atr_key", "atr_1m")
         )
+        # REC 2 (2026-06-15): runner-only Chandelier trail. Once a ratchet ladder's
+        # priced rungs are all filled, trail the surviving runner off its favorable
+        # extreme each cycle (same k_trail) instead of surrendering MFE to time_stop.
+        # Priced-rung ratchet behavior is untouched. Disable to A/B against the old
+        # "runner rides to time_stop" behavior.
+        self._runner_trail_enabled = bool(risk_config.get("runner_trail_enabled", True))
         # Anti-churn whipsaw guards (mean-reversion churn fix). A same-side re-fire on
         # an open position is always suppressed (no new information). min_hold_sec
         # blocks an OPPOSITE-side reversal while the position is younger than the
@@ -406,6 +416,7 @@ class HLExecutorAgent(BaseAgent):
                 closed_notional=float(data.get("closed_notional", 0) or 0),
                 setup_id=str(data.get("setup_id", "")),
                 stop_style=str(data.get("stop_style", "")),
+                runner_trailing=bool(data.get("runner_trailing", False)),
             )
         except (TypeError, ValueError):
             logger.warning("[hl_executor] Skipping malformed rehydrate entry for %s", sym)
@@ -979,7 +990,11 @@ class HLExecutorAgent(BaseAgent):
             self._close_position(sym, mark, "time_stop", "time_stop")
             return
         if pos.stop_style == STOP_STYLE_RATCHET:
-            return  # manual ratchet only — no MFE-breakeven, no Chandelier (M0.3)
+            # Priced rungs ratchet manually (no MFE-breakeven, no whole-position
+            # Chandelier — M0.3). REC 2: once the ladder is exhausted, the runner
+            # trails so it banks spikes instead of riding to time_stop.
+            self._maybe_advance_runner_trail(pos)
+            return
         self._maybe_move_breakeven(pos, mark)
         self._maybe_advance_trail(pos)
 
@@ -1112,9 +1127,13 @@ class HLExecutorAgent(BaseAgent):
 
     @staticmethod
     def _stop_exit_reason(pos: _OpenPosition) -> str:
-        """Attribute a stop-fill exit: a TRAILING stop is the breakeven/trail stop;
-        a ratcheted stop after >= 1 banked tranche is the manual ratchet (M0.3) —
-        both are profit-protective, only rung-0 hits are genuine stop-outs."""
+        """Attribute a stop-fill exit: a runner-trail stop (REC 2) is the runner's
+        Chandelier exit; a TRAILING stop is the breakeven/trail stop; a ratcheted
+        stop after >= 1 banked tranche is the manual ratchet (M0.3) — all three are
+        profit-protective, only rung-0 hits are genuine stop-outs. The runner-trail
+        check comes first so a trailed runner is not miscounted as a priced ratchet."""
+        if pos.runner_trailing:
+            return "runner_trail_stop"
         if pos.lifecycle == TradeLifecycle.TRAILING:
             return "breakeven_stop"
         if pos.stop_style == STOP_STYLE_RATCHET and pos.tranches_filled >= 1:
@@ -1179,6 +1198,37 @@ class HLExecutorAgent(BaseAgent):
         """
         if pos.lifecycle != TradeLifecycle.TRAILING:
             return
+        self._apply_chandelier_trail(pos)
+
+    def _maybe_advance_runner_trail(self, pos: _OpenPosition) -> None:
+        """REC 2 runner-only Chandelier: trail the surviving runner of a ratchet
+        ladder once every priced rung has filled.
+
+        Without this the runner has no trailing stop at all — it rides the last
+        ratcheted rung until the 1-hour ``time_stop``, surrendering most of its MFE
+        (the 2026-06-15 banger peaked +24.4R and exited +9.48R on the clock). The
+        trail banks spikes without choking the fat tail because it only acts on the
+        runner fraction, AFTER the priced ladder is done; priced-rung ratchet
+        behavior is untouched. Off by config → legacy ride-to-time_stop.
+        """
+        if not self._runner_trail_enabled or not self._is_runner_phase(pos):
+            return
+        self._apply_chandelier_trail(pos)
+
+    def _is_runner_phase(self, pos: _OpenPosition) -> bool:
+        """True once a ratchet ladder's priced rungs are all filled and a runner
+        fraction is still open (size above dust)."""
+        if not pos.tp_targets_px or pos.tranches_filled < len(pos.tp_targets_px):
+            return False
+        return pos.size > self._dust_threshold(pos)
+
+    def _apply_chandelier_trail(self, pos: _OpenPosition) -> None:
+        """Advance the stop to the live Chandelier level when it tightens the stop.
+
+        Shared by the legacy TRAILING trail and the REC 2 runner trail. Failure-safe:
+        a missing ATR leaves the stop untouched. Marks ``runner_trailing`` once a
+        ratchet runner's stop has moved, so the exit is attributed to the trail.
+        """
         atr = self._read_atr_for_trail(pos.symbol)
         if atr is None:
             return
@@ -1186,6 +1236,8 @@ class HLExecutorAgent(BaseAgent):
         if not self._is_more_favorable_stop(pos, level):
             return
         pos.stop_loss_px = level
+        if pos.stop_style == STOP_STYLE_RATCHET:
+            pos.runner_trailing = True
         self._replace_stop(pos)
         self._update_trade_log_lifecycle(pos)
 
@@ -1948,6 +2000,7 @@ class HLExecutorAgent(BaseAgent):
             "setup_id": pos.setup_id,
             "runner_fraction": self._runner_fraction(pos),
             "stop_style": pos.stop_style,
+            "runner_trailing": pos.runner_trailing,
         }
 
     @staticmethod

@@ -79,11 +79,16 @@ _DEFAULT_RISK_CONFIG = {
     "maker_fee_entry_bps": 1.5,
     "maker_fee_exit_bps": 1.5,
     # Edge-vs-cost entry gate — see hl_default_risk_config.py for full commentary.
-    # Vetoes entries whose planned TP cannot clear round-trip fees by min_ratio.
-    # Floor = min_ratio × round_trip_bps (default 2.0 × 5.0 = 10 bps).
+    # Vetoes entries whose planned TP1 cannot clear round-trip cost by min_ratio.
+    # Measured to TP1 (not the ladder mean); round_trip_bps=12 reflects fees+slippage.
+    # Floor = min_ratio × round_trip_bps (2.0 × 12.0 = 24 bps on TP1). 2026-06-15 REC 1.
     "edge_vs_cost_enabled": True,
     "edge_vs_cost_min_ratio": 2.0,
-    "edge_vs_cost_round_trip_bps": 5.0,
+    "edge_vs_cost_round_trip_bps": 12.0,
+    # Runner-only Chandelier trail — see hl_default_risk_config.py. Trails the runner
+    # of a ratchet ladder once priced rungs fill, instead of riding to time_stop.
+    # Exits journal as "runner_trail_stop". 2026-06-15 REC 2.
+    "runner_trail_enabled": True,
     # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
     # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).
     # Enabled 2026-06-15 (paper): allocator now governs the 4 live setups by regime.
@@ -115,6 +120,19 @@ _DEFAULT_STRATEGY_CONFIG = {
     "imbalance_min": 0.10,
     "confidence": 0.65,
     "default_size": 1.0,
+    # Dynamic confidence (2026-06-15 HL trade analysis REC 3) — un-stubs the fixed
+    # 0.65/0.62 confidences that made the TA gate (min_confidence_threshold=0.58)
+    # theater and pinned trend_continuation above V-Reversal. Confidence now scales
+    # with signal strength: a marginal trend lands near confidence_floor (< 0.58 →
+    # suppressed = "trade less"); a confirmed V-Reversal sits in a higher band
+    # (v_reversal_confidence_floor) so it out-ranks a marginal trend, promoting M1
+    # through the existing arbitration. Set confidence_dynamic=False to A/B the stub.
+    # Tune the floors to widen/narrow the suppression band. See strategy/confidence.py.
+    "confidence_dynamic": True,
+    "confidence_floor": 0.50,
+    "confidence_ceiling": 0.92,
+    "v_reversal_confidence_floor": 0.66,
+    "v_reversal_confidence_ceiling": 0.98,
     "adx_trend_min": 25.0,
     "spread_bps_lockout": 20.0,
     "vol_lockout_atr_bps": 100.0,

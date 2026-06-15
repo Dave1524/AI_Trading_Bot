@@ -84,15 +84,33 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "maker_fill_max_wait_sec": 30.0,
     "maker_fee_entry_bps": 1.5,
     "maker_fee_exit_bps": 1.5,
-    # Edge-vs-cost entry gate (fix-hl-edge-vs-cost-gate.md). Rejects signals whose
-    # planned TP distance does not clear round-trip fees by min_ratio.
-    # Gate rule: expected_move_bps < min_ratio × round_trip_bps → veto "edge_below_cost".
-    # At paper defaults (round_trip=5 bps, ratio=2.0) → floor=10 bps; vetoes the ~25%
-    # of signals whose declared TP target is mathematically below break-even.
-    # Bump round_trip_bps for live slippage. Fail-open on missing target_plan.
+    # Edge-vs-cost entry gate (fix-hl-edge-vs-cost-gate.md; recalibrated by the
+    # 2026-06-15 HL trade analysis §4/REC 1). Rejects signals whose planned TP1
+    # distance does not clear round-trip cost by min_ratio.
+    # Gate rule: tp1_bps < min_ratio × round_trip_bps → veto "edge_below_cost".
+    #   - expected move is measured to **TP1** (first realized target), not the
+    #     size-weighted ladder mean — most exits land at/below TP1, so the mean
+    #     flattered sub-edge trades past the floor (see hl_edge_vs_cost.py).
+    #   - round_trip_bps = 12.0 reflects TRUE round-trip cost (≈5 bps taker fee +
+    #     ≈5-15 bps slippage), aligning with target_planner's 15-20 bps cost model
+    #     (was 5.0 = fees-only). Floor = 2.0 × 12.0 = 24 bps on TP1.
+    # Measured what-if over the 87 live trades of 2026-06-15: a stricter floor cut
+    # the day's −$1.46 to −$0.42…−$0.72 by removing fee-bleed entries. It does NOT
+    # by itself create edge (pair with the dynamic-confidence entry filter, REC 3).
+    # Tune via scripts/replay_edge_gate.py; lower round_trip_bps for more frequency.
+    # Fail-open on missing target_plan.
     "edge_vs_cost_enabled": True,
     "edge_vs_cost_min_ratio": 2.0,
-    "edge_vs_cost_round_trip_bps": 5.0,
+    "edge_vs_cost_round_trip_bps": 12.0,
+    # Runner-only Chandelier trail (2026-06-15 HL trade analysis REC 2). Once a
+    # ratchet ladder's priced rungs are all filled, trail the surviving runner off
+    # its favorable extreme (same k_trail as the legacy trail) each cycle instead of
+    # riding the last ratcheted rung to the 1-hour time_stop. Priced-rung ratchet
+    # behavior is unchanged; this only acts on the runner, AFTER the ladder is done —
+    # it banks high-MFE spikes without choking the fat tail (a whole-position trail
+    # would: shadow_trail killed the +9.48R banger to +0.94R). Runner-trail exits are
+    # journaled exit_reason="runner_trail_stop". Off → legacy ride-to-time_stop.
+    "runner_trail_enabled": True,
     # ── M3 Deterministic allocator (North Star M3) ──────────────────────────────
     # allocator_enabled: False = floor-only rollout (all setups active, weight=1.0,
     #     family resolved from allocator_family_overrides or DEFAULT_FAMILIES).

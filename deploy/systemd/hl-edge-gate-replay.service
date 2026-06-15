@@ -1,0 +1,18 @@
+[Unit]
+Description=PolyScalper HL edge-vs-cost gate replay (oneshot daily check)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Paths match the live VPS layout (root@138.201.88.30) where the engine and
+# dashboard already run as host systemd services. Adjust if your checkout differs.
+WorkingDirectory=/root/AI_Trading_Bot
+Environment=PYTHONPATH=/root/AI_Trading_Bot/src
+# Optional: reuse the engine's env (Redis host, HL_SQLITE_PATH). "-" = missing is OK.
+EnvironmentFile=-/root/AI_Trading_Bot/.env
+# Read-only analysis over hl_fills: prints the §4 gate what-if to the journal and
+# appends one daily-trend row to data/edge_gate_replay.csv. NOTE: venv is `venv/`.
+ExecStart=/root/AI_Trading_Bot/venv/bin/python scripts/replay_edge_gate.py --csv data/edge_gate_replay.csv
+Nice=10
+TimeoutStartSec=120
