@@ -392,12 +392,24 @@ def test_as_of_ts_is_positive_int(journal_db: DatabaseManager) -> None:
 
 
 @pytest.fixture
-def rc_client():
+def rc_client(redis_ops):
+    """TestClient with get_redis_ops overridden to a fakeredis-backed RedisOperations.
+
+    Without this override the risk-contribution route reads the REAL localhost
+    Redis, so an open paper position in hl:executor:positions (from a running
+    run_hl.py) leaks into the response and the db-None / shape assertions become
+    non-deterministic. The conftest ``redis_ops`` fixture starts empty.
+    """
     from fastapi.testclient import TestClient
 
+    from dashboard_api.deps import get_redis_ops
     from dashboard_api.main import app
 
-    return TestClient(app)
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
 
 
 def _make_file_db(tmp_path) -> DatabaseManager:
