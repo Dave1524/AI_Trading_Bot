@@ -1,8 +1,9 @@
-"""CandleAggregator: derive 5m and 15m bars from a stream of 1m candles.
+"""CandleAggregator: derive 5m, 15m and 1h bars from a stream of 1m candles.
 
 Wall-clock boundary logic:
   5m  bucket = exchange_ts_ms // 300_000 * 300_000
   15m bucket = exchange_ts_ms // 900_000 * 900_000
+  1h  bucket = exchange_ts_ms // 3_600_000 * 3_600_000
 
 A bucket change on the incoming bar means the previous bucket is now closed.
 """
@@ -15,6 +16,7 @@ from domain.events import Candle
 
 _5M_MS = 300_000
 _15M_MS = 900_000
+_1H_MS = 3_600_000
 
 
 @dataclass
@@ -76,6 +78,9 @@ class CandleAggregator:
         # 15m state
         self._15m_bucket: int | None = None
         self._15m_bars: list[Candle] = []
+        # 1h state
+        self._1h_bucket: int | None = None
+        self._1h_bars: list[Candle] = []
 
     def on_1m_close(self, bar: Candle) -> list[ClosedBar]:
         """Process a closed 1m bar; return all ClosedBars produced.
@@ -104,6 +109,7 @@ class CandleAggregator:
         ts = bar.exchange_ts
         bucket_5m = ts // _5M_MS * _5M_MS
         bucket_15m = ts // _15M_MS * _15M_MS
+        bucket_1h = ts // _1H_MS * _1H_MS
 
         # --- 5m aggregation ---
         if self._5m_bucket is None:
@@ -129,4 +135,33 @@ class CandleAggregator:
 
         _append_or_replace(self._15m_bars, bar)
 
+        # --- 1h aggregation ---
+        if self._1h_bucket is None:
+            self._1h_bucket = bucket_1h
+        elif bucket_1h > self._1h_bucket:
+            if self._1h_bars:
+                result.append(_aggregate_bars(self._1h_bars, "1h"))
+            self._1h_bars = []
+            self._1h_bucket = bucket_1h
+
+        _append_or_replace(self._1h_bars, bar)
+
         return result
+
+    def current_partial_bars(self) -> list[ClosedBar]:
+        """The forming (not-yet-closed) higher-timeframe bars for the open buckets.
+
+        Returned WITHOUT mutating bucket state so a caller can persist the live
+        bar on every 1m update — otherwise the in-progress 5m/15m/1h bar is
+        invisible until its bucket closes (the chart then lags the live mark by
+        up to one bar interval). 1m has no partial: on_1m_close already emits it
+        on every tick.
+        """
+        partials: list[ClosedBar] = []
+        if self._5m_bars:
+            partials.append(_aggregate_bars(self._5m_bars, "5m"))
+        if self._15m_bars:
+            partials.append(_aggregate_bars(self._15m_bars, "15m"))
+        if self._1h_bars:
+            partials.append(_aggregate_bars(self._1h_bars, "1h"))
+        return partials

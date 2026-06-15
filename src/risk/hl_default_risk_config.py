@@ -93,4 +93,41 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "edge_vs_cost_enabled": True,
     "edge_vs_cost_min_ratio": 2.0,
     "edge_vs_cost_round_trip_bps": 5.0,
+    # ── M3 Deterministic allocator (North Star M3) ──────────────────────────────
+    # allocator_enabled: False = floor-only rollout (all setups active, weight=1.0,
+    #     family resolved from allocator_family_overrides or DEFAULT_FAMILIES).
+    #     Set True to let HLAllocatorAgent publish allocation snapshots every
+    #     allocator_interval_sec and have HLRiskAgent cache + consume them.
+    "allocator_enabled": False,
+    # allocator_interval_sec: how often the slow-loop allocator re-publishes
+    #     hl:allocator:current_config. Off the critical path (~300s default).
+    "allocator_interval_sec": 300.0,
+    # allocator_min_weight_floor: minimum per-setup weight the allocator may
+    #     assign to an active setup. Guards capital fragmentation — no setup
+    #     should receive less than 25% of its normal allocation. Consumed by m3-1/m3-2.
+    "allocator_min_weight_floor": 0.25,
+    # allocator_max_concurrent_strategies: maximum number of setups the allocator
+    #     may mark active simultaneously. Default 3 = all three current setups.
+    #     Consumed by m3-2 (portfolio-heat layer). Reduce to 2 to force selection.
+    "allocator_max_concurrent_strategies": 3,
+    # allocator_max_family_heat_R: maximum total open R allowed for a single
+    #     strategy family (e.g. "momentum"). Default 2.0 R. Consumed by m3-2.
+    #     trend_continuation + breakout share "momentum" — two concurrent LONG
+    #     setups count together against this cap.
+    "allocator_max_family_heat_R": 2.0,
+    # allocator_family_overrides: override DEFAULT_FAMILIES for specific setup IDs.
+    #     Example: {"hl_breakout": "trend"} reclassifies breakout out of momentum.
+    #     Empty = use DEFAULT_FAMILIES as-is. Consumed by resolve_families().
+    "allocator_family_overrides": {},
+    # allocator_regime_rules: deterministic floor table consumed by m3-1.
+    #     Maps regime label → list of setup_ids that are active in that regime.
+    #     "VOLATILE": [] matches the shipped volatile-regime veto (no active set
+    #     while volatility is elevated). "unknown" is the cold-start / missing-key
+    #     fallback — all three setups are permitted so the bot keeps running.
+    "allocator_regime_rules": {
+        "TRENDING": ["hl_trend_continuation", "hl_breakout"],
+        "RANGE":    ["hl_mean_reversion"],
+        "VOLATILE": [],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout"],
+    },
 }

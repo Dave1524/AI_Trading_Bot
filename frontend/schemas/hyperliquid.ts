@@ -534,3 +534,32 @@ export const hlScorecardResponseSchema = z.object({
 
 export type HLScorecardRow = z.infer<typeof hlScorecardRowSchema>
 export type HLScorecardResponse = z.infer<typeof hlScorecardResponseSchema>
+
+// ---------------------------------------------------------------------------
+// M3.3 Risk Contribution — mirrors Pydantic RiskContributionRow / Response.
+// VaR is simple-var estimate: open_notional × volatility_R × risk_pct.
+// liq_dist_pct = abs(mark - stop) / mark × 100; 0 when no stop set.
+// setup_id is per-symbol key (degraded from per-strategy — see service docstring).
+// ---------------------------------------------------------------------------
+
+export const hlRiskContributionRowSchema = z.object({
+  setup_id: z.string(),
+  family: z.string(),
+  weight: z.number(),
+  volatility_R: z.number(),
+  risk_pct: z.number(),
+  var_usd: z.number(),
+  concentration_pct: z.number(),
+  liq_dist_pct: z.number(),
+})
+
+export const hlRiskContributionResponseSchema = z.object({
+  rows: z.array(hlRiskContributionRowSchema),
+  portfolio_var_usd: z.number(),
+  total_open_notional_usd: z.number(),
+  as_of_ts: z.number().int(),
+  variant: z.string(),
+})
+
+export type HLRiskContributionRow = z.infer<typeof hlRiskContributionRowSchema>
+export type HLRiskContributionResponse = z.infer<typeof hlRiskContributionResponseSchema>

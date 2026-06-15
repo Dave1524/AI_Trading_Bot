@@ -11,6 +11,7 @@ import {
   hlOpenOrdersResponseSchema,
   hlOpenOrderSchema,
   hlResetHaltResponseSchema,
+  hlRiskContributionResponseSchema,
   hlScorecardResponseSchema,
   hlSnapshotResponseSchema,
 } from '../schemas/hyperliquid'
@@ -90,6 +91,19 @@ export const getHLScorecard = (sinceTs?: number) => {
   if (sinceTs !== undefined) params.set('since_ts', String(sinceTs))
   const query = params.toString()
   return apiGet(`/hl/scorecard${query ? `?${query}` : ''}`, hlScorecardResponseSchema)
+}
+
+/**
+ * GET /hl/risk-contribution — M3.3 per-strategy risk-contribution view.
+ * Returns weight / vol / risk% / VaR$ (simple-var estimate) / concentration /
+ * LIQ DIST for each open position (grouped per-symbol, degraded from per-strategy).
+ * Polls every 30s; fail-safe: empty rows on backend error.
+ */
+export const getHLRiskContribution = (sinceTs?: number) => {
+  const params = new URLSearchParams()
+  if (sinceTs !== undefined) params.set('since_ts', String(sinceTs))
+  const query = params.toString()
+  return apiGet(`/hl/risk-contribution${query ? `?${query}` : ''}`, hlRiskContributionResponseSchema)
 }
 
 export function createHLStream(

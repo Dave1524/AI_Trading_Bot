@@ -395,6 +395,17 @@ def hl_manual_intent_ack(symbol: str) -> str:
     return f"hl:manual_intent_ack:{symbol}"
 
 
+def hl_allocator_config() -> str:
+    """JSON string: current portfolio allocation snapshot from the slow-loop allocator.
+
+    Writer: HLAllocatorAgent (off critical path, ~300s). Readers: HLRiskAgent
+    (per-cycle, cached + fail-safe to floor) and the dashboard risk-contribution view.
+    Shape: AllocationConfig.to_json() — {allocator_id, ts_ms, source, regime_by_symbol,
+    active{setup_id:bool}, weights{setup_id:float}, families{setup_id:str}}.
+    """
+    return "hl:allocator:current_config"
+
+
 def hl_active_trades(symbol: str) -> str:
     """Hash: active-trade lifecycle state keyed by trade_id (SPEC-009 S1; Story 06).
 
@@ -471,4 +482,5 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:manual_intent:{symbol}": "stream",
     "hl:manual_intent_ack:{symbol}": "hash",
     "hl:executor:shadow_exits": "string",
+    "hl:allocator:current_config": "string",
 }

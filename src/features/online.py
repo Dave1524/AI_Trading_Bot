@@ -141,9 +141,17 @@ class OnlineFeatureEngine:
         if symbol not in self._agg:
             self._agg[symbol] = CandleAggregator()
 
-        closed_bars = self._agg[symbol].on_1m_close(event)
+        agg = self._agg[symbol]
+        closed_bars = agg.on_1m_close(event)
         for bar in closed_bars:
             self._on_bar_close(symbol, bar)
+
+        # Persist the forming 5m/15m/1h bars so the chart tracks the live price
+        # instead of lagging until each bucket closes. Chart-write only: these
+        # partial bars are NOT routed through _on_bar_close, so TA indicators
+        # advance solely on true bar closes.
+        for partial in agg.current_partial_bars():
+            self._write_closed_candle(symbol, partial)
 
     def _on_bar_close(self, symbol: str, bar: ClosedBar) -> None:
         """Update TA indicators for the closed bar's timeframe and write snapshot."""

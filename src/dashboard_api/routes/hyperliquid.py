@@ -46,7 +46,11 @@ from dashboard_api.models.hl_intent_models import (
     HLTargetIntentRequest,
 )
 from dashboard_api.models.hl_daily_analysis_models import HLDailyAnalysisResponse
-from dashboard_api.models.hl_journal_models import JournalSummary, ScorecardResponse
+from dashboard_api.models.hl_journal_models import (
+    JournalSummary,
+    RiskContributionResponse,
+    ScorecardResponse,
+)
 from dashboard_api.models.hl_market_models import HLCandleResponse
 from dashboard_api.models.hl_performance_models import HLDailyPerformanceResponse
 from dashboard_api.models.hl_request_models import HLOrderRequest
@@ -64,6 +68,7 @@ from dashboard_api.services.hl import (
     manual_orders,
     order_book,
     performance,
+    risk_contribution_service,
     scorecard_service,
     status,
     terminal,
@@ -258,6 +263,23 @@ def get_hl_scorecard(
     Fail-safe: missing DB or query error -> empty rows, HTTP 200.
     """
     return scorecard_service.get_scorecard(fills.get_hl_db(), since_ts, variant)
+
+
+@router.get("/hl/risk-contribution", response_model=RiskContributionResponse)
+def get_hl_risk_contribution(
+    since_ts: int | None = Query(default=None, ge=0),
+    variant: str = Query(default="live", pattern=r"^(live|shadow_trail|all)$"),
+    ops: RedisOperations | None = Depends(get_redis_ops),
+) -> RiskContributionResponse:
+    """Per-symbol risk-contribution view (M3.3): weight / vol / risk% / VaR$ / LIQ DIST.
+
+    Reads open positions from Redis and per-setup metrics from the SQLite journal.
+    Fail-safe: missing DB or any error → empty rows, HTTP 200.
+    Read-only: never mutates trading state or calls the executor.
+    """
+    return risk_contribution_service.get_risk_contribution(
+        fills.get_hl_db(), ops, since_ts, variant
+    )
 
 
 @router.get("/hl/daily-analysis", response_model=HLDailyAnalysisResponse)
