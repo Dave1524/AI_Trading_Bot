@@ -1935,3 +1935,23 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 - `display_tz() → ZoneInfo` — ZoneInfo for the configured display/trading-day zone (used only at the edges; storage stays UTC)
 - `now_display() → datetime` — aware `now()` in the display zone
 - `tz_label(when: datetime | None = None) → str` — DST-aware abbrev ("CEST"/"CET"/"UTC"); attaches display tz to a naive input
+
+## src/strategy/confidence.py — dynamic confidence model (new)  [2026-06-15 — HL trade analysis REC 3]
+- `excess_strength(value: float, threshold: float, *, span: float) → float` — normalized strength of value above threshold: 0.0 at threshold, →1.0 a span beyond (saturating); ≤threshold or span≤0 → 0.0
+- `blend_confidence(components: Iterable[float], *, floor: float, ceiling: float) → float` — mean of clamped [0,1] components positions the result in [floor, ceiling]; empty → floor; ceiling clamped ≥ floor
+
+## src/strategy/conditions.py — run-length helper  [2026-06-15 — HL trade analysis REC 3]
+- `trailing_run_length(values: list[float | None], *, direction: str) → int` — length of the most-recent monotonic run ("up"/"down") from the latest print backward; None entries skipped. `consecutive_in_direction` now delegates to it (behavior unchanged)
+
+## src/risk/hl_edge_vs_cost.py — RECALIBRATED  [2026-06-15 — HL trade analysis REC 1]
+- `edge_vs_cost_reason(target_plan, entry_px, config)` (signature unchanged) now measures the distance to **TP1** (`targets_px[0]` / `net_target_1_px`), NOT the size-weighted ladder mean — most exits land at/below TP1. Config default `edge_vs_cost_round_trip_bps` 5.0→12.0 (both config dicts) → 24-bip TP1 floor at ratio 2.0
+
+## src/agents/hl_executor_agent.py — runner-only trail  [2026-06-15 — HL trade analysis REC 2]
+- `_OpenPosition.runner_trailing: bool = False` — set once the runner trail advances; published + rehydrated
+- New exit_reason **`runner_trail_stop`** (in `hl_trade_journal` / `report_shadow_ab.py` exit mix) — a ratchet runner stopped out by its Chandelier trail (vs `ratchet_stop` for a priced-rung stop). Config flag `runner_trail_enabled` (default True)
+
+## scripts/replay_edge_gate.py — offline edge-gate replay (new)  [2026-06-15 — HL trade analysis §4/§8]
+- `tp1_bps(row: dict) → float | None` · `rr_ratio(row: dict) → float | None` — per-fill TP1 distance (bps) / reward:risk; None when unmeasurable
+- `passes_gate(row: dict, scenario: Scenario) → bool` — keep when row clears the scenario's tp1/rr/drop_setups filters
+- `summarize(rows) → Summary(n, gross_usd, fees_usd, net_usd, avg_net_usd)` · `run_scenarios(rows, scenarios) → list[(Scenario, Summary)]` · `by_setup(rows) → dict[str, Summary]`
+- `summary_row(rows, floor_bps: float, run_at: str) → dict` + `append_csv(path, row)` — one daily-trend row (used by the VPS `hl-edge-gate-replay.timer`); `shipped_floor_bps() → float` reads the live gate floor from config
