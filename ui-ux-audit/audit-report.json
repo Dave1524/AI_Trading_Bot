@@ -1,0 +1,50 @@
+{
+  "url": "http://138.201.88.30:8000/hyperliquid",
+  "audited": "2026-06-16",
+  "tool": "playwright-mcp-chromium",
+  "viewports": ["1440x900", "768x1024", "375x812"],
+  "overallScore": 75,
+  "overallGrade": "C",
+  "categories": [
+    { "category": "visual-design", "weight": 0.15, "score": 82, "grade": "B" },
+    { "category": "layout-responsiveness", "weight": 0.15, "score": 68, "grade": "D" },
+    { "category": "navigation-ia", "weight": 0.15, "score": 78, "grade": "C" },
+    { "category": "accessibility", "weight": 0.20, "score": 66, "grade": "D" },
+    { "category": "performance", "weight": 0.10, "score": 74, "grade": "C" },
+    { "category": "content-readability", "weight": 0.10, "score": 80, "grade": "B" },
+    { "category": "interaction-feedback", "weight": 0.15, "score": 80, "grade": "B" }
+  ],
+  "criticalFindings": [
+    { "severity": "critical", "rule": "color-contrast", "wcag": "1.4.3", "ratio": 3.68, "need": 4.5, "elements": ["Buy", "Sell", "Market", "Limit", "Submit Paper Order", "active nav pill", "active timeframe pill"], "description": "White text on primary blue accent fails AA 4.5:1", "recommendation": "Darken filled-button background to blue-700 (#1d4ed8, ~5.9:1 with white)" },
+    { "severity": "critical", "rule": "focus-visible", "wcag": "2.4.7", "description": "13/32 controls render no visible keyboard focus ring (outline:none, transparent box-shadow)", "elements": ["symbol select", "1m", "5m", "15m", "1h", "Buy", "Sell", "Market", "Limit"], "recommendation": "Add global :focus-visible{outline:2px solid var(--accent);outline-offset:2px}" },
+    { "severity": "critical", "rule": "horizontal-scroll", "description": "Content overflows viewport: 943px@768 (+175), 433px@375 (+58) from uncollapsed header bar", "recommendation": "Collapse nav to hamburger <1024px; allow header wrap / hide clock at narrow widths" }
+  ],
+  "importantFindings": [
+    { "severity": "high", "rule": "layout-overlap", "description": "Mobile: chart trade annotations overlap EMA20/Imbalance metric cards at 375px", "recommendation": "Flow annotations in document order below fixed-height chart; add z-index/clearance" },
+    { "severity": "high", "rule": "data-efficiency", "description": "Candles endpoint re-fetches full 2000-bar payload (~199KB) every ~5s = 7.9MB/3min", "recommendation": "Fetch history once, then incremental updates (latest-bar endpoint or websocket)" },
+    { "severity": "high", "rule": "color-contrast", "wcag": "1.4.3", "description": "Dark-mode muted text fails: clock 2.65:1 rgb(142,160,191), subtitle 3.75:1 rgb(113,133,164)@10px", "recommendation": "Lighten muted-foreground token to >=4.5:1 (~#cbd5e1)" },
+    { "severity": "medium", "rule": "page-title", "description": "Generic <title>\"dashboard\"", "recommendation": "Set dynamically: 'Hyperliquid Terminal — BTC · AI Trading Bot'" }
+  ],
+  "niceToHave": [
+    { "rule": "touch-target", "wcag": "2.5.8", "description": "All visible tap targets <44px at tablet/mobile (17/17, 12/12)" },
+    { "rule": "discoverability", "description": "707px hidden in nested scroll (Strategy Leaderboard + Daily Analysis below fold)" },
+    { "rule": "landmarks", "description": "No <header>/<footer> (banner/contentinfo); top+bottom bars are divs" },
+    { "rule": "typography", "description": "10px used on 48 elements; consider 11-12px floor" }
+  ],
+  "strengths": [
+    "Intentional dual-font system (Space Grotesk labels + JetBrains Mono numerics)",
+    "All 29 interactive controls labeled; clean heading hierarchy; real table semantics",
+    "Complete, consistent light mode (5.5-6.0:1 contrast)",
+    "Fast initial load (FCP 628ms, interactive 372ms); 0 console errors",
+    "Rich real-time feedback (live condition checks, pressed states, status messaging)",
+    "Genuine responsive transforms (rail->tabs at tablet, nav->hamburger at mobile)"
+  ],
+  "metrics": {
+    "performance": { "domInteractiveMs": 372, "loadMs": 520, "firstPaintMs": 504, "firstContentfulPaintMs": 628, "polledEndpoints": 6, "candles_MB_per_3min": 7.9 },
+    "accessibility": { "controlsTotal": 32, "controlsWithFocusRing": 19, "controlsWithoutFocusRing": 13, "buttonsUnlabeled": 0, "inputsUnlabeled": 0, "ariaLabeledRegions": 12, "htmlLang": "en" },
+    "responsive": { "overflow768px": 175, "overflow375px": 58, "tapTargetsTooSmall_tablet": "17/17", "tapTargetsTooSmall_mobile": "12/12" }
+  },
+  "falsePositivesExcluded": [
+    "Logo 'H' 1.0:1 and 'AI TRADING BOT' 1.15:1 — text sits on radial-gradient overlay, sampler resolved to white; actually adequate contrast on dark panel"
+  ]
+}
