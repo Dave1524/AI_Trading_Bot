@@ -2,6 +2,7 @@ import { ChevronDown } from 'lucide-react'
 
 import { Badge } from '../ui/badge'
 import { formatCompact, formatNumber } from './formatters'
+import { bandTone, formatPnl, pnlTone, type SessionHealth } from './sessionRisk'
 import type { HLTopBarState } from '../../schemas/hyperliquid'
 import type { ConnectionState } from '../../stores/hyperliquid'
 
@@ -23,6 +24,8 @@ type TerminalHeaderProps = {
   automationStatus: 'active' | 'halted' | 'loading'
   connection: ConnectionState
   fundingCountdown: string
+  dayPnlUsd: number | null
+  sessionHealth: SessionHealth | null
 }
 
 export function TerminalHeader({
@@ -34,6 +37,8 @@ export function TerminalHeader({
   automationStatus,
   connection,
   fundingCountdown,
+  dayPnlUsd,
+  sessionHealth,
 }: TerminalHeaderProps) {
   return (
     <div className="flex h-14 items-center gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4">
@@ -44,6 +49,8 @@ export function TerminalHeader({
       />
       <div className="h-5 w-px shrink-0 bg-[var(--color-border)]" />
       <_Stats topBar={topBar} fundingCountdown={fundingCountdown} />
+      <div className="h-5 w-px shrink-0 bg-[var(--color-border)]" />
+      <_SessionStats dayPnlUsd={dayPnlUsd} sessionHealth={sessionHealth} />
       <div className="flex-1" />
       <_Badges liveMode={liveMode} automationStatus={automationStatus} connection={connection} />
     </div>
@@ -121,14 +128,36 @@ function _Stats({
   )
 }
 
+function _SessionStats({
+  dayPnlUsd,
+  sessionHealth,
+}: {
+  dayPnlUsd: number | null
+  sessionHealth: SessionHealth | null
+}) {
+  return (
+    <div className="flex items-center gap-6">
+      <_InlineStat label="Day P&L" value={formatPnl(dayPnlUsd)} tone={pnlTone(dayPnlUsd)} />
+      <_InlineStat
+        label="Session Risk"
+        value={sessionHealth ? `${sessionHealth.score}` : '—'}
+        tone={sessionHealth ? bandTone(sessionHealth.band) : 'neutral'}
+        sublabel={sessionHealth?.band}
+      />
+    </div>
+  )
+}
+
 function _InlineStat({
   label,
   value,
   tone = 'neutral',
+  sublabel,
 }: {
   label: string
   value: string
   tone?: Tone
+  sublabel?: string
 }) {
   return (
     <div>
@@ -136,6 +165,11 @@ function _InlineStat({
         {label}
       </div>
       <div className={`font-mono text-sm font-semibold ${_TONE_CLASS[tone]}`}>{value}</div>
+      {sublabel && (
+        <div className="text-[10px] uppercase tracking-[0.14em] text-[var(--color-text-faint)]">
+          {sublabel}
+        </div>
+      )}
     </div>
   )
 }
