@@ -87,10 +87,12 @@ describe('HyperliquidTerminalView', () => {
     expect(screen.getByTestId('chart-stub')).toBeInTheDocument()
   })
 
-  it('M2.4 — portfolio stats ribbon is always present (unconditional, unlike SystemRibbon)', () => {
+  it('folds session stats into the header — the standalone ribbon row is gone', () => {
     render(<HyperliquidTerminalView />)
-    // PortfolioStatsRibbon renders unconditionally — not null on nominal
-    expect(screen.getByTestId('portfolio-stats-ribbon')).toBeInTheDocument()
+    // The wasteful Day-P&L / Session-Risk row was removed (overflow + dead-space fix)
+    expect(screen.queryByTestId('portfolio-stats-ribbon')).not.toBeInTheDocument()
+    // Session Risk now lives inline in the header (unique to it)
+    expect(screen.getByText('Session Risk')).toBeInTheDocument()
   })
 
   it('M2.4 — SystemRibbon is absent when nominal (null-on-nominal contract preserved)', () => {

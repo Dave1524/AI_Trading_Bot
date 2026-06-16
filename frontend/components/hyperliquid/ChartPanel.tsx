@@ -53,7 +53,9 @@ export function ChartPanel({
         </div>
       </CardHeader>
       <CardContent className="flex min-h-0 flex-1 flex-col gap-4">
-        <div className="min-h-0 flex-1">
+        {/* min-h keeps a usable chart even when compressed; overflow-hidden clips the
+            marker/annotation overlay so labels can never spill onto the StatTile grid below */}
+        <div className="min-h-[240px] flex-1 overflow-hidden">
           <TradingViewTerminalChart
             symbol={selectedSymbol}
             timeframe={selectedTimeframe}

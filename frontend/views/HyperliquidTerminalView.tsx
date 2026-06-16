@@ -8,8 +8,8 @@ import { FooterStatusBar } from '../components/hyperliquid/FooterStatusBar'
 import { MobilePanelNav } from '../components/hyperliquid/MobilePanelNav'
 import { OrderTicketPanel } from '../components/hyperliquid/OrderTicketPanel'
 import { PositionCommandCenter } from '../components/hyperliquid/PositionCommandCenter'
-import { PortfolioStatsRibbon } from '../components/hyperliquid/PortfolioStatsRibbon'
 import { RiskContributionPanel } from '../components/hyperliquid/RiskContributionPanel'
+import { deriveSessionHealth } from '../components/hyperliquid/sessionRisk'
 import { StrategyLeaderboardPanel } from '../components/hyperliquid/StrategyLeaderboardPanel'
 import { SystemRibbon } from '../components/hyperliquid/SystemRibbon'
 import { TerminalDock } from '../components/hyperliquid/TerminalDock'
@@ -66,13 +66,15 @@ export function HyperliquidTerminalView() {
   const ticket = useOrderTicket({ selectedSymbol: session.selectedSymbol, liveMode, refreshSnapshot })
   const disableOrders = !account || halted || ticket.ticketStatus.kind === 'pending'
   const nowMs = session.lastSyncAt ?? Date.now()
+  const dayPnlUsd = dailyPerformance.data?.summary.netPnlUsd ?? null
+  const sessionHealth = deriveSessionHealth(systemStatus, dayPnlUsd)
 
   const mobileVis = (p: 'chart' | 'position' | 'activity') =>
     session.mobilePanel === p ? 'block' : 'hidden lg:block'
 
   return (
     // D1: force dark for the terminal route — comps are dark-only, trading terminal context
-    <div data-theme="dark" className="flex h-screen flex-col gap-3 overflow-hidden bg-[var(--color-bg)] px-4 py-3 md:px-5">
+    <div data-theme="dark" className="flex min-h-screen flex-col gap-3 bg-[var(--color-bg)] px-4 py-3 md:px-5">
       <h1 className="sr-only">Hyperliquid Terminal — {session.selectedSymbol}</h1>
 
       <TerminalHeader
@@ -84,11 +86,8 @@ export function HyperliquidTerminalView() {
         automationStatus={systemStatus?.automationStatus ?? 'loading'}
         connection={session.connection}
         fundingCountdown={fundingCountdown}
-      />
-
-      <PortfolioStatsRibbon
-        systemStatus={systemStatus}
-        netPnlUsd={dailyPerformance.data?.summary.netPnlUsd ?? null}
+        dayPnlUsd={dayPnlUsd}
+        sessionHealth={sessionHealth}
       />
 
       <SystemRibbon
@@ -177,7 +176,7 @@ export function HyperliquidTerminalView() {
         selectedSymbol={session.selectedSymbol}
         connection={session.connection}
         onSymbolSelect={session.setSelectedSymbol}
-        dayPnlUsd={dailyPerformance.data?.summary.netPnlUsd ?? null}
+        dayPnlUsd={dayPnlUsd}
         onDayPnlClick={() => setPerformanceOpen(true)}
       />
 
