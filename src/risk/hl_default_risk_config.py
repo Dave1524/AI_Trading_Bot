@@ -156,9 +156,14 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     "unknown" is the cold-start / missing-key fallback — all four live setups
     #     are permitted so the bot keeps running.
     "allocator_regime_rules": {
-        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal"],
+        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping"],
         "RANGE":    ["hl_mean_reversion"],
+        # VOLATILE stays [] on purpose: volatile_regime_mode="veto" hard-rejects ALL entries
+        # in VOLATILE at the risk agent BEFORE this allocator gate is consulted.
+        # hl_abrupte_ontsnapping declares VOLATILE as a valid_regime on its meta (structural
+        # breaks fire in volatile tape), but listing it here while the veto is active would
+        # be dead config. COUPLING: when volatile_regime_mode is relaxed, add it here too.
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal"],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping"],
     },
 }
