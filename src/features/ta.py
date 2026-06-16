@@ -201,3 +201,25 @@ class StreamingBBands:
         std = math.sqrt(variance)
 
         return (mean + self._num_std * std, mean, mean - self._num_std * std)
+
+
+class StreamingSMA:
+    """Simple Moving Average using a rolling window.
+
+    Mirrors StreamingBBands window handling.
+    Returns None until `period` samples have been seen; else the mean.
+    """
+
+    def __init__(self, period: int) -> None:
+        self._period = period
+        self._window: list[float] = []
+
+    def update(self, value: float) -> float | None:
+        self._window.append(value)
+        if len(self._window) > self._period:
+            self._window.pop(0)
+
+        if len(self._window) < self._period:
+            return None
+
+        return sum(self._window) / self._period

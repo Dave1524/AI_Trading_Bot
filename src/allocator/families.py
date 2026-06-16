@@ -22,6 +22,8 @@ DEFAULT_FAMILIES: dict[str, str] = {
     "hl_breakout": "momentum",
     "hl_mean_reversion": "reversion",
     "hl_v_reversal": "apa",
+    "hl_abrupte_ontsnapping": "apa",
+    "hl_onderbreking": "apa",
 }
 
 

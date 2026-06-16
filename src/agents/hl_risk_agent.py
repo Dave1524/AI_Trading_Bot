@@ -237,8 +237,9 @@ class HLRiskAgent(BaseAgent):
         except ValueError:
             side = Side.LONG
 
-        # DoopieCash no-trade-zone veto (interim, pre-M1): reject entries pinned at a
-        # Bollinger-band extreme — a LONG chasing the top, a SHORT chasing the bottom.
+        # DoopieCash structural no-trade-zone veto (snag #50): reads range_pct from
+        # OnlineFeatureEngine and vetoes mid-range entries (side-agnostic Level 3) or
+        # directional extremes (LONG at top, SHORT at bottom of the structural range).
         # Runs before sizing so a disqualified location wastes no stop/target compute.
         nz_reason = no_trade_zone_reason(side, ref_px, features, self._risk_config)
         if nz_reason is not None:

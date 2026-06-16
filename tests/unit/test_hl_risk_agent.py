@@ -558,11 +558,12 @@ class TestExecutorPausedVeto:
 
 
 class TestNoTradeZoneVeto:
-    """DoopieCash no-trade-zone down-payment — veto entries at a Bollinger %B extreme.
+    """DoopieCash structural no-trade-zone veto (snag #50) — reads range_pct from the
+    OnlineFeatureEngine structural range (North Star M1), replacing the %B proxy.
 
-    %B = (ref_px - bb_lower_1m) / (bb_upper_1m - bb_lower_1m); ref_px falls back to
-    mark_px (50_000). Band [49_000, 50_000] → %B 1.0 (top); [50_000, 53_000] → %B 0.0
-    (bottom); [49_000, 52_000] → %B 0.33 (mid). Default long_max 0.70 / short_min 0.30.
+    range_pct = (price - range_low) / (range_high - range_low); None during warmup.
+    Default thresholds: mid-range [0.40, 0.60] vetoed side-agnostically (Level 3);
+    LONG vetoed if range_pct >= 0.70 (top 30%); SHORT vetoed if range_pct <= 0.30 (bottom 30%).
     """
 
     def _agent(self, client, **risk_overrides) -> HLRiskAgent:
@@ -574,10 +575,10 @@ class TestNoTradeZoneVeto:
             _strategy_config(),
         )
 
-    def _publish(self, ops, side, bb_lower, bb_upper, exchange_ts=7001) -> None:
+    def _publish(self, ops, side, range_pct: float | None, exchange_ts=7001) -> None:
         ops.string_set(
             hl_features("BTC"),
-            json.dumps(_features(bb_lower_1m=bb_lower, bb_upper_1m=bb_upper)),
+            json.dumps(_features(range_pct=range_pct)),
             ttl=None,
         )
         publish_signal(
@@ -592,11 +593,12 @@ class TestNoTradeZoneVeto:
             ),
         )
 
-    def test_long_at_band_top_vetoed_with_reason(self, global_config):
+    def test_long_at_range_top_vetoed_with_reason(self, global_config):
+        # range_pct=1.0 >= long_max (0.70) → vetoed as long_extended.
         client, ops = _redis()
         agent = self._agent(client, no_trade_zone_enabled=True)
         agent._initialize()
-        self._publish(ops, Side.LONG, bb_lower=49_000.0, bb_upper=50_000.0)  # %B 1.0
+        self._publish(ops, Side.LONG, range_pct=1.0)
         agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
         fb = ops.hash_get(hl_risk_feedback("BTC"))
@@ -604,29 +606,51 @@ class TestNoTradeZoneVeto:
         m = ops.hash_get(hl_monitoring_metrics()) or {}
         assert int(m.get("rejects_total", 0) or 0) >= 1
 
-    def test_short_at_band_bottom_vetoed_with_reason(self, global_config):
+    def test_short_at_range_bottom_vetoed_with_reason(self, global_config):
+        # range_pct=0.0 <= short_min (0.30) → vetoed as short_extended.
         client, ops = _redis()
         agent = self._agent(client, no_trade_zone_enabled=True)
         agent._initialize()
-        self._publish(ops, Side.SHORT, bb_lower=50_000.0, bb_upper=53_000.0)  # %B 0.0
+        self._publish(ops, Side.SHORT, range_pct=0.0)
         agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
         fb = ops.hash_get(hl_risk_feedback("BTC"))
         assert fb.get("reason") == "no_trade_zone_short_extended"
 
-    def test_mid_band_long_allowed(self, global_config):
+    def test_long_in_mid_range_vetoed_side_agnostic(self, global_config):
+        # range_pct=0.50 in [0.40, 0.60] → vetoed as mid_range (Level 3).
         client, ops = _redis()
         agent = self._agent(client, no_trade_zone_enabled=True)
         agent._initialize()
-        self._publish(ops, Side.LONG, bb_lower=49_000.0, bb_upper=52_000.0)  # %B 0.33
+        self._publish(ops, Side.LONG, range_pct=0.50)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) == 0
+        fb = ops.hash_get(hl_risk_feedback("BTC"))
+        assert fb.get("reason") == "no_trade_zone_mid_range"
+
+    def test_long_below_mid_range_and_below_long_max_allowed(self, global_config):
+        # range_pct=0.33 → outside mid-range [0.40,0.60], below long_max (0.70) → allowed.
+        client, ops = _redis()
+        agent = self._agent(client, no_trade_zone_enabled=True)
+        agent._initialize()
+        self._publish(ops, Side.LONG, range_pct=0.33)
         agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 
-    def test_disabled_gate_allows_band_top(self, global_config):
+    def test_missing_range_pct_fails_open(self, global_config):
+        # range_pct absent (warmup) → fail-open → signal passes no-trade-zone.
+        client, ops = _redis()
+        agent = self._agent(client, no_trade_zone_enabled=True)
+        agent._initialize()
+        self._publish(ops, Side.LONG, range_pct=None)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("BTC")) >= 1
+
+    def test_disabled_gate_allows_range_top(self, global_config):
         client, ops = _redis()
         agent = self._agent(client)  # knob absent → gate off by default
         agent._initialize()
-        self._publish(ops, Side.LONG, bb_lower=49_000.0, bb_upper=50_000.0)  # %B 1.0
+        self._publish(ops, Side.LONG, range_pct=1.0)
         agent.run_cycle()
         assert ops.stream_len(hl_risk_approved("BTC")) >= 1
 

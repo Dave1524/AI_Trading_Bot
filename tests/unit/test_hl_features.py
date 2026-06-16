@@ -13,7 +13,7 @@ from domain.types import Side, Timeframe
 from features.microstructure import depth_at_bps, l2_imbalance, ofi, spread_bps
 from features.online import OnlineFeatureEngine
 from features.registry import FEATURE_NAMES
-from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingVWAP
+from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingSMA, StreamingVWAP
 from market_data.candles import CandleAggregator, ClosedBar
 from market_data.orderbook import OrderBook
 from redis_layer.keys import hl_features
@@ -767,3 +767,250 @@ def test_fix_1h_bar_persisted_to_sorted_set(redis_ops):
     members = redis_ops.sorted_set_rev_range_by_rank("hl:closed_candles:BTC:1h", 0, -1)
     times = sorted(json.loads(m)["time"] for m in members)
     assert 0 in times, "closed 1h bucket-0 bar must be persisted at ts=0"
+
+
+# ---------------------------------------------------------------------------
+# StreamingSMA — direct unit tests (AC #7)
+# ---------------------------------------------------------------------------
+
+
+def test_streaming_sma_warmup():
+    """Returns None until `period` values have been seen."""
+    sma = StreamingSMA(period=5)
+    for i in range(4):
+        result = sma.update(float(i + 1))
+        assert result is None, f"Expected None at update {i + 1}, got {result}"
+
+
+def test_streaming_sma_correctness():
+    """Returns the simple mean of the last `period` values after warmup."""
+    sma = StreamingSMA(period=4)
+    values = [2.0, 4.0, 6.0, 8.0]
+    result = None
+    for v in values:
+        result = sma.update(v)
+    assert result == pytest.approx(5.0)  # (2+4+6+8)/4
+
+
+def test_streaming_sma_window_slide():
+    """Old values are evicted; only the last `period` values contribute to the mean."""
+    sma = StreamingSMA(period=3)
+    # First window: [1, 2, 3] → mean=2.0
+    sma.update(1.0)
+    sma.update(2.0)
+    result = sma.update(3.0)
+    assert result == pytest.approx(2.0)
+    # Slide in 100 → window: [2, 3, 100] → mean=35.0
+    result = sma.update(100.0)
+    assert result == pytest.approx((2.0 + 3.0 + 100.0) / 3.0)
+
+
+def test_streaming_sma_period_one():
+    """Period=1: returns the value immediately, no warmup."""
+    sma = StreamingSMA(period=1)
+    result = sma.update(42.0)
+    assert result == pytest.approx(42.0)
+
+
+# ---------------------------------------------------------------------------
+# OnlineFeatureEngine — volume features (AC #6, #7)
+# ---------------------------------------------------------------------------
+
+
+def _feed_bars(engine: OnlineFeatureEngine, symbol: str, count: int, volume: float = 100.0, close: float = 100.0) -> None:
+    """Feed `count` distinct 1m bars."""
+    for i in range(count):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), close=close, volume=volume))
+
+
+def test_volume_1m_warmup_then_populated(redis_ops):
+    """volume_1m is None before any 1m bar; non-None after the first bar."""
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+    snap_before = engine.get_snapshot(symbol)
+    assert snap_before["volume_1m"] is None, "volume_1m must be None before any bar"
+
+    engine.on_event(make_candle(symbol, ts_ms=60_000, volume=250.0))
+    snap_after = engine.get_snapshot(symbol)
+    assert snap_after["volume_1m"] == pytest.approx(250.0), "volume_1m must equal the closed bar's volume"
+
+
+def test_rel_volume_warmup_none(redis_ops):
+    """rel_volume_1m is None during SMA warmup (fewer than volume_sma_window bars)."""
+    engine = OnlineFeatureEngine(redis_ops, volume_sma_window=20)
+    symbol = "ETH"
+    for i in range(19):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), volume=100.0))
+    snap = engine.get_snapshot(symbol)
+    assert snap["rel_volume_1m"] is None, "rel_volume_1m must be None during SMA warmup"
+
+
+def test_rel_volume_spike(redis_ops):
+    """After SMA warmup, a volume spike gives rel_volume_1m > 1."""
+    engine = OnlineFeatureEngine(redis_ops, volume_sma_window=10)
+    symbol = "BTC"
+    # Feed 10 bars with volume=100 to prime the SMA
+    for i in range(10):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), volume=100.0))
+    # SMA now ready; feed a spike bar
+    engine.on_event(make_candle(symbol, ts_ms=60_000 * 11, volume=300.0))
+    snap = engine.get_snapshot(symbol)
+    assert snap["rel_volume_1m"] is not None
+    assert snap["rel_volume_1m"] > 1.0, "3× volume spike must yield rel_volume_1m > 1"
+
+
+def test_rel_volume_below_one_on_low_vol(redis_ops):
+    """A sub-average volume bar gives rel_volume_1m < 1."""
+    engine = OnlineFeatureEngine(redis_ops, volume_sma_window=5)
+    symbol = "ETH"
+    for i in range(5):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), volume=200.0))
+    engine.on_event(make_candle(symbol, ts_ms=60_000 * 6, volume=50.0))
+    snap = engine.get_snapshot(symbol)
+    assert snap["rel_volume_1m"] is not None
+    assert snap["rel_volume_1m"] < 1.0, "sub-average volume must yield rel_volume_1m < 1"
+
+
+# ---------------------------------------------------------------------------
+# OnlineFeatureEngine — range level features (AC #1–#5)
+# ---------------------------------------------------------------------------
+
+
+def test_range_features_none_during_warmup(redis_ops):
+    """Range features are None before min_bars closed 1m bars (AC #1)."""
+    engine = OnlineFeatureEngine(redis_ops, range_min_bars=10)
+    symbol = "BTC"
+    for i in range(9):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=105.0, low=95.0, close=100.0))
+    snap = engine.get_snapshot(symbol)
+    for key in ("range_high", "range_low", "range_mid", "range_key_upper", "range_key_lower", "range_pct", "range_span_bps"):
+        assert snap[key] is None, f"Expected {key}=None during warmup, got {snap[key]}"
+
+
+def test_range_features_populated_at_min_bars(redis_ops):
+    """All range features are non-None at exactly min_bars closed bars (AC #1)."""
+    engine = OnlineFeatureEngine(redis_ops, range_min_bars=10)
+    symbol = "BTC"
+    for i in range(10):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=105.0, low=95.0, close=100.0))
+    snap = engine.get_snapshot(symbol)
+    for key in ("range_high", "range_low", "range_mid", "range_key_upper", "range_key_lower", "range_pct", "range_span_bps"):
+        assert snap[key] is not None, f"Expected {key} non-None at min_bars, got None"
+
+
+def test_range_high_low_track_fed_series(redis_ops):
+    """range_high/range_low track the max/min of fed bar highs/lows (AC #2)."""
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
+    symbol = "ETH"
+    highs = [110.0, 115.0, 108.0, 120.0, 112.0]
+    lows = [90.0, 85.0, 92.0, 88.0, 95.0]
+    for i, (h, l) in enumerate(zip(highs, lows)):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=h, low=l, close=(h + l) / 2))
+    snap = engine.get_snapshot(symbol)
+    assert snap["range_high"] == pytest.approx(max(highs))
+    assert snap["range_low"] == pytest.approx(min(lows))
+
+
+def test_range_five_levels_ordering(redis_ops):
+    """Strict ordering: range_low < range_key_lower < range_mid < range_key_upper < range_high (AC #3)."""
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
+    symbol = "BTC"
+    for i in range(5):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=200.0, low=100.0, close=150.0))
+    snap = engine.get_snapshot(symbol)
+    assert snap["range_low"] < snap["range_key_lower"]
+    assert snap["range_key_lower"] < snap["range_mid"]
+    assert snap["range_mid"] < snap["range_key_upper"]
+    assert snap["range_key_upper"] < snap["range_high"]
+
+
+def test_range_pct_in_range(redis_ops):
+    """range_pct is in [0,1] for price within the range (AC #4)."""
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
+    symbol = "BTC"
+    # Feed bars with high=200, low=100, close=150 (midpoint → pct should be ~0.5)
+    for i in range(5):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=200.0, low=100.0, close=150.0))
+    snap = engine.get_snapshot(symbol)
+    assert snap["range_pct"] is not None
+    assert 0.0 <= snap["range_pct"] <= 1.0
+    assert snap["range_pct"] == pytest.approx(0.5)
+
+
+def test_range_span_bps_math(redis_ops):
+    """range_span_bps = (range_high - range_low) / range_mid * 10_000 (AC #5)."""
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
+    symbol = "ETH"
+    for i in range(5):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=110.0, low=90.0, close=100.0))
+    snap = engine.get_snapshot(symbol)
+    mid = (110.0 + 90.0) / 2  # 100.0
+    expected = (110.0 - 90.0) / mid * 10_000  # 2000.0
+    assert snap["range_span_bps"] == pytest.approx(expected)
+
+
+def test_range_window_eviction(redis_ops):
+    """A spike that scrolls past the window no longer sets range_high (AC #2)."""
+    window = 10
+    min_bars = 5
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=window, range_min_bars=min_bars)
+    symbol = "BTC"
+
+    # Prime warmup
+    for i in range(min_bars):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=105.0, low=95.0, close=100.0))
+
+    # Feed a spike
+    engine.on_event(make_candle(symbol, ts_ms=60_000 * (min_bars + 1), high=999.0, low=1.0, close=500.0))
+    snap_spike = engine.get_snapshot(symbol)
+    assert snap_spike["range_high"] == pytest.approx(999.0), "spike must dominate while in window"
+
+    # Evict the spike by feeding window+1 more normal bars
+    for j in range(window + 1):
+        idx = min_bars + 2 + j
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * idx, high=105.0, low=95.0, close=100.0))
+
+    snap_after = engine.get_snapshot(symbol)
+    assert snap_after["range_high"] < 200.0, "spike must be evicted after scrolling past window"
+    assert snap_after["range_low"] > 50.0, "spike low must be evicted after scrolling past window"
+
+
+def test_all_nine_new_keys_in_snapshot(redis_ops):
+    """All nine new feature keys are present in get_snapshot() (AC #8)."""
+    engine = OnlineFeatureEngine(redis_ops)
+    snap = engine.get_snapshot("BTC")
+    new_keys = [
+        "volume_1m", "rel_volume_1m",
+        "range_high", "range_low", "range_mid",
+        "range_key_upper", "range_key_lower",
+        "range_pct", "range_span_bps",
+    ]
+    for key in new_keys:
+        assert key in snap, f"Key '{key}' must be in get_snapshot()"
+        assert snap[key] is None, f"Key '{key}' must be None during warmup"
+
+
+def test_existing_snapshot_keys_unchanged_during_warmup(redis_ops):
+    """Pre-existing snapshot keys are present and None-only-during-warmup (AC #9).
+
+    Ensures the new features don't disturb the existing snapshot structure.
+    """
+    engine = OnlineFeatureEngine(redis_ops)
+    snap = engine.get_snapshot("BTC")
+    # Pre-existing keys that existed before this feature set
+    pre_existing = ["atr_1m", "ema9_1m", "vwap_1m", "adx_1m", "bb_upper_1m", "spread_bps", "funding_rate"]
+    for key in pre_existing:
+        assert key in snap, f"Pre-existing key '{key}' must still be in snapshot"
+
+
+def test_range_fail_safe_never_raises(redis_ops):
+    """Degenerate inputs (all same price) never raise (AC #10)."""
+    engine = OnlineFeatureEngine(redis_ops, range_min_bars=5)
+    symbol = "BTC"
+    # All bars at exact same price — span = 0
+    for i in range(5):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=100.0, low=100.0, close=100.0))
+    # Must not raise; range_pct must be None (degenerate span)
+    snap = engine.get_snapshot(symbol)
+    assert snap["range_pct"] is None, "range_pct must be None for degenerate zero-span range"
+    assert snap["range_span_bps"] == pytest.approx(0.0)

@@ -61,12 +61,16 @@ _DEFAULT_RISK_CONFIG = {
     "entry_cooldown_sec": 0,
     # Phase 3 Slice C manual intents — see hl_default_risk_config. Tighten-only default.
     "manual_stop_widen_allowed": False,
-    # DoopieCash no-trade-zone down-payment (interim, pre-M1) — see hl_default_risk_config.
-    # Veto a LONG with Bollinger %B >= long_max or a SHORT with %B <= short_min
-    # (%B on the 1m band). 0.70/0.30 blocks the top/bottom 30%; 0.50 = midpoint rule.
+    # DoopieCash structural no-trade-zone veto (snag #50) — see hl_default_risk_config.
+    # Reads range_pct from the OnlineFeatureEngine structural range (North Star M1).
+    # Mid-range [0.40, 0.60] = side-agnostic Level 3 no-trade zone.
+    # Directional: LONG with range_pct >= long_max (0.70), SHORT with <= short_min (0.30).
+    # Fail-open when range_pct is absent (warmup) or gate disabled.
     "no_trade_zone_enabled": True,
-    "no_trade_zone_long_max_pct_b": 0.70,
-    "no_trade_zone_short_min_pct_b": 0.30,
+    "no_trade_zone_mid_low": 0.40,
+    "no_trade_zone_mid_high": 0.60,
+    "no_trade_zone_long_max": 0.70,
+    "no_trade_zone_short_min": 0.30,
     # VOLATILE-regime gate — see hl_default_risk_config.py for full commentary.
     # veto (default) | reduce (apply volatile_size_mult further halving) | off.
     "volatile_regime_mode": "veto",
@@ -101,10 +105,13 @@ _DEFAULT_RISK_CONFIG = {
     # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
     # this gate). When that veto is relaxed, add "hl_v_reversal" to VOLATILE here too.
     "allocator_regime_rules": {
-        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal"],
+        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
         "RANGE":    ["hl_mean_reversion"],
+        # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
+        # this gate). When that veto is relaxed, add "hl_abrupte_ontsnapping" here too.
+        # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal"],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
     },
 }
 
@@ -116,6 +123,8 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_mean_reversion",
         "hl_breakout",
         "hl_v_reversal",
+        "hl_abrupte_ontsnapping",
+        "hl_onderbreking",
     ],
     "imbalance_min": 0.10,
     "confidence": 0.65,
@@ -146,6 +155,18 @@ _DEFAULT_STRATEGY_CONFIG = {
     # V-Reversal (APA) plugin knobs (defaults match VReversalStrategy.__init__ fallbacks).
     "v_reversal_impulse_candles": 3,
     "v_reversal_descent_candles": 3,
+    # Abrupte Ontsnapping (APA) plugin knobs — only those that differ from strategy defaults.
+    # Full default set: rel_volume_min=1.8, lookback_bars=10, retest_band_bps=15.0,
+    # level_buffer_bps=10.0, imbalance_min=0.05, confidence=0.65, default_size=1.0.
+    "rel_volume_min": 1.8,
+    "lookback_bars": 10,
+    "retest_band_bps": 15.0,
+    "level_buffer_bps": 10.0,
+    # Onderbreking (APA) plugin knobs — trend-interruption continuation.
+    # Full default set: onderbreking_impulse_candles=3, onderbreking_interrupt_candles=2,
+    # imbalance_min=0.05, confidence=0.65, default_size=1.0.
+    "onderbreking_impulse_candles": 3,
+    "onderbreking_interrupt_candles": 2,
     # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
     # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
     # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
@@ -165,6 +186,8 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_mean_reversion": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_breakout": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
+        "hl_abrupte_ontsnapping": {"stop_style": "ratchet", "tp_split": "40_40_20"},
+        "hl_onderbreking": {"stop_style": "ratchet", "tp_split": "30_30_40"},
     },
 }
 
