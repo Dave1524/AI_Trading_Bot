@@ -53,16 +53,29 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # Phase 3 Slice C manual intents: stop edits are tighten-only by default. A
     # widen needs this knob AND a non-halted system AND a passing daily-loss gate.
     "manual_stop_widen_allowed": False,
-    # DoopieCash no-trade-zone down-payment (interim, pre-M1). Veto an entry pinned
-    # at a Bollinger-band extreme: a LONG with %B >= long_max, a SHORT with
-    # %B <= short_min, where %B = (price - bb_lower_1m) / (bb_upper_1m - bb_lower_1m).
-    # 0.70/0.30 blocks the top/bottom 30% of the band ("don't chase the extreme");
-    # tighten toward 0.50 for the full "longs below / shorts above the midpoint"
-    # rule, or set 1.0/0.0 to disable a side. Proxy for the daily-range 5-levels
-    # until a session-range feature lands (North Star M1). See risk/hl_no_trade_zone.py.
+    # DoopieCash structural no-trade-zone veto (snag #50). Reads range_pct from the
+    # OnlineFeatureEngine structural range (North Star M1), replacing the interim
+    # Bollinger %B proxy. range_pct = (price − range_low) / (range_high − range_low);
+    # None during warmup (< range_min_bars closed 1m bars) → fail-open.
+    #
+    # Three bands (all checked in order):
+    #   1. Mid-range (side-agnostic, DoopieCash Level 3): veto when
+    #      no_trade_zone_mid_low <= range_pct <= no_trade_zone_mid_high.
+    #      Default [0.40, 0.60] = the middle 20% of the structural range.
+    #      "beter geen trade dan een slechte trade" (Level 3 = no-trade zone).
+    #   2. Long extended: veto a LONG when range_pct >= no_trade_zone_long_max.
+    #      Default 0.70 = top 30% of the range ("chasing the top").
+    #   3. Short extended: veto a SHORT when range_pct <= no_trade_zone_short_min.
+    #      Default 0.30 = bottom 30% of the range ("chasing the bottom").
+    #
+    # Set mid_low > mid_high to effectively disable the mid-range gate alone.
+    # Set enabled=False to disable all bands. Fail-open on missing range_pct.
+    # See src/risk/hl_no_trade_zone.py.
     "no_trade_zone_enabled": True,
-    "no_trade_zone_long_max_pct_b": 0.70,
-    "no_trade_zone_short_min_pct_b": 0.30,
+    "no_trade_zone_mid_low": 0.40,
+    "no_trade_zone_mid_high": 0.60,
+    "no_trade_zone_long_max": 0.70,
+    "no_trade_zone_short_min": 0.30,
     # VOLATILE-regime gate (fill-analysis driven — see brief fix-hl-volatile-regime-veto).
     # veto   (default): hard-reject entries while regime == VOLATILE. Fill analysis of 27
     #         trades shows VOLATILE is the net loser (−0.86R, 7 trades) even at SPEC-009's

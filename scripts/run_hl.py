@@ -61,12 +61,16 @@ _DEFAULT_RISK_CONFIG = {
     "entry_cooldown_sec": 0,
     # Phase 3 Slice C manual intents — see hl_default_risk_config. Tighten-only default.
     "manual_stop_widen_allowed": False,
-    # DoopieCash no-trade-zone down-payment (interim, pre-M1) — see hl_default_risk_config.
-    # Veto a LONG with Bollinger %B >= long_max or a SHORT with %B <= short_min
-    # (%B on the 1m band). 0.70/0.30 blocks the top/bottom 30%; 0.50 = midpoint rule.
+    # DoopieCash structural no-trade-zone veto (snag #50) — see hl_default_risk_config.
+    # Reads range_pct from the OnlineFeatureEngine structural range (North Star M1).
+    # Mid-range [0.40, 0.60] = side-agnostic Level 3 no-trade zone.
+    # Directional: LONG with range_pct >= long_max (0.70), SHORT with <= short_min (0.30).
+    # Fail-open when range_pct is absent (warmup) or gate disabled.
     "no_trade_zone_enabled": True,
-    "no_trade_zone_long_max_pct_b": 0.70,
-    "no_trade_zone_short_min_pct_b": 0.30,
+    "no_trade_zone_mid_low": 0.40,
+    "no_trade_zone_mid_high": 0.60,
+    "no_trade_zone_long_max": 0.70,
+    "no_trade_zone_short_min": 0.30,
     # VOLATILE-regime gate — see hl_default_risk_config.py for full commentary.
     # veto (default) | reduce (apply volatile_size_mult further halving) | off.
     "volatile_regime_mode": "veto",

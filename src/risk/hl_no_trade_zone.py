@@ -1,21 +1,28 @@
-"""Pure no-trade-zone veto for the HL risk gate (DoopieCash down-payment).
+"""Structural range-based no-trade-zone veto for the HL risk gate.
 
-ONE responsibility: decide whether an entry sits in a vetoed band of the intrabar
-range. No Redis, no agent state, no I/O — the agent owns orchestration; this
-module owns only the band math.
+ONE responsibility: decide whether an entry sits in a vetoed band of the
+structural range. No Redis, no agent state, no I/O — the agent owns
+orchestration; this module owns only the band math.
 
-DoopieCash's "5 levels" place longs BELOW the no-trade-zone (the range midpoint)
-and shorts ABOVE it. The book draws that zone on the daily range; the live HL
-feature set has no daily range, so we proxy the range with the 1m Bollinger band
-and express price position as %B = (price - bb_lower) / (bb_upper - bb_lower).
-A LONG in the upper part of the band (%B >= long_max) and a SHORT in the lower
-part (%B <= short_min) are vetoed as "chasing the extreme"; everything between is
-allowed. This is the interim proxy for the true daily-range 5-levels until a
-session-range feature lands (North Star M1).
+Source: DoopieCash "5 levels" doctrine (snag #50).
+  - Level 3 (midpoint) = no-trade zone: when price is within the middle portion
+    of the structural daily range, all entries (LONG and SHORT) are suppressed —
+    "beter geen trade dan een slechte trade" (better no trade than a bad one).
+  - Additionally, a LONG chasing the top of the range (range_pct >= long_max) or
+    a SHORT chasing the bottom (range_pct <= short_min) is vetoed as "extended".
 
-Fail-safe: never raises. A disabled gate, missing band fields, or a degenerate
-band (bb_upper <= bb_lower, i.e. warmup) returns None (no veto) — consistent with
-the codebase's "do not lock out on missing data" default (see strategy/regimes.py).
+The ``range_pct`` feature key is written by ``OnlineFeatureEngine`` (North Star M1
+structural range layer). It equals ``(price − range_low) / (range_high − range_low)``
+at the most recent 1m close; ``None`` during warmup (< min_bars) or when the span
+is degenerate. See ``src/features/range_levels.py`` and the brief
+``hl-structural-range-volume-features.md``.
+
+Previous interim proxy: Bollinger %B (``bb_upper_1m`` / ``bb_lower_1m``) — retired
+once the structural range feature landed. The %B helper no longer drives this veto.
+
+Fail-safe: never raises. A disabled gate, missing ``range_pct`` (warmup), or
+degenerate feature values returns None (no veto) — consistent with the codebase's
+"do not lock out on missing data" default (see strategy/regimes.py).
 """
 
 from __future__ import annotations
@@ -28,31 +35,54 @@ def no_trade_zone_reason(
 ) -> str | None:
     """Return a short veto reason, or None when the entry is allowed. Never raises.
 
-    Vetoes a LONG whose %B >= ``no_trade_zone_long_max_pct_b`` (default 0.70) and a
-    SHORT whose %B <= ``no_trade_zone_short_min_pct_b`` (default 0.30). Returns None
-    when ``no_trade_zone_enabled`` is false or the band cannot be computed.
+    Veto priority (checked in order):
+      1. Mid-range (side-agnostic, DoopieCash Level 3):
+         ``no_trade_zone_mid_low <= range_pct <= no_trade_zone_mid_high``
+         → returns ``"no_trade_zone_mid_range"``.
+      2. LONG at top of range:
+         ``range_pct >= no_trade_zone_long_max``
+         → returns ``"no_trade_zone_long_extended"``.
+      3. SHORT at bottom of range:
+         ``range_pct <= no_trade_zone_short_min``
+         → returns ``"no_trade_zone_short_extended"``.
+
+    Returns None when ``no_trade_zone_enabled`` is false or ``range_pct`` is
+    absent / None (e.g. feature engine still warming up).
+
+    Config keys (all optional, with defaults):
+      ``no_trade_zone_enabled``    bool   default False (opt-in)
+      ``no_trade_zone_mid_low``    float  default 0.40
+      ``no_trade_zone_mid_high``   float  default 0.60
+      ``no_trade_zone_long_max``   float  default 0.70
+      ``no_trade_zone_short_min``  float  default 0.30
     """
     if not config.get("no_trade_zone_enabled", False):
         return None
-    pct_b = _pct_b(price, features)
-    if pct_b is None:
+
+    range_pct = _range_pct(features)
+    if range_pct is None:
         return None
-    long_max = float(config.get("no_trade_zone_long_max_pct_b", 0.70))
-    short_min = float(config.get("no_trade_zone_short_min_pct_b", 0.30))
-    if side == Side.LONG and pct_b >= long_max:
+
+    # Mid-range no-trade zone (side-agnostic) — DoopieCash Level 3.
+    mid_low = float(config.get("no_trade_zone_mid_low", 0.40))
+    mid_high = float(config.get("no_trade_zone_mid_high", 0.60))
+    if mid_low <= range_pct <= mid_high:
+        return "no_trade_zone_mid_range"
+
+    # Directional extreme vetoes.
+    long_max = float(config.get("no_trade_zone_long_max", 0.70))
+    short_min = float(config.get("no_trade_zone_short_min", 0.30))
+    if side == Side.LONG and range_pct >= long_max:
         return "no_trade_zone_long_extended"
-    if side == Side.SHORT and pct_b <= short_min:
+    if side == Side.SHORT and range_pct <= short_min:
         return "no_trade_zone_short_extended"
+
     return None
 
 
-def _pct_b(price: float, features: dict) -> float | None:
-    """Position of ``price`` within the 1m Bollinger band, or None if uncomputable."""
-    upper = features.get("bb_upper_1m")
-    lower = features.get("bb_lower_1m")
-    if upper is None or lower is None or price is None:
+def _range_pct(features: dict) -> float | None:
+    """Return the structural range_pct from features, or None if absent/None."""
+    val = features.get("range_pct")
+    if val is None:
         return None
-    span = float(upper) - float(lower)
-    if span <= 0:
-        return None
-    return (float(price) - float(lower)) / span
+    return float(val)
