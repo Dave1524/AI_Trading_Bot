@@ -20,9 +20,10 @@ structural levels the OnlineFeatureEngine does not yet expose; they are document
 gaps left for a later feature, not silently dropped. The impulse-strength check is
 the interim proxy for "enough power off the void".
 
-Stateful: maintains a rolling close series (like ``BreakoutStrategy``); returns
-None during warmup. Mandatory ``volatility_lockout`` runs first. Emits an enriched
-Signal (rationale set; management profile resolved from config).
+Stateful: maintains a rolling series of **bar closes** — one sample per bar
+window, not per WS tick (snag #47) — and returns None during warmup. Mandatory
+``volatility_lockout`` runs first. Emits an enriched Signal (rationale set;
+management profile resolved from config).
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ class VReversalStrategy(BaseStrategy):
     Config keys (with defaults):
       v_reversal_impulse_candles: 3   — rising/falling closes required out of the V (#4)
       v_reversal_descent_candles: 3   — opposite-direction closes into the V (the wall)
+      v_reversal_bar_interval_ms: 60000 — bar window for close sampling (#47); 60s = M1
       imbalance_min: 0.05             — |l2_imbalance| for direction confirmation
       confidence: 0.62                — fixed signal confidence
       default_size: 1.0               — placeholder size; sizing is the risk agent's job
@@ -91,13 +93,20 @@ class VReversalStrategy(BaseStrategy):
         # Rolling close series: enough to hold the descent + the impulse + a margin.
         maxlen = self._descent_candles + self._impulse_candles + 2
         self._closes: deque[float] = deque(maxlen=maxlen)
+        # Snag #47: sample ONE close per bar, not per WS tick. Live mark_px sits
+        # flat at integer-dollar granularity across sub-second ticks, which defeats
+        # _detect_v's strict monotonicity. Bars are delimited by updated_ts_ms
+        # floored to this window (default 60s = M1).
+        self._bar_interval_ms: int = int(config.get("v_reversal_bar_interval_ms", 60_000))
+        self._last_bar_bucket: int | None = None
 
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate one snapshot; return a LONG/SHORT V-Reversal signal or None.
 
         Order of checks (mandatory):
           1. volatility_lockout — always first.
-          2. Accumulate the close (mark_px, fallback oracle_px); warmup guard.
+          2. Accumulate one close per bar window (mark_px, fallback oracle_px) —
+             never per tick (snag #47); warmup guard.
           3. Detect the V (descent → trough → impulse) in either direction.
           4. Trend alignment (EMA9 vs EMA21) for the impulse direction.
           5. L2 imbalance confirms direction.
@@ -106,12 +115,8 @@ class VReversalStrategy(BaseStrategy):
         if self._regime.volatility_lockout(features):
             return None
 
-        # 2. Accumulate close; warmup guard.
-        close = features.get("mark_px")
-        if close is None:
-            close = features.get("oracle_px")
-        if close is not None:
-            self._closes.append(float(close))
+        # 2. Accumulate one close per bar (snag #47 — never per tick); warmup guard.
+        self._accumulate_bar_close(features)
         if len(self._closes) < self._descent_candles + self._impulse_candles + 1:
             return None
 
@@ -152,6 +157,36 @@ class VReversalStrategy(BaseStrategy):
             },
             exchange_ts=features.get("updated_ts_ms", 0) or 0,
         )
+
+    def _accumulate_bar_close(self, features: dict) -> None:
+        """Append the close of each new bar window; ignore intra-bar ticks.
+
+        Snag #47: sub-second mark_px repeats at integer-dollar granularity defeat
+        _detect_v's strict monotonicity. Sampling the first tick of each bar
+        window restores the per-bar rhythm DoopieCash's V-Vorm is defined on.
+        """
+        bucket = self._bar_bucket(features)
+        if bucket is None:
+            return
+        # Sample only when a strictly later bar opens — a same or earlier bucket
+        # (intra-bar tick, or a backward wall-clock/NTP step) must not re-sample.
+        if self._last_bar_bucket is not None and bucket <= self._last_bar_bucket:
+            return
+        close = features.get("mark_px")
+        if close is None:
+            close = features.get("oracle_px")
+        if close is None:
+            return
+        self._last_bar_bucket = bucket
+        self._closes.append(float(close))
+
+    def _bar_bucket(self, features: dict) -> int | None:
+        """Bar-window index for this snapshot (updated_ts_ms // interval), or None
+        when the snapshot carries no usable timestamp."""
+        ts = features.get("updated_ts_ms")
+        if not ts:
+            return None
+        return int(ts) // self._bar_interval_ms
 
     def _signal_confidence(self, closes: list[float], side: Side, imbalance: float) -> float:
         """Confidence from impulse-run strength + |imbalance|, in the V-Reversal band

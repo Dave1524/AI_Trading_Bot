@@ -57,9 +57,11 @@ def _feed(strategy: VReversalStrategy, closes: list[float], **feature_overrides)
         symbol="BTC",
     )
     defaults.update(feature_overrides)
+    # One bar window per call: space snapshots by the default bar interval (60s)
+    # so each close lands in a fresh bar bucket (snag #47 bar-close accumulation).
     for i, px in enumerate(closes):
         feats = make_features(**{**defaults, "mark_px": px, "oracle_px": px,
-                                 "updated_ts_ms": 1_700_000_000_000 + i * 1000})
+                                 "updated_ts_ms": 1_700_000_000_000 + i * 60_000})
         result = strategy.on_bar(feats)
     return result
 
@@ -171,3 +173,80 @@ def test_signal_carries_management_profile_from_config():
     assert sig is not None
     assert sig.management_profile is not None
     assert sig.management_profile.stop_style == "ratchet"
+
+
+# ---------------------------------------------------------------------------
+# Bar-close accumulation (snag #47): one close per bar window, never per tick.
+#
+# Live BTC/ETH mark_px arrives as sub-second WS ticks that sit flat at
+# integer-dollar granularity. Accumulating every tick buried the V under flat
+# repeats and defeated _detect_v's strict monotonicity (0 live fires). The
+# strategy now samples one close per bar window (updated_ts_ms floored to
+# v_reversal_bar_interval_ms, default 60s).
+# ---------------------------------------------------------------------------
+
+_V_SHAPE = [105.0, 104.0, 103.0, 102.0, 103.0, 104.0, 105.0]
+
+
+def _tick(px: float, ts_ms: int, **overrides) -> dict:
+    """One feature snapshot (a single WS tick) at wall-clock ts_ms."""
+    base = dict(adx_1m=30.0, spread_bps=2.0, atr_1m=0.5, ema9_5m=101.0,
+                ema21_5m=100.0, l2_imbalance=0.2, symbol="BTC")
+    base.update(overrides)
+    return make_features(**{**base, "mark_px": px, "oracle_px": px, "updated_ts_ms": ts_ms})
+
+
+def test_intra_bar_ticks_collapse_to_one_close_per_bar():
+    """A V across 7 bars fires even when each bar arrives as many flat ticks."""
+    s = VReversalStrategy(_config())
+    base = 1_700_000_000_000
+    result = None
+    for bar_i, px in enumerate(_V_SHAPE):
+        minute = base + bar_i * 60_000
+        for t in range(8):  # 8 intra-minute ticks at the same price
+            result = s.on_bar(_tick(px, minute + t * 1000))
+    assert list(s._closes) == _V_SHAPE  # 56 ticks in, exactly 7 bar closes sampled
+    assert result is not None
+    assert result.side == Side.LONG
+
+
+def test_all_ticks_in_one_bar_stay_in_warmup():
+    """Every update inside a single bar window samples ONE close, so the series
+    cannot advance on tick spam alone (the #47 failure mode, asserted directly)."""
+    s = VReversalStrategy(_config())
+    base = 1_700_000_000_000
+    result = None
+    for t, px in enumerate(_V_SHAPE * 5):  # 35 ticks, all inside one bar window
+        result = s.on_bar(_tick(px, base + t * 1000))
+    assert list(s._closes) == [_V_SHAPE[0]]
+    assert result is None
+
+
+def test_bar_interval_is_configurable():
+    """The bar window is tunable via config; a 1s interval samples every tick."""
+    s = VReversalStrategy(_config(v_reversal_bar_interval_ms=1_000))
+    base = 1_700_000_000_000
+    result = None
+    for i, px in enumerate(_V_SHAPE):
+        result = s.on_bar(_tick(px, base + i * 1_000))
+    assert result is not None
+    assert result.side == Side.LONG
+
+
+def test_missing_timestamp_does_not_accumulate():
+    """No usable updated_ts_ms → no bar boundary → fail-safe skip, never a
+    fallback to per-tick pollution."""
+    s = VReversalStrategy(_config())
+    for px in _V_SHAPE:
+        s.on_bar(_tick(px, 0))  # ts_ms falsy → no bucket
+    assert len(s._closes) == 0
+
+
+def test_backward_clock_step_does_not_resample():
+    """A backward wall-clock / NTP step (earlier bucket) must not re-sample."""
+    s = VReversalStrategy(_config())
+    base = 1_700_000_000_000
+    s.on_bar(_tick(105.0, base + 2 * 60_000))  # bar bucket N+2 → sampled
+    s.on_bar(_tick(104.0, base + 1 * 60_000))  # clock steps back → skip
+    s.on_bar(_tick(103.0, base + 0 * 60_000))  # still earlier → skip
+    assert list(s._closes) == [105.0]
