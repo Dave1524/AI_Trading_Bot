@@ -949,3 +949,11 @@ Updated after each session.
 - The irreversible levers (sizing, maker-only mode) from the 2026-06-15 trade analysis are gated on ≥3 days of `shipped_net_usd > 0` in `data/edge_gate_replay.csv`.
 - Do NOT change sizing or force-maker until Jun 18 replay confirms the trend.
 - If `shipped_net_usd` is still negative → diagnose before adjusting (run `replay_edge_gate.py --min-tp1-bps 30` to test a tighter floor).
+
+### [2026-06-16] — V-Reversal bar-close accumulation fix (Snag #51, from #47 diagnosis)
+- Spec: N/A (snag-driven; North Star M1 / DoopieCash APA "De V-Vorm")
+- Files modified: `src/strategy/plugins/v_reversal.py`, `tests/unit/test_hl_v_reversal_plugin.py`
+- Files created: none
+- New interfaces: config knob `v_reversal_bar_interval_ms` (default 60_000 = M1); private `_accumulate_bar_close()` / `_bar_bucket()`
+- Tests added: `test_intra_bar_ticks_collapse_to_one_close_per_bar`, `test_all_ticks_in_one_bar_stay_in_warmup`, `test_bar_interval_is_configurable`, `test_missing_timestamp_does_not_accumulate`, `test_backward_clock_step_does_not_resample` (+ `_feed` now spaces one bar / 60s)
+- Shipped: `daec30c` (direct-to-master, pushed) + deployed to VPS (engine live, healthy, single lock holder). Pending live-fire confirmation (selective setup; active monitoring skipped per operator).

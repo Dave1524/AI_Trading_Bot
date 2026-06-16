@@ -1955,3 +1955,6 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 - `passes_gate(row: dict, scenario: Scenario) → bool` — keep when row clears the scenario's tp1/rr/drop_setups filters
 - `summarize(rows) → Summary(n, gross_usd, fees_usd, net_usd, avg_net_usd)` · `run_scenarios(rows, scenarios) → list[(Scenario, Summary)]` · `by_setup(rows) → dict[str, Summary]`
 - `summary_row(rows, floor_bps: float, run_at: str) → dict` + `append_csv(path, row)` — one daily-trend row (used by the VPS `hl-edge-gate-replay.timer`); `shipped_floor_bps() → float` reads the live gate floor from config
+
+## src/strategy/plugins/v_reversal.py — bar-close accumulation  [2026-06-16 — snag #51]
+- `VReversalStrategy(config)` constructor signature unchanged; now samples one close per BAR window, not per WS tick. New config knob `v_reversal_bar_interval_ms` (default 60_000 = M1) floors `updated_ts_ms` to a bucket; `mark_px` is appended only on a strictly-later bucket (first tick of each new bar; `<=`-guard skips intra-bar repeats + backward clock/NTP steps). `_detect_v`/`_monotonic` unchanged. Warmup is now ~7 bars (~7 min) post-restart.
