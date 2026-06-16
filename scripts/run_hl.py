@@ -101,12 +101,13 @@ _DEFAULT_RISK_CONFIG = {
     # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
     # this gate). When that veto is relaxed, add "hl_v_reversal" to VOLATILE here too.
     "allocator_regime_rules": {
-        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping"],
+        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
         "RANGE":    ["hl_mean_reversion"],
         # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
         # this gate). When that veto is relaxed, add "hl_abrupte_ontsnapping" here too.
+        # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping"],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
     },
 }
 
@@ -119,6 +120,7 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_breakout",
         "hl_v_reversal",
         "hl_abrupte_ontsnapping",
+        "hl_onderbreking",
     ],
     "imbalance_min": 0.10,
     "confidence": 0.65,
@@ -156,6 +158,11 @@ _DEFAULT_STRATEGY_CONFIG = {
     "lookback_bars": 10,
     "retest_band_bps": 15.0,
     "level_buffer_bps": 10.0,
+    # Onderbreking (APA) plugin knobs — trend-interruption continuation.
+    # Full default set: onderbreking_impulse_candles=3, onderbreking_interrupt_candles=2,
+    # imbalance_min=0.05, confidence=0.65, default_size=1.0.
+    "onderbreking_impulse_candles": 3,
+    "onderbreking_interrupt_candles": 2,
     # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
     # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
     # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
@@ -176,6 +183,7 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_breakout": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_abrupte_ontsnapping": {"stop_style": "ratchet", "tp_split": "40_40_20"},
+        "hl_onderbreking": {"stop_style": "ratchet", "tp_split": "30_30_40"},
     },
 }
 

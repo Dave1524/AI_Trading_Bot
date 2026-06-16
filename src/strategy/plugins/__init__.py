@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from strategy.plugins import v_reversal  # noqa: F401
 from strategy.plugins import abrupte_ontsnapping  # noqa: F401
+from strategy.plugins import onderbreking  # noqa: F401
 from strategy import breakout  # noqa: F401
 from strategy import mean_reversion  # noqa: F401
 from strategy import trend  # noqa: F401
