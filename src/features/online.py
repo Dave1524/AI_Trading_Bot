@@ -15,7 +15,8 @@ import time
 from domain.events import Candle, L2Book, OI, Trade
 from domain.types import Timeframe
 from features.microstructure import depth_at_bps, l2_imbalance, ofi, spread_bps
-from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingEMA, StreamingVWAP
+from features.range_levels import RANGE_MIN_BARS_DEFAULT, RANGE_WINDOW_BARS_DEFAULT, RollingRangeLevels
+from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingEMA, StreamingSMA, StreamingVWAP
 from market_data.candles import CandleAggregator, ClosedBar
 from market_data.orderbook import OrderBook
 from redis_layer.keys import hl_closed_candles, hl_features
@@ -34,12 +35,22 @@ class OnlineFeatureEngine:
       Trade        → ignored (reserved for future tick features)
     """
 
-    def __init__(self, redis_ops: RedisOperations) -> None:
+    def __init__(
+        self,
+        redis_ops: RedisOperations,
+        *,
+        range_window_bars: int = RANGE_WINDOW_BARS_DEFAULT,
+        range_min_bars: int = RANGE_MIN_BARS_DEFAULT,
+        volume_sma_window: int = 20,
+    ) -> None:
         self._redis_ops = redis_ops
+        self._range_window_bars = range_window_bars
+        self._range_min_bars = range_min_bars
+        self._volume_sma_window = volume_sma_window
         # Per-symbol aggregators and order books
         self._agg: dict[str, CandleAggregator] = {}
         self._book: dict[str, OrderBook] = {}
-        # TA state: (symbol, tf) → {atr, ema9, ema20, ema21, [vwap, adx, bb]}
+        # TA state: (symbol, tf) → {atr, ema9, ema20, ema21, [vwap, adx, bb, vol_sma, range]}
         self._ta: dict[tuple[str, str], dict] = {}
         # Previous close per (symbol, tf) for ATR/ADX True Range computation
         self._prev_close: dict[tuple[str, str], float] = {}
@@ -105,6 +116,17 @@ class OnlineFeatureEngine:
             # Metadata
             "symbol": symbol,
             "updated_ts_ms": int(time.time() * 1000),
+            # Volume
+            "volume_1m": None,
+            "rel_volume_1m": None,
+            # Structural range (DoopieCash 5 levels)
+            "range_high": None,
+            "range_low": None,
+            "range_mid": None,
+            "range_key_upper": None,
+            "range_key_lower": None,
+            "range_pct": None,
+            "range_span_bps": None,
         }
         if symbol in self._ta_vals:
             snapshot.update(self._ta_vals[symbol])
@@ -172,6 +194,20 @@ class OnlineFeatureEngine:
             vals["bb_upper_1m"] = bb[0] if bb is not None else None
             vals["bb_mid_1m"] = bb[1] if bb is not None else None
             vals["bb_lower_1m"] = bb[2] if bb is not None else None
+            # Volume features
+            vals["volume_1m"] = bar.volume
+            sma = ta["vol_sma"].update(bar.volume)
+            vals["rel_volume_1m"] = (bar.volume / sma) if sma else None
+            # Structural range (DoopieCash 5 levels)
+            levels = ta["range"].update(bar.high, bar.low)
+            if levels is not None:
+                vals["range_high"] = levels.high
+                vals["range_low"] = levels.low
+                vals["range_mid"] = levels.mid
+                vals["range_key_upper"] = levels.key_upper
+                vals["range_key_lower"] = levels.key_lower
+                vals["range_span_bps"] = levels.span_bps
+                vals["range_pct"] = levels.pct(bar.close)
 
         self._prev_close[(symbol, tf)] = bar.close
 
@@ -235,6 +271,8 @@ class OnlineFeatureEngine:
                 indicators["vwap"] = StreamingVWAP()
                 indicators["adx"] = StreamingADX(14)
                 indicators["bb"] = StreamingBBands(20)
+                indicators["vol_sma"] = StreamingSMA(self._volume_sma_window)
+                indicators["range"] = RollingRangeLevels(self._range_window_bars, self._range_min_bars)
             self._ta[key] = indicators
         return self._ta[key]
 

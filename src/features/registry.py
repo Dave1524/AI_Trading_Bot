@@ -41,4 +41,15 @@ FEATURE_NAMES: list[str] = [
     # Metadata
     "symbol",
     "updated_ts_ms",
+    # Volume
+    "volume_1m",
+    "rel_volume_1m",
+    # Structural range (DoopieCash 5 levels)
+    "range_high",
+    "range_low",
+    "range_mid",
+    "range_key_upper",
+    "range_key_lower",
+    "range_pct",
+    "range_span_bps",
 ]
