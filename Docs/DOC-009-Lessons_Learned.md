@@ -6,6 +6,22 @@
 
 ---
 
+## HL structural-R Phases 1+2 — structural stops/targets + range-reversion plugin (2026-06-17)
+
+📖 **Continued the structural-R program (P0 sizing → P1 stops/targets → P2 plugin) via one hybrid workflow** — 9 agents, ~1.05M tokens, ~43 min: per phase `implement → 3 adversarial reviewers (correctness / track-boundary / live-safety) → conditional fix`, with **0 blocking findings either phase**. P1 `b16578f`, P2 `a03682e`, merged `f838cc8`, deployed to VPS. `make test` (full unit+integration incl. the integration e2e) 3390 passed, lint clean.
+
+✓ **Structural stop safety invariant: structure may only WIDEN the stop, never tighten it.** `_apply_structure_override` (`src/exits/stop_engine.py`) now reads the published `range_key_lower/range_low` (LONG) / `range_key_upper/range_high` (SHORT) snapshot keys — the old `features["key_level"]` path was DEAD CODE (never written) and backwards (it preferred the *tighter* Level-1 stop). It places the stop Level-2 *beyond* the level and uses it only when wider than the `min_atr_pct`-floored ATR stop. Since stop-derived sizing sizes *up* on a tighter stop, "never tighter than ATR-min" is the load-bearing risk guard — pinned by `test_structure_never_sizes_larger_than_atr`. ➜ Any future stop change must preserve this invariant.
+
+📖 **Pre-trade context honesty raises the framework-gate completeness score — a real behavioral change, not just cosmetics.** Populating `key_level` + `fta_zone` from range levels (`src/pre_trade/context.py`) takes HL context past `min_completeness_fields=5`, so trades that previously failed the completeness gate may now pass. Intentional (same data, computed once), but watch trade frequency in the soak (DOC-010 #52).
+
+✓ **Live-fire verification at deploy beats waiting for a fill.** `hl_range_reversion` was observed firing on ETH LONG within seconds of restart (`range_pct=0.189 ≤ 0.20` + L2-imbalance confirmation both passing on live data) and being correctly **allocator-vetoed in the TRENDING regime** — one log line proved the plugin, the regime gating, and the no-trade-zone self-veto exemption at once, with no taken trade required. `hl_ta strategies=7 per symbol` confirmed registration (was 6).
+
+📖 **Engine-only deploy keeps an un-deployed dashboard commit dormant.** master carried an earlier Vercel/JWT-auth dashboard commit not yet live. `git pull` brings its code to the box, but restarting only `hl-trading-bot` (not `hl-dashboard-api`) leaves the running dashboard on its old code, so JWT stays inert. ➜ When deploying the engine off a master that is ahead on dashboard work, restart the engine service only and flag the latent dashboard-restart change to the operator.
+
+✗ **`scripts/replay_edge_gate.py` hardcodes `min_r=1.5`** in its structural-vs-arithmetic target-distance column — an offline instrument (the live planner reads `min_r` from config), but the printed arithmetic baseline understates RANGE setups (`min_r_range=2.0`). ➜ Read `min_r`/`min_r_range` from config before trusting that column in the soak report.
+
+➜ **P3 (R-aware net_R gate) and P4 (maker-fee A/B) stay soak-gated.** Their own briefs require empirical P1/P2 soak data (target-hit rate, captured-bps, taker/maker mix) to set thresholds; a-priori values are the known "the gate just halts trading" failure mode. Promote after the soak. Exit bar = target_hit rises off ~0, `stop_basis="structure"` fires on a non-trivial share of trades, and gross captured bps/trade trends toward/over the 5.0 bps round-trip fee.
+
 ## DoopieCash structural features — snags #47–#50 (2026-06-16)
 
 📖 **One dependency-chained, adversarially-verified workflow shipped four briefs on a single worktree branch**: the structural range/volume feature foundation (`OnlineFeatureEngine` gains `volume_1m`/`rel_volume_1m` + the DoopieCash daily-range 5-levels `range_high/low/mid/key_upper/key_lower`, `range_pct`, `range_span_bps`) → De Abrupte Ontsnapping (#48) → De Onderbreking (#49) → range-based no-trade-zone veto (#50), plus the #47 V-Reversal diagnosis. 12 agents, ~1.0M tokens, ~58 min. Stage 0 ran the foundation impl+verify in parallel with the independent #47 diagnose; the three consumers ran as a hard sequential chain (each gated on green). All four landed DONE on the **first** attempt — no reverts, no BLOCKED. Commits `a6b7354` (foundation) → `4d580e9` (#47 doc) → `86c875b` (#48) → `e66481a` (#49) → `1bb56bb` (#50). Final: `make test-hl` 1823 (+40), `make test-unit` 3101 (+140, 4 pre-existing skips), lint clean.
