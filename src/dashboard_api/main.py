@@ -2,14 +2,14 @@
 
 import logging
 import os
-from pathlib import Path, PurePosixPath
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
+from dashboard_api.auth import jwt_required
 from dashboard_api.routes import (
+    auth as auth_routes,
     health,
     metrics,
     trade_log,
@@ -102,85 +102,56 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Auth router — no JWT dependency (it IS the login endpoint)
+app.include_router(auth_routes.router, prefix="/api", tags=["auth"])
+
+_jwt = [Depends(jwt_required)]
+
 # Existing routes
-app.include_router(health.router, prefix="/api", tags=["health"])
-app.include_router(metrics.router, prefix="/api", tags=["metrics"])
-app.include_router(trade_log.router, prefix="/api", tags=["trade-log"])
-app.include_router(positions.router, prefix="/api", tags=["positions"])
-app.include_router(learner.router, prefix="/api", tags=["learner"])
-app.include_router(risk_state.router, prefix="/api", tags=["risk"])
+app.include_router(health.router, prefix="/api", tags=["health"], dependencies=_jwt)
+app.include_router(metrics.router, prefix="/api", tags=["metrics"], dependencies=_jwt)
+app.include_router(trade_log.router, prefix="/api", tags=["trade-log"], dependencies=_jwt)
+app.include_router(positions.router, prefix="/api", tags=["positions"], dependencies=_jwt)
+app.include_router(learner.router, prefix="/api", tags=["learner"], dependencies=_jwt)
+app.include_router(risk_state.router, prefix="/api", tags=["risk"], dependencies=_jwt)
 
 # Phase 2 routes
 if bot_control:
-    app.include_router(bot_control.router, prefix="/api", tags=["bot-control"])
+    app.include_router(bot_control.router, prefix="/api", tags=["bot-control"], dependencies=_jwt)
 else:
     logger.error("bot_control module not available - routes will not be registered")
 
 if system_logs:
-    app.include_router(system_logs.router, prefix="/api", tags=["system-logs"])
+    app.include_router(system_logs.router, prefix="/api", tags=["system-logs"], dependencies=_jwt)
 if market_data:
-    app.include_router(market_data.router, prefix="/api", tags=["market-data"])
+    app.include_router(market_data.router, prefix="/api", tags=["market-data"], dependencies=_jwt)
 if polymarket_markets:
-    app.include_router(polymarket_markets.router, prefix="/api", tags=["polymarket"])
+    app.include_router(polymarket_markets.router, prefix="/api", tags=["polymarket"], dependencies=_jwt)
 if docker_status:
-    app.include_router(docker_status.router, prefix="/api", tags=["docker"])
+    app.include_router(docker_status.router, prefix="/api", tags=["docker"], dependencies=_jwt)
 if signal_routes:
-    app.include_router(signal_routes.router, prefix="/api", tags=["signal"])
+    app.include_router(signal_routes.router, prefix="/api", tags=["signal"], dependencies=_jwt)
 if latency_routes:
-    app.include_router(latency_routes.router, prefix="/api", tags=["latency"])
+    app.include_router(latency_routes.router, prefix="/api", tags=["latency"], dependencies=_jwt)
 if hyperliquid_routes:
-    app.include_router(hyperliquid_routes.router, prefix="/api", tags=["hyperliquid"])
+    app.include_router(hyperliquid_routes.router, prefix="/api", tags=["hyperliquid"], dependencies=_jwt)
 if risk_events_routes:
-    app.include_router(risk_events_routes.router, prefix="/api", tags=["risk-events"])
+    app.include_router(risk_events_routes.router, prefix="/api", tags=["risk-events"], dependencies=_jwt)
 if executor_metrics_routes:
-    app.include_router(executor_metrics_routes.router, prefix="/api", tags=["executor-metrics"])
+    app.include_router(executor_metrics_routes.router, prefix="/api", tags=["executor-metrics"], dependencies=_jwt)
 
 # Strategist & Lifecycle routes
 try:
     from dashboard_api.routes import strategist as strategist_routes
-    app.include_router(strategist_routes.router, tags=["strategist"])
+    app.include_router(strategist_routes.router, tags=["strategist"], dependencies=_jwt)
 except Exception as e:
     logger.error(f"Failed to import strategist routes: {e}")
 
 try:
     from dashboard_api.routes import lifecycle as lifecycle_routes
-    app.include_router(lifecycle_routes.router, tags=["lifecycle"])
+    app.include_router(lifecycle_routes.router, tags=["lifecycle"], dependencies=_jwt)
 except Exception as e:
     logger.error(f"Failed to import lifecycle routes: {e}")
-
-# Serve React build when available (dist/)
-_dist = Path(__file__).resolve().parent.parent.parent / "dist"
-if _dist.exists():
-    app.mount("/assets", StaticFiles(directory=_dist / "assets"), name="assets")
-    from fastapi.responses import FileResponse
-    from fastapi import HTTPException
-
-    _static_roots = {"assets", "tradingview"}
-
-    def _should_fallback_to_index(path: str) -> bool:
-        parts = PurePosixPath(path).parts
-        if not parts:
-            return True
-        if parts[0] == "api":
-            return False
-        if parts[0] in _static_roots:
-            return False
-        return PurePosixPath(path).suffix == ""
-
-    @app.get("/")
-    def serve_index():
-        return FileResponse(_dist / "index.html")
-
-    @app.get("/{path:path}")
-    def serve_spa(path: str):
-        if path.startswith("api/"):
-            raise HTTPException(status_code=404, detail="Not found")
-        p = _dist / path
-        if p.is_file():
-            return FileResponse(p)
-        if not _should_fallback_to_index(path):
-            raise HTTPException(status_code=404, detail="Not found")
-        return FileResponse(_dist / "index.html")
 
 
 def run() -> None:
@@ -190,11 +161,3 @@ def run() -> None:
 
 if __name__ == "__main__":
     run()
-
-from fastapi.staticfiles import StaticFiles
-from pathlib import Path
-
-# Serve frontend static files
-static_dir = Path(__file__).parent.parent.parent / "dist"
-if static_dir.exists():
-    app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")

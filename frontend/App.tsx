@@ -3,6 +3,8 @@ import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom
 
 import './App.css'
 import { AppShell, type Theme } from './components/AppShell'
+import { useAuthStore } from './stores/authStore'
+import { LoginView } from './views/LoginView'
 import { CommandCenter } from './views/CommandCenter'
 import { PolymarketView } from './views/PolymarketView'
 import { ChartsView } from './views/ChartsView'
@@ -93,6 +95,9 @@ function AppRoutes({ dockerStatus, paperMode, onBotToggle, ...shell }: AppRoutes
 }
 
 function App() {
+  const token = useAuthStore((s) => s.token)
+  if (!token) return <LoginView />
+
   const [showConfirm, setShowConfirm] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [currentTime, setCurrentTime] = useState(() => formatDisplayTimeFromMs(Date.now()))

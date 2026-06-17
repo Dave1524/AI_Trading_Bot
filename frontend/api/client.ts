@@ -1,5 +1,6 @@
 import type { ZodType } from 'zod'
 
+import { useAuthStore } from '../stores/authStore'
 import { healthSchema } from '../schemas/health'
 import { metricsSchema } from '../schemas/metrics'
 import {
@@ -42,8 +43,22 @@ function parseOrThrow<T>(endpoint: string, schema: ZodType<T> | undefined, paylo
   return result.data
 }
 
+function _authHeader(): Record<string, string> {
+  const token = useAuthStore.getState().token
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+function _handleUnauthorized() {
+  useAuthStore.getState().clearToken()
+  window.location.href = '/login'
+}
+
 export async function apiGet<T>(endpoint: string, schema?: ZodType<T>): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`)
+  const response = await fetch(`${API_BASE}${endpoint}`, { headers: _authHeader() })
+  if (response.status === 401) {
+    _handleUnauthorized()
+    throw new Error('Unauthorized')
+  }
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error')
     throw new Error(`API error: ${response.status} - ${errorText}`)
@@ -58,9 +73,13 @@ export async function apiPost<T>(
 ): Promise<T> {
   const response = await fetch(`${API_BASE}${endpoint}`, {
     method: 'POST',
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: { ..._authHeader(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   })
+  if (response.status === 401) {
+    _handleUnauthorized()
+    throw new Error('Unauthorized')
+  }
   if (!response.ok) {
     const errorText = await response.text().catch(() => 'Unknown error')
     throw new Error(`API error: ${response.status} - ${errorText}`)

@@ -966,3 +966,11 @@ Updated after each session.
 - Tests added: `test_hl_phase0_sizing.py` (1% sizing math, 3x leverage cap, Polymarket-unchanged regression, re-cohered cap stack, perps-guard headroom, agent wiring); `TestMaxLeverageCap` in `test_hl_sizing_from_stop.py`; R-space classes in `test_hl_replay_edge_gate.py`
 - Behavior: HL sizing now genuinely risk-based at **1% risk/trade, 3x per-trade leverage cap** (HL-isolated; shared `risk.*` and Polymarket untouched). Per-trade notional jumps from the old $30 pin to up to ~$30k (3x); backstop caps (`max_position_pct` 0.05→3.0, `max_total_exposure_pct` 0.20→6.0) re-cohered to admit it; %-based daily/session caps now bite (~3 full losses = daily halt). PAPER only — not yet deployed.
 - NOTE: this **supersedes** the "Watch: edge-gate replay trend — do NOT change sizing until Jun 18" note above. That note scoped the *narrow* 2026-06-15 levers; the structural-R program (Dave's explicit decisions: 1% risk, risk-based sizing, leverage cap) is the agreed keystone and intentionally proceeds. Deploy + VPS baseline reproduction (−$2.24) + paper soak remain operator steps (brief §Safety & deploy).
+
+### [2026-06-17] — Vercel deployment + JWT auth
+- Spec: N/A
+- Files modified: `src/dashboard_api/main.py`, `requirements.txt`, `frontend/api/client.ts`, `frontend/App.tsx`
+- Files created: `src/dashboard_api/auth.py`, `src/dashboard_api/routes/auth.py`, `frontend/stores/authStore.ts`, `frontend/api/auth.ts`, `frontend/views/LoginView.tsx`, `vercel.json`, `tests/unit/test_dashboard_auth.py`, `tests/unit/conftest.py`, `tests/integration/conftest.py`
+- Files deleted: `tests/unit/test_dashboard_spa_serving.py` (static serving removed)
+- New interfaces: `POST /api/auth/login`, `jwt_required` FastAPI dependency, `create_access_token`, `verify_token`, `useAuthStore`, `login()` frontend helper
+- Tests added: `tests/unit/test_dashboard_auth.py` (8 tests: token roundtrip, tamper, expiry, login ok/fail, protected route 401/200)
