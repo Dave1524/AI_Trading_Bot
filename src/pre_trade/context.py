@@ -118,6 +118,11 @@ class PreTradeContext:
     confidence_score: float
     generated_at: str  # ISO datetime
     agent_sources: dict[str, str] = field(default_factory=dict)
+    # Phase 1 (HL structural-R) instrumentation: how the live stop/target were
+    # derived, for the paper-soak attribution. "" = unset (no plan). stop_basis ∈
+    # {atr, structure, strategy_hint}; target_basis ∈ {arithmetic, structure}.
+    stop_basis: str = ""
+    target_basis: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -135,6 +140,8 @@ class PreTradeContext:
             "confidence_score": self.confidence_score,
             "generated_at": self.generated_at,
             "agent_sources": dict(self.agent_sources),
+            "stop_basis": self.stop_basis,
+            "target_basis": self.target_basis,
         }
 
     def to_json(self) -> str:
@@ -162,6 +169,8 @@ class PreTradeContext:
             confidence_score=float(d.get("confidence_score", 0.0)),
             generated_at=str(d.get("generated_at", "")),
             agent_sources=dict(d.get("agent_sources") or {}),
+            stop_basis=str(d.get("stop_basis", "")),
+            target_basis=str(d.get("target_basis", "")),
         )
 
     @classmethod
@@ -173,6 +182,47 @@ def _parse_bias(v: Any) -> Literal["bullish", "bearish", "neutral"]:
     if isinstance(v, str) and v.lower() in ("bullish", "bearish", "neutral"):
         return v.lower()
     return "neutral"
+
+
+def _coerce_float(value: Any) -> float | None:
+    """Float a feature value, or None when absent/None/non-numeric (warmup-safe)."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _key_level_from_structure(side: str, features: dict[str, Any]) -> float:
+    """The side-relevant published range level, else the oracle/mark fallback.
+
+    LONG -> range_key_lower (support below); SHORT -> range_key_upper (resistance
+    above). Falls back to the legacy ``oracle_px``/``mark_px`` heuristic when the
+    structural level is absent or non-positive (warmup), preserving the prior
+    behaviour for structure-blind snapshots.
+    """
+    key = "range_key_lower" if side.upper() == "LONG" else "range_key_upper"
+    level = _coerce_float(features.get(key))
+    if level is not None and level > 0:
+        return level
+    return float(features.get("oracle_px") or features.get("mark_px") or DEFAULT_KEY_LEVEL)
+
+
+def _fta_zone_from_structure(features: dict[str, Any]) -> tuple[float, float]:
+    """The no-trade-zone band in price [low + 0.40*span, low + 0.60*span].
+
+    Returns the stub ``DEFAULT_FTA_ZONE`` when range_low/range_high are absent
+    (warmup) or degenerate (zero/negative span) — additive, never raising.
+    """
+    low = _coerce_float(features.get("range_low"))
+    high = _coerce_float(features.get("range_high"))
+    if low is None or high is None:
+        return DEFAULT_FTA_ZONE
+    span = high - low
+    if span <= 0:
+        return DEFAULT_FTA_ZONE
+    return (low + 0.40 * span, low + 0.60 * span)
 
 
 def build_context_from_signal(
@@ -202,16 +252,19 @@ def build_context_from_signal(
     bias: Literal["bullish", "bearish", "neutral"] = (
         "bullish" if side.upper() == "LONG" else "bearish" if side.upper() == "SHORT" else "neutral"
     )
-    # Key level: optional from features (e.g. oracle_px or recent high/low)
-    key_level = float(
-        features.get("oracle_px") or features.get("mark_px") or DEFAULT_KEY_LEVEL
-    )
+    # Key level (Phase 1 structural-R): the side-relevant published range level —
+    # support below a LONG (range_key_lower), resistance above a SHORT
+    # (range_key_upper) — so the persisted context is structurally truthful. Falls
+    # back to oracle/mark when range levels are absent (warmup), unchanged.
+    key_level = _key_level_from_structure(side, features)
     # Trigger: placeholder until strategies emit explicit trigger strings
     trigger = DEFAULT_TRIGGER
     # Stop loss: 0 = not set (Phase 1)
     stop_loss = DEFAULT_STOP_LOSS
-    # FTA: not set in Phase 1
-    fta_zone = DEFAULT_FTA_ZONE
+    # FTA zone (Phase 1 structural-R): the no-trade-zone band in price
+    # [low + 0.40*span, low + 0.60*span] when range levels are present; the stub
+    # otherwise. Same range data the no-trade-zone veto reads — computed once.
+    fta_zone = _fta_zone_from_structure(features)
     # Entry/exit: minimal playbooks
     entry_rules = EntryPlaybook(size_pct=0.0, confirmations=1, scale_in=False)
     exit_rules = ExitPlaybook(targets=[], partials=[], invalidation_price=0.0)
@@ -238,8 +291,10 @@ def build_context_from_signal(
     if stop_plan is not None:
         ctx.stop_loss = stop_plan.stop_px
         ctx.exit_rules.invalidation_price = stop_plan.stop_px
+        ctx.stop_basis = stop_plan.basis
     if target_plan is not None:
         _apply_target_plan(ctx.exit_rules, target_plan)
+        ctx.target_basis = target_plan.target_basis
     if management_profile is not None:
         ctx.exit_rules.stop_style = management_profile.stop_style
     return ctx

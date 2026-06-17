@@ -99,6 +99,12 @@ class VReversalStrategy(BaseStrategy):
         # floored to this window (default 60s = M1).
         self._bar_interval_ms: int = int(config.get("v_reversal_bar_interval_ms", 60_000))
         self._last_bar_bucket: int | None = None
+        # Phase 1 (HL structural-R): emit the V-trough as a structural stop_px hint
+        # (mirrors onderbreking/abrupte_ontsnapping). The trough close is the exact
+        # invalidation of the snap-back; place the stop a small bps buffer beyond it
+        # in the loss direction. The risk agent's apply_stop_hint still validates
+        # side + the min_atr_pct floor (a trough inside the floor is rejected).
+        self._stop_buffer_bps: float = float(config.get("v_reversal_stop_buffer_bps", 5.0))
 
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate one snapshot; return a LONG/SHORT V-Reversal signal or None.
@@ -140,6 +146,11 @@ class VReversalStrategy(BaseStrategy):
         if side == Side.SHORT and imbalance >= -self._imbalance_min:
             return None
 
+        # Structural stop hint: the V trough/peak close ± a bps buffer in the loss
+        # direction (Phase 1). LONG stops below the trough; SHORT above the peak.
+        trough_px = self._trough_close(closes)
+        stop_px = self._stop_px(trough_px, side)
+
         return Signal(
             symbol=features.get("symbol", ""),
             side=side,
@@ -147,10 +158,13 @@ class VReversalStrategy(BaseStrategy):
             confidence=self._signal_confidence(closes, side, imbalance),
             setup_id=SETUP_ID,
             management_profile=self.management_profile_for(SETUP_ID),
+            stop_px=stop_px,
             rationale=self._rationale(side),
             metadata={
                 "impulse_candles": self._impulse_candles,
                 "descent_candles": self._descent_candles,
+                "v_trough_px": trough_px,
+                "stop_px": stop_px,
                 "l2_imbalance": imbalance,
                 "ema9_5m": features.get("ema9_5m"),
                 "ema21_5m": features.get("ema21_5m"),
@@ -227,6 +241,18 @@ class VReversalStrategy(BaseStrategy):
             if _monotonic(wall, direction="up"):
                 return Side.SHORT
         return None
+
+    def _trough_close(self, closes: list[float]) -> float:
+        """The V trough/peak close — ``closes[trough_idx]``, the exact structural
+        invalidation of the snap-back (same index ``_detect_v`` keys off)."""
+        trough_idx = len(closes) - self._impulse_candles - 1
+        return float(closes[trough_idx])
+
+    def _stop_px(self, trough_px: float, side: Side) -> float:
+        """Place the stop ``stop_buffer_bps`` beyond the trough/peak in the loss
+        direction: below the trough for a LONG, above the peak for a SHORT."""
+        buffer = trough_px * self._stop_buffer_bps / 10_000.0
+        return trough_px - buffer if side == Side.LONG else trough_px + buffer
 
     def _trend_aligned(self, features: dict, side: Side) -> bool:
         """APA confirmation #3 via a feature-vs-feature Condition: EMA9 vs EMA21."""
