@@ -1987,3 +1987,17 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 - `by_rr_bucket(rows, round_trip_bps) → dict[str, RSummary]` — group by planned rr_ratio bucket
 - `widen_stop_row(row, min_stop_bps=30.0) → dict` — copy with stop widened to >= min_stop_bps (Phase 2-3 what-if; does NOT re-simulate outcome)
 - `Scenario` new fields: `min_net_r: float | None`, `round_trip_bps: float = 5.0`; `passes_gate` now also applies the net_R filter. `default_scenarios` adds `net_R >= 0.5 @5/12/15 bps`.
+
+## src/dashboard_api/auth.py — JWT utilities  [2026-06-17]
+- `create_access_token(data: dict, expires_delta: timedelta | None = None) → str`
+- `verify_token(token: str) → dict`  — raises HTTPException(401) on invalid/expired
+- `jwt_required(token: str = Depends(_oauth2_scheme)) → dict`  — FastAPI dependency
+
+## src/dashboard_api/routes/auth.py — Login endpoint  [2026-06-17]
+- `POST /api/auth/login`  body: `application/x-www-form-urlencoded {username, password}` → `{access_token: str, token_type: "bearer"}`  · 401 on wrong creds
+
+## frontend/stores/authStore.ts — Zustand auth store  [2026-06-17]
+- `useAuthStore` — `{ token: string | null, setToken(t: string): void, clearToken(): void }`; persists token to `localStorage['dashboard_token']`
+
+## frontend/api/auth.ts — Login helper  [2026-06-17]
+- `login(username: string, password: string) → Promise<{access_token: string}>`  — form-encoded POST to `/api/auth/login`
