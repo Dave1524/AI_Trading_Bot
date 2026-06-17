@@ -108,14 +108,18 @@ _DEFAULT_RISK_CONFIG = {
     "allocator_family_overrides": {},
     # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
     # this gate). When that veto is relaxed, add "hl_v_reversal" to VOLATILE here too.
+    # hl_range_reversion is a range-extreme fade — added to "RANGE" and "unknown" (cold-start
+    # fallback). NOT added to VOLATILE (a range fade in volatile tape chases a breakout).
     "allocator_regime_rules": {
         "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
-        "RANGE":    ["hl_mean_reversion"],
+        # hl_range_reversion shares the "reversion" family with hl_mean_reversion; both are
+        # range plays that contend for the same allocator_max_family_heat_R cap (2.0R).
+        "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
         # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
         # this gate). When that veto is relaxed, add "hl_abrupte_ontsnapping" here too.
         # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
+        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
     },
 }
 
@@ -125,6 +129,7 @@ _DEFAULT_STRATEGY_CONFIG = {
     "strategies_enabled": [
         "hl_trend_continuation",
         "hl_mean_reversion",
+        "hl_range_reversion",
         "hl_breakout",
         "hl_v_reversal",
         "hl_abrupte_ontsnapping",
@@ -159,6 +164,10 @@ _DEFAULT_STRATEGY_CONFIG = {
     # V-Reversal (APA) plugin knobs (defaults match VReversalStrategy.__init__ fallbacks).
     "v_reversal_impulse_candles": 3,
     "v_reversal_descent_candles": 3,
+    # Phase 1 (HL structural-R): the V trough/peak emits a structural stop_px hint a bps
+    # buffer beyond it in the loss direction. apply_stop_hint still validates side +
+    # min_atr_pct (a trough inside the floor is rejected, ATR plan stands).
+    "v_reversal_stop_buffer_bps": 5.0,
     # Abrupte Ontsnapping (APA) plugin knobs — only those that differ from strategy defaults.
     # Full default set: rel_volume_min=1.8, lookback_bars=10, retest_band_bps=15.0,
     # level_buffer_bps=10.0, imbalance_min=0.05, confidence=0.65, default_size=1.0.
@@ -171,6 +180,18 @@ _DEFAULT_STRATEGY_CONFIG = {
     # imbalance_min=0.05, confidence=0.65, default_size=1.0.
     "onderbreking_impulse_candles": 3,
     "onderbreking_interrupt_candles": 2,
+    # Range Reversion plugin knobs (Phase 2, structural-R program).
+    # Entry band: LONG when range_pct <= long_max; SHORT when range_pct >= short_min.
+    # Both are deeper than the no-trade-zone's allowed zone (LONG <0.40, SHORT >0.60)
+    # so the plugin enters only the *extreme* edge (0.00-0.20 / 0.80-1.00).
+    # Confirmation gate: l2_imbalance must be strictly beyond imbalance_min in the fade
+    # direction (0.10 = stricter than the 0.05 house default; counter-trend warrants a
+    # higher bar). Stop = Level-2 beyond the extreme in the loss direction (stop_buffer_bps).
+    # Tune all three against the soak before loosening.
+    "range_reversion_long_max": 0.20,
+    "range_reversion_short_min": 0.80,
+    "range_reversion_imbalance_min": 0.10,
+    "range_reversion_stop_buffer_bps": 10.0,
     # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
     # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
     # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
@@ -188,6 +209,9 @@ _DEFAULT_STRATEGY_CONFIG = {
     "management_profiles": {
         "hl_trend_continuation": {"stop_style": "ratchet", "tp_split": "30_30_40"},
         "hl_mean_reversion": {"stop_style": "ratchet", "tp_split": "40_40_20"},
+        # Range Reversion: counter-trend fade → bank fast (40/40/20 + ratchet stop),
+        # matching hl_mean_reversion and hl_v_reversal's scalp-fast profile.
+        "hl_range_reversion": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_breakout": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_abrupte_ontsnapping": {"stop_style": "ratchet", "tp_split": "40_40_20"},
