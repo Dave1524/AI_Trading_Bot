@@ -1958,3 +1958,32 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## src/strategy/plugins/v_reversal.py — bar-close accumulation  [2026-06-16 — snag #51]
 - `VReversalStrategy(config)` constructor signature unchanged; now samples one close per BAR window, not per WS tick. New config knob `v_reversal_bar_interval_ms` (default 60_000 = M1) floors `updated_ts_ms` to a bucket; `mark_px` is appended only on a strictly-later bucket (first tick of each new bar; `<=`-guard skips intra-bar repeats + backward clock/NTP steps). `_detect_v`/`_monotonic` unchanged. Warmup is now ~7 bars (~7 min) post-restart.
+
+## Phase 0 — risk-based sizing keystone (HL structural-R)  [2026-06-17]
+
+### risk/hl_sizing.py — max_leverage notional cap
+- `compute_size_from_stop(signal, capital_usd, stop_distance, config)` signature unchanged; now recognizes a new config key **`max_leverage`** (per-trade notional cap as a MULTIPLE of capital, e.g. 3.0 = 3x). When present and > 0 it supersedes `max_position_pct` (the fraction-of-capital cap). Callers without `max_leverage` (Polymarket/Kelly) are unchanged.
+- internal: `_notional_cap_pct(config) → float` (replaces `_max_position_pct`) — returns `max_leverage` when > 0, else `max_position_pct` (default 0.003).
+
+### config/defaults.yaml — hyperliquid.exits.sizing (HL-isolated; surfaced via HyperliquidConfig.sizing_config())
+- new keys: `risk_per_trade_pct: 0.01` (1% risk, DoopieCash standard) + `max_leverage: 3.0`. NOT in shared `risk.*` (the loader validator caps that at <=1x leverage; Polymarket also reads it).
+
+### agents/hl_risk_agent.py — Phase 0 sizing wiring
+- `_max_leverage() → float` (new) — reads `max_leverage` from `config.hyperliquid.sizing_config()` (default 3.0); single source for both the sizer's internal cap and the `_apply_strategy_weight` clamp.
+- `_sizing_config(stop_plan) → dict` — now sources `risk_per_trade_pct`/`max_leverage` from the HL sizing config (NOT `config.risk.*`); `setdefault`s the documented HL defaults (`_DEFAULT_HL_RISK_PER_TRADE_PCT=0.01`, `_DEFAULT_HL_MAX_LEVERAGE=3.0`).
+- `_apply_strategy_weight(base_size, entry_px, strategy_weight) → float` — clamp ceiling now `capital * max_leverage / entry_px` (was `config.risk.max_position_pct`).
+
+### HL risk-config dicts — re-cohered cap stack (DEFAULT_HL_RISK_CONFIG + scripts/run_hl.py _DEFAULT_RISK_CONFIG)
+- `max_position_pct: 3.0` (was 0.05) — HLRiskLimits.check_position_size per-trade backstop, now a leverage multiple.
+- `max_total_exposure_pct: 6.0` (was 0.20) — HLRiskLimits.check_exposure backstop (~2 concurrent 3x positions).
+
+### scripts/replay_edge_gate.py — R-space instrumentation  [2026-06-17]
+- `stop_bps(row) → float | None` — fill→stop distance in bps (the R-space denominator)
+- `risk_usd(row) → float | None` — initial $ risk = stop_distance_price * |size|
+- `gross_R(row) → float | None` — realized GROSS pnl in R = gross_pnl_usd / risk_usd
+- `fee_R(row, round_trip_bps) → float | None` — round_trip_bps / stop_bps (fee drag in R; size-independent)
+- `net_R(row, round_trip_bps) → float | None` — gross_R − fee_R (modeled net R at an assumed round-trip cost)
+- `summarize_r(rows, round_trip_bps) → RSummary(n, net_usd, mean_gross_R, mean_fee_R, mean_net_R)` — kept-set $ + R side-by-side
+- `by_rr_bucket(rows, round_trip_bps) → dict[str, RSummary]` — group by planned rr_ratio bucket
+- `widen_stop_row(row, min_stop_bps=30.0) → dict` — copy with stop widened to >= min_stop_bps (Phase 2-3 what-if; does NOT re-simulate outcome)
+- `Scenario` new fields: `min_net_r: float | None`, `round_trip_bps: float = 5.0`; `passes_gate` now also applies the net_R filter. `default_scenarios` adds `net_R >= 0.5 @5/12/15 bps`.

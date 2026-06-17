@@ -55,6 +55,16 @@ logger = logging.getLogger("polyscalper.agents.hl_risk")
 
 _APPROVAL_DEDUPE_TTL_SEC = 300
 
+# Phase 0 risk-based sizing (HL structural-R program) — HL-isolated sizing policy.
+# These mirror config/defaults.yaml hyperliquid.exits.sizing and are the failure-safe
+# fallback when that block omits a key (e.g. a GlobalConfig() built without YAML).
+# risk_per_trade_pct is the fraction of capital lost if the stop is hit (DoopieCash 1%
+# standard); max_leverage is the per-trade notional cap as a MULTIPLE of capital (3x) —
+# NOT the shared RiskConfig.max_position_pct fraction (which the loader validator caps
+# at <=1x leverage and Polymarket also reads).
+_DEFAULT_HL_RISK_PER_TRADE_PCT = 0.01
+_DEFAULT_HL_MAX_LEVERAGE = 3.0
+
 
 class HLRiskAgent(BaseAgent):
     """Risk gate between HLTAAgent and HLExecutorAgent."""
@@ -328,7 +338,7 @@ class HLRiskAgent(BaseAgent):
             return
 
         # M3.4: scale the stop-derived size by this strategy's capital weight
-        # (clamp to max_position_pct notional happens inside _size_signal).
+        # (clamp to the HL max_leverage notional cap happens inside _size_signal).
         strategy_weight = allocation.weight_for(setup_id)
         signal.size = self._size_signal(signal, stop_plan, atr, strategy_weight)
 
@@ -741,8 +751,8 @@ class HLRiskAgent(BaseAgent):
         its stop_distance is non-positive (warmup), logged at WARNING.
 
         M3.4: the base size is then multiplied by ``strategy_weight`` (the
-        allocator's capital weight for this setup) and re-clamped to the
-        max_position_pct notional so a weight > 1.0 can never breach the hard
+        allocator's capital weight for this setup) and re-clamped to the HL
+        max_leverage notional cap so a weight > 1.0 can never breach the hard
         cap. A weight of 1.0 (the floor default) leaves the base size unchanged.
         """
         if stop_plan is not None and stop_plan.stop_distance > 0:
@@ -768,9 +778,10 @@ class HLRiskAgent(BaseAgent):
 
         clamp-after fork (brief §Design fork): the multiply happens at the agent
         layer; the hard cap is re-applied here as an explicit safety net so a
-        weight > 1.0 can never breach max_position_pct, and compute_size_from_stop
-        stays pure. The ceiling is the notional cap (capital * max_position_pct /
-        entry_px) — the same bound the sizer already enforces internally.
+        weight > 1.0 can never breach the HL leverage cap, and compute_size_from_stop
+        stays pure. The ceiling is the notional cap (capital * max_leverage /
+        entry_px) — the SAME bound compute_size_from_stop enforces internally, read
+        from the same HL sizing config so the two clamps agree (Phase 0 §3).
 
         Invariant: weighting only ever *attenuates* the breach risk it could add.
         The ceiling is ``max(base_size, cap_size)`` so a weight of 1.0 is always a
@@ -782,20 +793,38 @@ class HLRiskAgent(BaseAgent):
         sized = base_size * strategy_weight
         if entry_px <= 0:
             return sized
-        cap_size = (self._capital_usd * self.config.risk.max_position_pct) / entry_px
+        cap_size = (self._capital_usd * self._max_leverage()) / entry_px
         return min(sized, max(base_size, cap_size))
 
-    def _sizing_config(self, stop_plan: StopPlan) -> dict:
-        """HL sizing sub-dict + RiskConfig risk%/notional cap + VOLATILE reduce flag.
+    def _max_leverage(self) -> float:
+        """HL per-trade notional cap as a MULTIPLE of capital (Phase 0, default 3.0).
 
-        risk_per_trade_pct and max_position_pct come from the tracked RiskConfig
-        schema (authoritative), not the HLRiskLimits gate dict. reduce_size carries
+        Single source for both compute_size_from_stop's internal cap (via
+        _sizing_config) and the _apply_strategy_weight clamp, so they agree. Read
+        from the HL-isolated hyperliquid.exits.sizing config (NOT shared risk.*).
+        """
+        cfg = self.config.hyperliquid.sizing_config()
+        try:
+            lev = float(cfg.get("max_leverage", _DEFAULT_HL_MAX_LEVERAGE))
+        except (TypeError, ValueError):
+            return _DEFAULT_HL_MAX_LEVERAGE
+        return lev if lev > 0 else _DEFAULT_HL_MAX_LEVERAGE
+
+    def _sizing_config(self, stop_plan: StopPlan) -> dict:
+        """HL sizing sub-dict (HL-isolated risk%/leverage cap) + VOLATILE reduce flag.
+
+        Phase 0 keystone: the live sizing knobs are the HL-isolated
+        ``risk_per_trade_pct`` (1%) and ``max_leverage`` (3x notional cap) from
+        config/defaults.yaml hyperliquid.exits.sizing — NOT the shared
+        ``config.risk.*`` (which the loader validator caps at <=1x leverage and
+        which Polymarket also reads). setdefault keeps the documented HL defaults
+        when the YAML block omits a key. reduce_size carries
         StopPlan.reduce_size_signal so compute_size_from_stop halves risk in the
         VOLATILE regime (SPEC-009 S4.2).
         """
         cfg = self.config.hyperliquid.sizing_config()
-        cfg["risk_per_trade_pct"] = self.config.risk.risk_per_trade_pct
-        cfg["max_position_pct"] = self.config.risk.max_position_pct
+        cfg.setdefault("risk_per_trade_pct", _DEFAULT_HL_RISK_PER_TRADE_PCT)
+        cfg.setdefault("max_leverage", _DEFAULT_HL_MAX_LEVERAGE)
         cfg["reduce_size"] = stop_plan.reduce_size_signal
         return cfg
 

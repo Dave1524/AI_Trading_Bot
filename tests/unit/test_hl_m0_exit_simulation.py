@@ -103,12 +103,16 @@ class TestM0ExitSimulation:
 
         # --- Both agents up BEFORE signals flow (matches the live stack; the
         # executor's cold-start backlog-skip would otherwise drop the approval).
+        # Phase 0 cap stack: genuinely risk-based sizing yields a ~$30k (1%/3x)
+        # notional, so the backstop gates must admit it (the imported fixture still
+        # carries the pre-Phase-0 0.05/0.20 caps used by the executor-only tests).
+        risk_cfg = {**_risk_config(), "max_position_pct": 3.0, "max_total_exposure_pct": 6.0}
         risk_agent = HLRiskAgent(
-            global_config, _hl_config(), client, _risk_config(), _strategy_config()
+            global_config, _hl_config(), client, risk_cfg, _strategy_config()
         )
         risk_agent._initialize()
         executor = HLExecutorAgent(
-            global_config, _hl_config(), client, _risk_config(), capital_usd=10_000.0
+            global_config, _hl_config(), client, risk_cfg, capital_usd=10_000.0
         )
         executor._initialize()
 

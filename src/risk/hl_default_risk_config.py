@@ -12,8 +12,18 @@ from typing import Any
 DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "daily_loss_cap_pct": 0.03,
     "session_drawdown_pause_pct": 0.02,
-    "max_position_pct": 0.05,
-    "max_total_exposure_pct": 0.20,
+    # Phase 0 cap-stack re-cohere (HL structural-R program). At 1% risk / 3x leverage
+    # a single position is up to ~3x capital ($30k on $10k), so the HLRiskLimits
+    # backstop gates must admit it — the OLD 0.05 / 0.20 (fraction-of-capital, sub-1x)
+    # would reject every genuinely-sized trade downstream. These are leverage MULTIPLES
+    # of capital now, coherent with hyperliquid.exits.sizing.max_leverage (3.0).
+    #   max_position_pct       — per-trade notional backstop (HLRiskLimits.check_position_size).
+    #   max_total_exposure_pct — open + new notional backstop (HLRiskLimits.check_exposure);
+    #                            6.0 admits ~2 concurrent full-3x positions.
+    # %-based gates (daily_loss_cap_pct, session_drawdown_pause_pct) scale automatically
+    # but now BITE: at 1% risk ~3 full-loss trades hit the daily halt (intended).
+    "max_position_pct": 3.0,
+    "max_total_exposure_pct": 6.0,
     "position_size_anomaly_multiplier": 3.0,
     "position_size_anomaly_window": 50,
     "cooldown_sec": 300,

@@ -82,8 +82,11 @@ def _meta() -> HLMeta:
 def _risk_config(**overrides: float | int) -> dict:
     base = {
         "daily_loss_cap_pct": 0.03,
-        "max_position_pct": 0.05,
-        "max_total_exposure_pct": 0.20,
+        # Phase 0 re-cohered cap stack (leverage multiples of capital): a genuinely
+        # risk-based 1%/3x position is ~$30k notional, which the old 0.05/0.20
+        # backstops would reject downstream. See test_hl_phase0_sizing.py.
+        "max_position_pct": 3.0,
+        "max_total_exposure_pct": 6.0,
         "cooldown_sec": 300,
         "max_consecutive_rejects": 5,
         "max_slippage_breaches_in_window": 3,
@@ -659,9 +662,9 @@ class TestPositionSizeAnomaly:
     """Story 222 — reject a proposed size > 3x the rolling median of approved sizes.
 
     Sizing arithmetic (shared by these tests): mark_px=50_000, capital=10_000,
-    max_position_pct=0.05 → absolute cap = $500. A full window of 50x$100 gives
+    max_position_pct=3.0 → absolute cap = $30k. A full window of 50x$100 gives
     median $100 → 3x band = $300. compute_size→0.008 makes size_usd = 0.008 *
-    50_000 = $400, which is > $300 (anomalous) AND < $500 (clears the absolute
+    50_000 = $400, which is > $300 (anomalous) AND < $30k (clears the absolute
     cap, so the earlier position_size gate does NOT fire first).
     """
 
@@ -697,7 +700,7 @@ class TestPositionSizeAnomaly:
             [100.0] * agent._anomaly_window, maxlen=agent._anomaly_window
         )
         self._publish_btc(ops)
-        # size_usd = 0.008 * 50_000 = 400 → > 300 (anomalous), < 500 (under cap).
+        # size_usd = 0.008 * 50_000 = 400 → > 300 (anomalous), < 30k (under cap).
         with patch("agents.hl_risk_agent.compute_size_from_stop", return_value=0.008):
             agent.run_cycle()
         # Vetoed: nothing approved.
@@ -720,7 +723,7 @@ class TestPositionSizeAnomaly:
         )
         self._publish_btc(ops)
         # Same $400 size_usd that WOULD be anomalous if the window were full;
-        # still under the $500 absolute cap, so it reaches approval.
+        # still under the $30k absolute cap, so it reaches approval.
         with patch("agents.hl_risk_agent.compute_size_from_stop", return_value=0.008):
             agent.run_cycle()
         # Approved — the anomaly rule did not reject.
@@ -906,9 +909,11 @@ class TestStopPlanSizing:
         _sig, capital, stop_distance, cfg = primary.call_args.args
         assert capital == agent._capital_usd
         assert stop_distance == pytest.approx(150.0)
-        # sizing_cfg merges RiskConfig risk%/notional cap + VOLATILE reduce flag.
-        assert cfg["risk_per_trade_pct"] == global_config.risk.risk_per_trade_pct
-        assert cfg["max_position_pct"] == global_config.risk.max_position_pct
+        # Phase 0: sizing_cfg carries the HL-isolated risk%/leverage cap (NOT the
+        # shared RiskConfig, which the validator caps at <=1x) + VOLATILE reduce flag.
+        assert cfg["risk_per_trade_pct"] == pytest.approx(0.01)
+        assert cfg["max_leverage"] == pytest.approx(3.0)
+        assert cfg["risk_per_trade_pct"] != global_config.risk.risk_per_trade_pct
         assert cfg["reduce_size"] is False
         # Legacy ATR proxy is NOT consulted when a StopPlan is present.
         legacy.assert_not_called()
@@ -1366,8 +1371,8 @@ class TestAllocatorWeighting:
     breach the ``max_position_pct`` notional cap.
 
     Sizing arithmetic shared below: mark_px/oracle_px=50_000, capital=10_000,
-    max_position_pct=0.003 → notional cap in units = (10_000 * 0.003) / 50_000
-    = 0.0006. compute_size_from_stop is patched so the *base* size is fixed and
+    Phase 0 max_leverage=3.0 → notional cap in units = (10_000 * 3.0) / 50_000
+    = 0.6. compute_size_from_stop is patched so the *base* size is fixed and
     only the weight multiply + clamp under test vary.
     """
 
@@ -1434,7 +1439,7 @@ class TestAllocatorWeighting:
         client, ops = _redis()
         agent = self._agent(client)
         agent._initialize()
-        # base 0.0004 (below the 0.0006 cap) → 0.5x = 0.0002, clamp is a no-op.
+        # base 0.0004 (below the 0.6u leverage cap) → 0.5x = 0.0002, clamp is a no-op.
         self._write_config(ops, weights={self._SETUP: 0.5})
         self._publish(ops)
         with patch(
@@ -1447,14 +1452,14 @@ class TestAllocatorWeighting:
         client, ops = _redis()
         agent = self._agent(client)
         agent._initialize()
-        # base 0.0004 → 2x = 0.0008, but the cap (0.0006) bounds it: NOT 0.0008.
+        # base 0.4 → 2x = 0.8, but the 3x leverage cap (0.6u) bounds it: NOT 0.8.
         self._write_config(ops, weights={self._SETUP: 2.0})
         self._publish(ops)
         with patch(
-            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.4
         ):
             agent.run_cycle()
-        assert self._approved_size(ops) == pytest.approx(0.0006)
+        assert self._approved_size(ops) == pytest.approx(0.6)
 
     def test_no_allocator_key_is_floor_identical_to_pre_m3(self, global_config):
         # Rollback guarantee: no key → weight 1.0, all active → size == base,
@@ -1637,9 +1642,10 @@ class TestPortfolioRiskGate:
         )
         agent._initialize()
         # ETH momentum position already at ~1.0R (the family cap), in its own sector.
-        # Small NOTIONAL (size 0.05 × 3000 = $150) keeps the exposure gate (0.20 ×
-        # 10_000 = $2_000) from pre-empting; R = |3000-2000| × 0.05 / (0.005 × 10_000)
-        # = 50 / 50 = 1.0R, exactly the tightened 1.0 family cap.
+        # ETH $150 + the new BTC entry (~$30k at 1%/3x) stays under the re-cohered
+        # exposure gate (6.0 × 10_000 = $60k), so exposure cannot pre-empt; R =
+        # |3000-2000| × 0.05 / (0.005 × 10_000) = 50 / 50 = 1.0R, exactly the tightened
+        # 1.0 family cap.
         self._seed_positions(
             ops,
             {

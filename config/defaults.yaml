@@ -261,7 +261,16 @@ hyperliquid:
       structure_buffer_pct: 0.001  # place structure stop 0.1% beyond key_level
       atr_key: "atr_1m"         # feature-snapshot ATR key (atr_1m | atr_5m | atr_15m)
       min_atr_pct: 0.0010       # floor: stop distance >= 0.10% of entry (10 bps) so a warmup/too-fine ATR can't place a sub-noise stop (Bug 3). Operator alt: set atr_key=atr_5m for a coarser base.
-    sizing:                     # SPEC-009 S4.3 — fractional-Kelly CAP infrastructure (disabled until data gate)
+    sizing:                     # SPEC-009 S4.3 fractional-Kelly CAP + Phase 0 risk-based sizing keystone
+      # Phase 0 (HL structural-R program) — genuinely risk-based sizing. HL-ISOLATED:
+      # these live in hyperliquid.exits.sizing, NOT shared risk.* (which the loader
+      # validator caps at <=1x leverage and Polymarket also reads). They feed
+      # risk.hl_sizing.compute_size_from_stop and the HLRiskAgent _apply_strategy_weight
+      # clamp (kept coherent via the same max_leverage).
+      risk_per_trade_pct: 0.01  # fraction of capital lost if the stop is hit (DoopieCash 1% standard)
+      max_leverage: 3.0         # per-trade notional cap as a MULTIPLE of capital (3x). A tighter
+                                # stop is leverage-capped (less risk), rewarding the wider structural
+                                # stops coming in Phase 2-3. Full 1% binds for stops >= ~0.33%.
       fractional_kelly_enabled: false  # cap is infinity (off) until kelly_min_trades of history exist
       fractional_kelly_fraction: 0.25  # quarter-Kelly default (0.25-0.5); applied as a ceiling only
       kelly_min_trades: 100            # min trades before the learner may enable Kelly [VERIFY]

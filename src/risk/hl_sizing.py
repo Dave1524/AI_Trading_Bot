@@ -85,9 +85,18 @@ def compute_size_from_stop(
     Returns 0.0 on warmup (``stop_distance`` None/<=0), bad price/capital, or any
     error (failure-safe, SPEC-009 S9).
 
+    NOTIONAL cap (S4.1): ``max_leverage`` (per-trade notional as a MULTIPLE of
+    capital, e.g. 3.0 = 3x — the HL Phase-0 leverage cap) takes precedence when
+    present and > 0; otherwise ``max_position_pct`` (a fraction of capital, e.g.
+    0.003) is used. The math is identical (``cap_size = capital * X / price``);
+    only the semantic differs — HL passes a leverage multiple, Polymarket/Kelly a
+    fraction. A tighter stop hits the leverage cap (less risk); a wider stop lets
+    the fixed-fractional risk bind.
+
     Config keys (all optional, with defaults):
         risk_per_trade_pct        (0.005)  fraction of capital risked per trade
-        max_position_pct          (0.003)  NOTIONAL cap as fraction of capital
+        max_leverage              (none)   NOTIONAL cap as a MULTIPLE of capital; wins over max_position_pct
+        max_position_pct          (0.003)  NOTIONAL cap as fraction of capital (fallback)
         reduce_size               (False)  halve risk for VOLATILE regime
         fractional_kelly_enabled  (False)  apply the Kelly cap
         fractional_kelly_fraction (0.25)   Kelly multiplier (0.25-0.5)
@@ -114,7 +123,7 @@ def _size_from_stop(
 
     effective_risk_pct = _effective_risk_pct(config)
     raw_size = (capital_usd * effective_risk_pct) / stop_distance
-    cap_size = (capital_usd * _max_position_pct(config)) / entry_px
+    cap_size = (capital_usd * _notional_cap_pct(config)) / entry_px
     size = min(raw_size, cap_size)
     return _apply_kelly_cap(size, capital_usd, entry_px, config)
 
@@ -134,7 +143,21 @@ def _effective_risk_pct(config: dict) -> float:
     return risk_pct
 
 
-def _max_position_pct(config: dict) -> float:
+def _notional_cap_pct(config: dict) -> float:
+    """Notional cap as a fraction/multiple of capital.
+
+    ``max_leverage`` (HL Phase 0: per-trade notional as a MULTIPLE of capital, e.g.
+    3.0 = 3x) wins when present and > 0; otherwise the legacy ``max_position_pct``
+    fraction (default 0.003) governs, so Polymarket/Kelly callers are unchanged.
+    """
+    lev = config.get("max_leverage")
+    if lev is not None:
+        try:
+            lev_f = float(lev)
+        except (TypeError, ValueError):
+            lev_f = 0.0
+        if lev_f > 0:
+            return lev_f
     return float(config.get("max_position_pct", _DEFAULT_MAX_POSITION_PCT))
 
 

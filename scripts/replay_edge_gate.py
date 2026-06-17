@@ -50,6 +50,12 @@ class Scenario:
     min_tp1_bps: float = 0.0
     min_rr: float = 0.0
     drop_setups: tuple[str, ...] = ()
+    # R-space gate (Phase 0 instrumentation): keep rows whose modeled net_R at
+    # ``round_trip_bps`` clears ``min_net_r``. round_trip_bps is the assumed
+    # round-trip cost model for fee_R/net_R in THIS scenario (5 realized / 12 gate /
+    # 15 live-stress). None disables the net_R filter (the default).
+    min_net_r: float | None = None
+    round_trip_bps: float = 5.0
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,67 @@ def rr_ratio(row: dict) -> float | None:
     return abs(target - fill) / risk
 
 
+def stop_bps(row: dict) -> float | None:
+    """Distance from fill to protective stop in bps; None when unmeasurable.
+
+    This is the denominator of R-space: a fill's risk leg. Tight stops (small
+    stop_bps) make a fixed round-trip fee enormous in R (fee_R = round_trip_bps /
+    stop_bps) — the Phase 0 keystone the replay exists to expose."""
+    fill = _num(row.get("fill_px"))
+    stop = _num(row.get("stop_loss_px"))
+    if fill is None or stop is None or fill <= 0:
+        return None
+    return abs(fill - stop) / fill * _BPS
+
+
+def risk_usd(row: dict) -> float | None:
+    """Initial $ risk of the position = stop_distance_price * |size|; None when unmeasurable."""
+    fill = _num(row.get("fill_px"))
+    stop = _num(row.get("stop_loss_px"))
+    size = _num(row.get("size"))
+    if fill is None or stop is None or size is None:
+        return None
+    rd = abs(fill - stop) * abs(size)
+    return rd if rd > 0 else None
+
+
+def gross_R(row: dict) -> float | None:
+    """Realized GROSS P&L in R units = gross_pnl_usd / risk_usd; None when unmeasurable.
+
+    hl_fills.gross_pnl_usd is gross of fees (the journal's realized_R is also gross —
+    do not double count). Divide by the initial $ risk to land in R-space."""
+    ru = risk_usd(row)
+    g = _num(row.get("gross_pnl_usd"))
+    if ru is None or g is None:
+        return None
+    return g / ru
+
+
+def fee_R(row: dict, round_trip_bps: float) -> float | None:
+    """Round-trip fee expressed in R = round_trip_bps / stop_bps; None when unmeasurable.
+
+    A cost of ``round_trip_bps`` of price costs that many bps; dividing by the stop
+    distance in bps converts the fee to R. Independent of size — the pure RR
+    arithmetic at the heart of the fee-drag diagnosis."""
+    sb = stop_bps(row)
+    if sb is None or sb <= 0:
+        return None
+    return round_trip_bps / sb
+
+
+def net_R(row: dict, round_trip_bps: float) -> float | None:
+    """Modeled net R at an assumed round-trip cost = gross_R - fee_R(round_trip_bps).
+
+    A counterfactual: what the trade nets in R if round-trip cost were
+    ``round_trip_bps`` (5 realized / 12 gate / 15 live-stress). None when either leg
+    is unmeasurable."""
+    g = gross_R(row)
+    f = fee_R(row, round_trip_bps)
+    if g is None or f is None:
+        return None
+    return g - f
+
+
 def passes_gate(row: dict, scenario: Scenario) -> bool:
     """True when ``row`` survives ``scenario``'s filters. A row that cannot be
     measured for an active threshold is dropped (treated as failing) — a target
@@ -99,6 +166,10 @@ def passes_gate(row: dict, scenario: Scenario) -> bool:
     if scenario.min_rr > 0:
         rr = rr_ratio(row)
         if rr is None or rr < scenario.min_rr:
+            return False
+    if scenario.min_net_r is not None:
+        nr = net_R(row, scenario.round_trip_bps)
+        if nr is None or nr < scenario.min_net_r:
             return False
     return True
 
@@ -122,6 +193,86 @@ def by_setup(rows: list[dict]) -> dict[str, Summary]:
     for r in rows:
         groups.setdefault(str(r.get("setup_id") or "unknown"), []).append(r)
     return {setup: summarize(rs) for setup, rs in groups.items()}
+
+
+# ── R-space aggregation (the red-team gap: replay grades $, the gate optimizes R) ──
+
+
+@dataclass(frozen=True)
+class RSummary:
+    """Kept-set R-space view at one assumed round-trip cost, beside the $ truth."""
+
+    n: int
+    net_usd: float
+    mean_gross_R: float | None
+    mean_fee_R: float | None
+    mean_net_R: float | None
+
+
+def _mean(values: list[float | None]) -> float | None:
+    present = [v for v in values if v is not None]
+    return sum(present) / len(present) if present else None
+
+
+def summarize_r(rows: list[dict], round_trip_bps: float) -> RSummary:
+    """Aggregate the kept set in R-space at ``round_trip_bps`` alongside net $.
+
+    net_usd reuses the realized hl_fills $ (unchanged from ``summarize``); the R
+    columns are the mean per-row gross_R / fee_R / net_R so $ and R sit side by side."""
+    return RSummary(
+        n=len(rows),
+        net_usd=sum(_num(r.get("net_pnl_usd")) or 0.0 for r in rows),
+        mean_gross_R=_mean([gross_R(r) for r in rows]),
+        mean_fee_R=_mean([fee_R(r, round_trip_bps) for r in rows]),
+        mean_net_R=_mean([net_R(r, round_trip_bps) for r in rows]),
+    )
+
+
+# Planned reward:risk buckets — re-confirms the "gross +<1.25R, -≥1.5R" payoff
+# signature (winners small, losers big) by where each trade's planned RR sat.
+_RR_BUCKETS: tuple[tuple[float, float], ...] = (
+    (0.0, 1.0),
+    (1.0, 1.25),
+    (1.25, 1.5),
+    (1.5, 2.0),
+    (2.0, float("inf")),
+)
+
+
+def _rr_bucket_label(lo: float, hi: float) -> str:
+    return f"RR [{lo:.2f}, inf)" if hi == float("inf") else f"RR [{lo:.2f}, {hi:.2f})"
+
+
+def by_rr_bucket(rows: list[dict], round_trip_bps: float) -> dict[str, RSummary]:
+    """Group rows by planned rr_ratio bucket; R-summary per bucket (unmeasurable RR dropped)."""
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        rr = rr_ratio(r)
+        if rr is None:
+            continue
+        for lo, hi in _RR_BUCKETS:
+            if lo <= rr < hi:
+                groups.setdefault(_rr_bucket_label(lo, hi), []).append(r)
+                break
+    return {label: summarize_r(rs, round_trip_bps) for label, rs in groups.items()}
+
+
+def widen_stop_row(row: dict, min_stop_bps: float = 30.0) -> dict:
+    """Return a copy of ``row`` with the stop widened to at least ``min_stop_bps``.
+
+    Models the Phase 2-3 structural wider stops: hold fill_px fixed, move stop out so
+    stop_bps >= min_stop_bps (on the correct side from ``side``). A wider stop lowers
+    fee_R (less fee drag per R). Does NOT re-simulate the trade outcome — that needs a
+    paper soak (the replay's stated caveat). Rows without a measurable stop pass through."""
+    out = dict(row)
+    fill = _num(row.get("fill_px"))
+    sb = stop_bps(row)
+    if fill is None or fill <= 0 or sb is None or sb >= min_stop_bps:
+        return out
+    widened_distance = fill * min_stop_bps / _BPS
+    is_long = str(row.get("side", "")).upper().startswith("L")
+    out["stop_loss_px"] = fill - widened_distance if is_long else fill + widened_distance
+    return out
 
 
 _CSV_FIELDS = [
@@ -175,13 +326,20 @@ def _num(value: object) -> float | None:
 
 
 def default_scenarios(shipped_floor_bps: float, extra_tp1_bps: float | None = None) -> tuple[Scenario, ...]:
-    """The §4 what-if set + the shipped gate's effective floor + an optional custom one."""
+    """The §4 what-if set + the shipped gate's floor + the Phase-0 net_R gates + an optional custom one.
+
+    The net_R scenarios sweep the round-trip cost model (5 realized / 12 gate / 15
+    live-stress) at the same min_net_r >= 0.5 floor — the keystone question: does an
+    R-positive entry filter survive rising fee assumptions?"""
     scenarios = [
         Scenario("baseline (keep all)"),
         Scenario("TP1 >= 15 bips", min_tp1_bps=15.0),
         Scenario("TP1 >= 20 bips", min_tp1_bps=20.0),
         Scenario(f"shipped gate: TP1 >= {shipped_floor_bps:.0f} bips", min_tp1_bps=shipped_floor_bps),
         Scenario("RR >= 1.5", min_rr=1.5),
+        Scenario("net_R >= 0.5 @5bps (realized)", min_net_r=0.5, round_trip_bps=5.0),
+        Scenario("net_R >= 0.5 @12bps (gate)", min_net_r=0.5, round_trip_bps=12.0),
+        Scenario("net_R >= 0.5 @15bps (live-stress)", min_net_r=0.5, round_trip_bps=15.0),
         Scenario("drop trend_continuation", drop_setups=("hl_trend_continuation",)),
     ]
     if extra_tp1_bps is not None:
@@ -224,6 +382,16 @@ def _fmt(s: Summary, total_n: int) -> str:
             f"fees=${s.fees_usd:6.2f}  net=${s.net_usd:+7.2f}  avg=${s.avg_net_usd:+.4f}")
 
 
+def _r(value: float | None) -> str:
+    return "  n/a " if value is None else f"{value:+5.2f}"
+
+
+def _fmt_r(s: RSummary, total_n: int) -> str:
+    pct = (s.n / total_n * 100.0) if total_n else 0.0
+    return (f"n={s.n:4d} ({pct:4.0f}%)  net=${s.net_usd:+7.2f}  "
+            f"grossR={_r(s.mean_gross_R)}  feeR={_r(s.mean_fee_R)}  netR={_r(s.mean_net_R)}")
+
+
 def run(
     db_path: str,
     since_ms: int | None,
@@ -241,6 +409,11 @@ def run(
     print(f"  Closed fills:  {len(rows)}")
     print(f"  Shipped gate floor: {floor:.0f} bips on TP1 (min_ratio × round_trip_bps)")
     print()
+    print("  CAVEAT: proves fee_R/RR arithmetic + gate selectivity on REALIZED fills.")
+    print("  It does NOT prove the win-rate of never-taken structural entries — that")
+    print("  needs a Phase-3 paper soak. fee_R = round_trip_bps / stop_bps (tight stops")
+    print("  carry huge fee drag in R); net_R is GROSS realized R minus that modeled fee.")
+    print()
 
     # Trend row first, so an empty-window day still logs a zero row (like the EOD
     # all-zero snapshot) and the daily timer never silently skips a day.
@@ -255,9 +428,28 @@ def run(
         return
 
     base_n = len(rows)
-    print("── GATE WHAT-IF (kept set net $) ───────────────────────────────────────────")
-    for scenario, summ in run_scenarios(rows, default_scenarios(floor, extra_tp1_bps)):
-        print(f"  {scenario.name:<32s} {_fmt(summ, base_n)}")
+    scenarios = default_scenarios(floor, extra_tp1_bps)
+    print("── GATE WHAT-IF ($ truth | R-space side-by-side) ───────────────────────────")
+    for scenario in scenarios:
+        kept = [r for r in rows if passes_gate(r, scenario)]
+        print(f"  {scenario.name:<32s} {_fmt(summarize(kept), base_n)}")
+        print(f"  {'':<32s} {_fmt_r(summarize_r(kept, scenario.round_trip_bps), base_n)}")
+    print()
+
+    print("── BY PLANNED RR BUCKET (gross +<1.25R / -≥1.5R payoff signature) ───────────")
+    for label, rsumm in by_rr_bucket(rows, round_trip_bps=12.0).items():
+        print(f"  {label:<32s} {_fmt_r(rsumm, base_n)}")
+    print()
+
+    print("── STOP-WIDEN WHAT-IF (stop_bps = max(actual, 30); fee drag falls) ─────────")
+    widened = [widen_stop_row(r, min_stop_bps=30.0) for r in rows]
+    for bps in (5.0, 12.0, 15.0):
+        actual = summarize_r(rows, bps)
+        wide = summarize_r(widened, bps)
+        print(f"  @ {bps:>4.0f}bps  actual: feeR={_r(actual.mean_fee_R)} netR={_r(actual.mean_net_R)}"
+              f"   widened: feeR={_r(wide.mean_fee_R)} netR={_r(wide.mean_net_R)}")
+    print("  (what-if holds fill fixed + moves the stop out; it does NOT re-simulate the")
+    print("   outcome — wider stops change fee_R/gross_R, not the realized win/loss here.)")
     print()
 
     print("── BY SETUP (baseline) ─────────────────────────────────────────────────────")

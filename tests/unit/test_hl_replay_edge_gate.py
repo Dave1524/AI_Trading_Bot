@@ -19,13 +19,21 @@ if _REPO_ROOT not in sys.path:
 from scripts.replay_edge_gate import (  # noqa: E402
     Scenario,
     append_csv,
+    by_rr_bucket,
     by_setup,
+    fee_R,
+    gross_R,
+    net_R,
     passes_gate,
+    risk_usd,
     rr_ratio,
     run_scenarios,
+    stop_bps,
     summarize,
+    summarize_r,
     summary_row,
     tp1_bps,
+    widen_stop_row,
 )
 
 
@@ -161,3 +169,132 @@ class TestSummaryRowAndCsv:
         assert len(lines) == 3                   # header + 2 data rows
         assert lines[1].startswith("t1,")
         assert lines[2].startswith("t2,")
+
+
+# ── Phase 0 R-space instrumentation ───────────────────────────────────────────
+
+
+def _rfill(**overrides) -> dict:
+    """A closed fill with a measurable R leg (size + stop + gross/net $)."""
+    base = {
+        "setup_id": "hl_trend_continuation",
+        "side": "LONG",
+        "size": 1.0,
+        "fill_px": 50_000.0,
+        "stop_loss_px": 49_900.0,   # 100-point stop = 20 bps; risk_usd = 100 * size
+        "target_px": 50_200.0,      # RR 2.0
+        "gross_pnl_usd": 150.0,     # gross_R = 150 / 100 = 1.5
+        "fee_usd": 5.0,
+        "net_pnl_usd": 145.0,
+    }
+    base.update(overrides)
+    return base
+
+
+class TestStopBps:
+    def test_long_distance(self):
+        assert stop_bps(_rfill(fill_px=50_000.0, stop_loss_px=49_900.0)) == pytest.approx(20.0)
+
+    def test_short_distance_is_absolute(self):
+        assert stop_bps(_rfill(fill_px=50_000.0, stop_loss_px=50_100.0)) == pytest.approx(20.0)
+
+    @pytest.mark.parametrize("bad", [{"stop_loss_px": None}, {"fill_px": None}, {"fill_px": 0.0}])
+    def test_unmeasurable_returns_none(self, bad):
+        assert stop_bps(_rfill(**bad)) is None
+
+
+class TestRiskUsd:
+    def test_risk_is_distance_times_size(self):
+        assert risk_usd(_rfill(size=0.5)) == pytest.approx(50.0)   # 100 * 0.5
+
+    def test_zero_distance_returns_none(self):
+        assert risk_usd(_rfill(stop_loss_px=50_000.0)) is None
+
+    def test_missing_size_returns_none(self):
+        assert risk_usd(_rfill(size=None)) is None
+
+
+class TestGrossFeeNetR:
+    def test_gross_r(self):
+        assert gross_R(_rfill(gross_pnl_usd=150.0, size=1.0)) == pytest.approx(1.5)
+
+    def test_fee_r_is_cost_over_stop_bps(self):
+        # round_trip 10 bps / stop 20 bps = 0.5 R of fee drag.
+        assert fee_R(_rfill(), 10.0) == pytest.approx(0.5)
+
+    def test_tight_stop_amplifies_fee_r(self):
+        # Halve the stop (10 bps) -> fee_R doubles at the same cost (the keystone).
+        assert fee_R(_rfill(stop_loss_px=49_950.0), 10.0) == pytest.approx(1.0)
+
+    def test_net_r_is_gross_minus_fee(self):
+        # gross 1.5 - fee 0.5 = 1.0 net R at 10 bps round-trip.
+        assert net_R(_rfill(), 10.0) == pytest.approx(1.0)
+
+    def test_net_r_falls_as_assumed_cost_rises(self):
+        assert net_R(_rfill(), 5.0) > net_R(_rfill(), 15.0)
+
+    @pytest.mark.parametrize("fn", [gross_R, lambda r: fee_R(r, 10.0), lambda r: net_R(r, 10.0)])
+    def test_unmeasurable_returns_none(self, fn):
+        assert fn(_rfill(stop_loss_px=None)) is None
+
+
+class TestNetRScenarioGate:
+    def test_min_net_r_filters_per_round_trip_cost(self):
+        keep = _rfill()                                  # net_R(10) = 1.0
+        drop = _rfill(gross_pnl_usd=30.0)                # gross 0.3, net_R(10) = -0.2
+        s = Scenario("netR", min_net_r=0.5, round_trip_bps=10.0)
+        assert passes_gate(keep, s) is True
+        assert passes_gate(drop, s) is False
+
+    def test_unmeasurable_net_r_is_dropped(self):
+        s = Scenario("netR", min_net_r=0.5, round_trip_bps=10.0)
+        assert passes_gate(_rfill(stop_loss_px=None), s) is False
+
+
+class TestSummarizeR:
+    def test_means_and_net_usd_side_by_side(self):
+        rows = [_rfill(gross_pnl_usd=150.0, net_pnl_usd=145.0),     # gross_R 1.5
+                _rfill(gross_pnl_usd=50.0, net_pnl_usd=45.0)]        # gross_R 0.5
+        s = summarize_r(rows, round_trip_bps=10.0)
+        assert s.n == 2
+        assert s.net_usd == pytest.approx(190.0)                    # the $ truth, unchanged
+        assert s.mean_gross_R == pytest.approx(1.0)                 # (1.5 + 0.5) / 2
+        assert s.mean_fee_R == pytest.approx(0.5)                   # both 20 bps stops
+        assert s.mean_net_R == pytest.approx(0.5)                   # 1.0 - 0.5
+
+    def test_empty_is_zero_no_crash(self):
+        s = summarize_r([], round_trip_bps=10.0)
+        assert s.n == 0 and s.net_usd == 0.0
+        assert s.mean_gross_R is None and s.mean_net_R is None
+
+
+class TestByRrBucket:
+    def test_groups_by_planned_rr(self):
+        rows = [
+            _rfill(target_px=50_200.0, stop_loss_px=49_900.0),   # RR 2.0
+            _rfill(target_px=50_120.0, stop_loss_px=49_900.0),   # RR 1.2
+        ]
+        groups = by_rr_bucket(rows, round_trip_bps=10.0)
+        assert groups["RR [2.00, inf)"].n == 1
+        assert groups["RR [1.00, 1.25)"].n == 1
+
+    def test_unmeasurable_rr_dropped(self):
+        assert by_rr_bucket([_rfill(stop_loss_px=None)], round_trip_bps=10.0) == {}
+
+
+class TestWidenStopRow:
+    def test_widens_tight_stop_and_cuts_fee_r(self):
+        tight = _rfill(fill_px=50_000.0, stop_loss_px=49_950.0)   # 10 bps
+        wide = widen_stop_row(tight, min_stop_bps=30.0)
+        assert stop_bps(wide) == pytest.approx(30.0)
+        assert wide["stop_loss_px"] == pytest.approx(49_850.0)    # LONG: stop moves down
+        assert fee_R(wide, 10.0) < fee_R(tight, 10.0)             # wider stop -> less fee drag
+
+    def test_short_side_moves_stop_up(self):
+        tight = _rfill(side="SHORT", fill_px=50_000.0, stop_loss_px=50_050.0)  # 10 bps
+        wide = widen_stop_row(tight, min_stop_bps=30.0)
+        assert wide["stop_loss_px"] == pytest.approx(50_150.0)
+
+    def test_already_wide_is_untouched(self):
+        wide_enough = _rfill(stop_loss_px=49_800.0)              # 40 bps >= 30
+        assert widen_stop_row(wide_enough, min_stop_bps=30.0)["stop_loss_px"] == pytest.approx(49_800.0)

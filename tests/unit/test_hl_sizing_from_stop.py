@@ -79,6 +79,50 @@ class TestFixedFractional:
 
 
 # ---------------------------------------------------------------------------
+# Phase 0 — max_leverage notional cap (MULTIPLE of capital) supersedes the fraction
+# ---------------------------------------------------------------------------
+
+
+class TestMaxLeverageCap:
+    """HL Phase 0: ``max_leverage`` (3x) is the notional cap; a tight stop is
+    leverage-capped, a structural stop lets the fixed-fractional 1% risk bind.
+    Callers without ``max_leverage`` (Polymarket/Kelly) keep the fraction semantics
+    proven by the tests above.
+    """
+
+    def test_leverage_cap_binds_on_tight_stop(self):
+        # raw = (10_000*0.01)/62.5 = 1.6u; cap = (10_000*3.0)/50_000 = 0.6u -> cap binds.
+        sig = _Signal(50_000.0)
+        size = compute_size_from_stop(
+            sig, 10_000.0, 62.5, {"risk_per_trade_pct": 0.01, "max_leverage": 3.0}
+        )
+        assert size == pytest.approx(0.6)
+        assert size * 50_000.0 == pytest.approx(30_000.0)  # 3x notional
+
+    def test_risk_binds_on_structural_stop(self):
+        # 40 bps stop: raw = 0.5u < cap 0.6u -> risk-based binds at exactly 1%.
+        sig = _Signal(50_000.0)
+        size = compute_size_from_stop(
+            sig, 10_000.0, 200.0, {"risk_per_trade_pct": 0.01, "max_leverage": 3.0}
+        )
+        assert size == pytest.approx(0.5)
+        assert 200.0 * size == pytest.approx(100.0)        # 1.0% of capital
+
+    def test_max_leverage_supersedes_max_position_pct(self):
+        sig = _Signal(50_000.0)
+        cfg = {"risk_per_trade_pct": 0.01, "max_leverage": 3.0, "max_position_pct": 0.003}
+        size = compute_size_from_stop(sig, 10_000.0, 62.5, cfg)
+        assert size == pytest.approx(0.6)                  # 3x, not the 0.0006u fraction
+
+    def test_absent_or_zero_leverage_falls_back_to_fraction(self):
+        sig = _Signal(100.0)
+        absent = compute_size_from_stop(sig, 10_000.0, 0.02, {"max_position_pct": 0.003})
+        zero = compute_size_from_stop(sig, 10_000.0, 0.02, {"max_position_pct": 0.003, "max_leverage": 0})
+        assert absent == pytest.approx(0.3)
+        assert zero == pytest.approx(0.3)                  # 0 leverage ignored, fraction governs
+
+
+# ---------------------------------------------------------------------------
 # VOLATILE regime — 0.5x risk halving applied BEFORE the cap
 # ---------------------------------------------------------------------------
 

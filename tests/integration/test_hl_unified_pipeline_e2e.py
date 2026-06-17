@@ -49,8 +49,11 @@ def _hl_config() -> HLConfig:
 def _risk_config() -> dict:
     return {
         "daily_loss_cap_pct": 0.03,
-        "max_position_pct": 0.05,
-        "max_total_exposure_pct": 0.20,
+        # Phase 0 re-cohered cap stack (leverage multiples of capital): a genuinely
+        # risk-based 1%/3x position is ~$30k notional, which the old 0.05/0.20
+        # backstops would reject downstream. See test_hl_phase0_sizing.py.
+        "max_position_pct": 3.0,
+        "max_total_exposure_pct": 6.0,
         "cooldown_sec": 300,
         "max_consecutive_rejects": 5,
         "max_slippage_breaches_in_window": 3,

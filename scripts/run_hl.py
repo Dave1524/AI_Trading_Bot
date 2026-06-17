@@ -27,8 +27,12 @@ from venues.hyperliquid.meta import load_meta
 _DEFAULT_RISK_CONFIG = {
     "daily_loss_cap_pct": 0.03,
     "session_drawdown_pause_pct": 0.02,
-    "max_position_pct": 0.05,
-    "max_total_exposure_pct": 0.20,
+    # Phase 0 cap-stack re-cohere — keep in sync with DEFAULT_HL_RISK_CONFIG. These are
+    # leverage MULTIPLES of capital now (coherent with hyperliquid.exits.sizing.max_leverage=3.0):
+    # a 1%-risk / 3x position is up to ~3x capital, which the OLD 0.05 / 0.20 backstops
+    # would reject downstream. %-based daily/session caps scale but now bite (~3 full losses = halt).
+    "max_position_pct": 3.0,
+    "max_total_exposure_pct": 6.0,
     "position_size_anomaly_multiplier": 3.0,
     "position_size_anomaly_window": 50,
     "cooldown_sec": 300,
