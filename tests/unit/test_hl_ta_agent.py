@@ -864,7 +864,7 @@ class TestM1ZeroKernelProperty:
     """
 
     def test_all_four_strategies_enabled_by_default(self, global_config):
-        """The default run_hl config enables all M1 strategies (now six with #49)."""
+        """The default run_hl config enables all M1 strategies (now seven with Phase 2)."""
         import strategy.plugins  # noqa: F401 — ensures registry is populated
         from scripts.run_hl import _DEFAULT_STRATEGY_CONFIG  # type: ignore[import]
 
@@ -872,6 +872,7 @@ class TestM1ZeroKernelProperty:
         assert set(enabled) == {
             "hl_trend_continuation",
             "hl_mean_reversion",
+            "hl_range_reversion",
             "hl_breakout",
             "hl_v_reversal",
             "hl_abrupte_ontsnapping",

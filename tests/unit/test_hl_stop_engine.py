@@ -98,29 +98,31 @@ class TestComputeStopPlan:
     def test_entry_px_negative_returns_none(self):
         assert compute_stop_plan(-1.0, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg()) is None
 
-    def test_structure_override_tighter(self):
-        # LONG entry=100, atr=2, k=2.5 -> atr stop dist=5.0, atr stop=95.0
-        # key_level=98 (support 2 below entry, INSIDE the 5-wide band) -> structure tighter
-        feats = {"atr_1m": ATR, "key_level": 98.0}
+    def test_structure_tighter_than_atr_keeps_atr(self):
+        # Phase 1 (HL structural-R): Level-2 takes structure ONLY when WIDER than ATR.
+        # LONG entry=100, atr=2, k=2.5 -> atr stop dist=5.0, atr stop=95.0.
+        # range_key_lower=98 (support 2 below entry, INSIDE the 5-wide band) is TIGHTER
+        # -> ignored (a tighter stop would size the position larger). ATR stands.
+        feats = {"atr_1m": ATR, "range_key_lower": 98.0}
+        plan = compute_stop_plan(ENTRY, "LONG", feats, _regime("TRENDING"), _cfg())
+        assert plan is not None
+        assert plan.basis == "atr"
+        assert plan.stop_px == pytest.approx(ENTRY - 2.5 * ATR)  # 95.0 ATR stop retained
+
+    def test_structure_wider_than_atr_uses_structure(self):
+        # range_key_lower=90 (10 below entry, OUTSIDE the 5-wide band) is WIDER ->
+        # Level-2 structure: stop a buffer BELOW 90 (90*(1-0.001)=89.91).
+        feats = {"atr_1m": ATR, "range_key_lower": 90.0}
         plan = compute_stop_plan(ENTRY, "LONG", feats, _regime("TRENDING"), _cfg())
         assert plan is not None
         assert plan.basis == "structure"
-        assert plan.stop_px == pytest.approx(98.0 * (1 - 0.001))  # 97.902 — beyond key_level
-        assert plan.stop_px < 98.0
-        assert plan.stop_distance == pytest.approx(abs(ENTRY - 98.0 * (1 - 0.001)))
+        assert plan.stop_px == pytest.approx(90.0 * (1 - 0.001))  # 89.91 — beyond the level
+        assert plan.stop_distance > 2.5 * ATR  # wider than the bare ATR stop
 
-    def test_structure_override_wider(self):
-        # key_level=90 (10 below entry, OUTSIDE the 5-wide band) -> atr tighter -> hybrid
-        feats = {"atr_1m": ATR, "key_level": 90.0}
-        plan = compute_stop_plan(ENTRY, "LONG", feats, _regime("TRENDING"), _cfg())
-        assert plan is not None
-        assert plan.basis == "hybrid"
-        assert plan.stop_px == pytest.approx(ENTRY - 2.5 * ATR)  # 95.0 atr stop retained
-
-    def test_no_key_level_is_atr_basis(self):
+    def test_no_range_levels_is_atr_basis(self):
         for token in ("TRENDING", "RANGE", "VOLATILE"):
             plan = compute_stop_plan(
-                ENTRY, "LONG", {"atr_1m": ATR, "key_level": 0.0}, _regime(token), _cfg()
+                ENTRY, "LONG", {"atr_1m": ATR}, _regime(token), _cfg()
             )
             assert plan is not None
             assert plan.basis == "atr"
@@ -130,8 +132,8 @@ class TestComputeStopPlan:
         [
             ("LONG", "TRENDING", {"atr_1m": ATR}),
             ("SHORT", "RANGE", {"atr_1m": ATR}),
-            ("LONG", "VOLATILE", {"atr_1m": ATR, "key_level": 98.0}),
-            ("SHORT", "TRENDING", {"atr_1m": ATR, "key_level": 102.0}),
+            ("LONG", "VOLATILE", {"atr_1m": ATR, "range_key_lower": 90.0}),
+            ("SHORT", "TRENDING", {"atr_1m": ATR, "range_key_upper": 112.0}),
         ],
     )
     def test_stop_distance_positive(self, side, token, feats):
@@ -144,9 +146,9 @@ class TestComputeStopPlan:
         plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime(token), _cfg())
         assert plan is not None
         assert plan.stop_px < ENTRY
-        # structure variant stays below entry too
+        # Level-2 structure variant (wider) stays below entry too
         struct = compute_stop_plan(
-            ENTRY, "LONG", {"atr_1m": ATR, "key_level": 98.0}, _regime(token), _cfg()
+            ENTRY, "LONG", {"atr_1m": ATR, "range_key_lower": 88.0}, _regime(token), _cfg()
         )
         assert struct is not None
         assert struct.stop_px < ENTRY
@@ -157,7 +159,7 @@ class TestComputeStopPlan:
         assert plan is not None
         assert plan.stop_px > ENTRY
         struct = compute_stop_plan(
-            ENTRY, "SHORT", {"atr_1m": ATR, "key_level": 102.0}, _regime(token), _cfg()
+            ENTRY, "SHORT", {"atr_1m": ATR, "range_key_upper": 112.0}, _regime(token), _cfg()
         )
         assert struct is not None
         assert struct.stop_px > ENTRY

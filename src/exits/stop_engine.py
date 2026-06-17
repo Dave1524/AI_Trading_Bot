@@ -33,6 +33,12 @@ _DEFAULT_K_TREND = 2.5
 _DEFAULT_K_RANGE = 1.5
 _DEFAULT_K_VOLATILE = 3.0
 _DEFAULT_STRUCTURE_BUFFER_PCT = 0.001
+_DEFAULT_STRUCTURE_ANCHOR = True
+# Which published range level anchors the structural stop: "key" = the inner key
+# level (range_key_lower for LONG / range_key_upper for SHORT, DoopieCash Level-2
+# at the level the crowd parks at); "extreme" = the range edge (range_low /
+# range_high).
+_DEFAULT_STRUCTURE_LEVEL = "key"
 _DEFAULT_ATR_KEY = "atr_1m"
 # Minimum stop distance as a fraction of entry (10 bps). Floors the ATR distance so a
 # warmup or too-fine ATR can't place the stop inside the noise band (Bug 3 / SPEC-009 S3).
@@ -40,7 +46,6 @@ _DEFAULT_MIN_ATR_PCT = 0.0010
 
 _BASIS_ATR = "atr"
 _BASIS_STRUCTURE = "structure"
-_BASIS_HYBRID = "hybrid"
 
 
 @dataclass
@@ -50,7 +55,7 @@ class StopPlan:
     stop_px: float            # absolute price level of the stop
     stop_distance: float      # abs(entry_px - stop_px) in price units
     k_used: float             # ATR multiplier actually applied
-    basis: str                # "atr" | "structure" | "hybrid"
+    basis: str                # "atr" | "structure" (Level-2 range structure)
     regime: str               # "TRENDING" | "RANGE" | "VOLATILE" | "unknown"
     reduce_size_signal: bool  # True when regime == VOLATILE -> Story 03/05 reduces size
 
@@ -185,24 +190,63 @@ def _apply_structure_override(
     features: dict[str, Any],
     config: dict[str, Any],
 ) -> tuple[str, float, float]:
-    """Prefer a structure stop when it sits tighter than the ATR stop.
+    """Prefer a Level-2 structural stop when it is WIDER than the bare ATR stop.
 
-    No structure level (key_level <= 0) -> pure ATR. Structure inside the ATR
-    band -> place the stop buffer_pct beyond key_level. Structure wider than the
-    ATR stop -> keep the ATR stop but mark the basis hybrid (structure noted).
+    DoopieCash Level-2 (``Docs/Reference/DoopieCash-Method.md`` §3.2): the stop
+    sits one buffer BEYOND the relevant published range level — support
+    (``range_key_lower``/``range_low``) below a LONG, resistance
+    (``range_key_upper``/``range_high``) above a SHORT — so the Level-1 stop-hunt
+    wick that pierces the obvious level cannot reach it. It is chosen ONLY when
+    that places the stop FARTHER from entry than the floored ``k*ATR`` stop;
+    structure that is tighter is ignored (a tighter stop sizes the position
+    LARGER via stop-derived sizing — the one direction that loosens risk).
+
+    Failure-safe: ``structure_anchor`` off, or absent/None/degenerate range levels
+    (warmup), or a non-positive level -> the unchanged ATR stop.
     """
-    key_level = float(features.get("key_level") or 0.0)
-    if key_level <= 0:
+    if not bool(config.get("structure_anchor", _DEFAULT_STRUCTURE_ANCHOR)):
+        return _BASIS_ATR, atr_stop_px, atr_distance
+
+    level = _structure_level(side, features, config)
+    if level is None or level <= 0:
         return _BASIS_ATR, atr_stop_px, atr_distance
 
     buffer_pct = float(config.get("structure_buffer_pct", _DEFAULT_STRUCTURE_BUFFER_PCT))
-    structure_px = _structure_stop_px(key_level, side, buffer_pct)
+    structure_px = _structure_stop_px(level, side, buffer_pct)
     structure_distance = abs(entry_px - structure_px)
-    if structure_distance < atr_distance:
+    # Level-2: take structure ONLY when it is WIDER than the (floored) ATR stop.
+    # Never tighter — the ATR distance is already floored at min_atr_pct, so the
+    # chosen stop can never sit inside the noise band or size the position up.
+    if structure_distance > atr_distance:
         return _BASIS_STRUCTURE, structure_px, structure_distance
-    return _BASIS_HYBRID, atr_stop_px, atr_distance
+    return _BASIS_ATR, atr_stop_px, atr_distance
 
 
-def _structure_stop_px(key_level: float, side: str, buffer_pct: float) -> float:
-    """Place the stop buffer_pct beyond key_level in the loss direction."""
-    return key_level * (1 - buffer_pct) if _is_long(side) else key_level * (1 + buffer_pct)
+def _structure_level(
+    side: str, features: dict[str, Any], config: dict[str, Any]
+) -> float | None:
+    """The published range level that anchors the structural stop for this side.
+
+    LONG reads support below (``range_key_lower`` / ``range_low``); SHORT reads
+    resistance above (``range_key_upper`` / ``range_high``). ``structure_level``
+    selects the inner key level ("key", default) or the range extreme ("extreme").
+    Returns None when the chosen key is absent or None (warmup) — NOTE the snapshot
+    keys are ``range_key_*`` (NOT the ``RangeLevels`` dataclass ``key_*`` fields).
+    """
+    which = str(config.get("structure_level", _DEFAULT_STRUCTURE_LEVEL)).strip().lower()
+    if _is_long(side):
+        key = "range_low" if which == "extreme" else "range_key_lower"
+    else:
+        key = "range_high" if which == "extreme" else "range_key_upper"
+    raw = features.get(key)
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _structure_stop_px(level: float, side: str, buffer_pct: float) -> float:
+    """Place the stop buffer_pct beyond ``level`` in the loss direction (Level-2)."""
+    return level * (1 - buffer_pct) if _is_long(side) else level * (1 + buffer_pct)

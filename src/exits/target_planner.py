@@ -41,6 +41,21 @@ _FUNDING_PERIODS_PER_DAY = 8.0  # features funding_rate is the 8h rate (SPEC-009
 _DEFAULT_MIN_R = 1.5
 _DEFAULT_MIN_R_RANGE = 2.0
 _DEFAULT_MIN_NET_R = 0.5
+_DEFAULT_STRUCTURE_TARGET = True
+
+_BASIS_ARITHMETIC = "arithmetic"
+_BASIS_STRUCTURE = "structure"
+
+# Published snapshot keys for the structural range levels (DoopieCash "5 levels").
+# A target is the nearest of these in the profit direction that clears min_net_r.
+# Order is unimportant — selection sorts by distance.
+_STRUCTURE_TARGET_KEYS = (
+    "range_mid",
+    "range_key_upper",
+    "range_key_lower",
+    "range_high",
+    "range_low",
+)
 _DEFAULT_K_TRAIL = 3.0
 _DEFAULT_PARTIAL_TRENDING = 0.0
 _DEFAULT_PARTIAL_RANGE = 0.5
@@ -72,6 +87,10 @@ class TargetPlan:
     # fractions are of the INITIAL position size (runner fraction excluded).
     targets_px: tuple[float, ...] = ()
     tranche_fractions: tuple[float, ...] = ()
+    # Phase 1 (HL structural-R): "arithmetic" = net_target_1_px is the min_r/min_r_range
+    # floor minus costs (warmup / no structural level qualifies); "structure" = it is the
+    # nearest published range level in the profit direction that still clears min_net_r.
+    target_basis: str = "arithmetic"
 
 
 def compute_target_plan(
@@ -121,11 +140,29 @@ def _build_plan(
     r_dist = stop_plan.stop_distance
     gross_r = _gross_target_r(regime, config)
     cost_r = _cost_r(entry_px, r_dist, features, config)
-    net_r = gross_r - cost_r
-    if net_r < _min_net_r(config):
-        return None
+    arith_net_r = gross_r - cost_r
 
-    return _assemble(regime, entry_px, side, r_dist, gross_r, net_r, cost_r, config, tp_split)
+    # Phase 1: prefer the nearest structural level in the profit direction that
+    # clears min_net_r after costs (the dollar lever — aim at a real level rather
+    # than an arithmetic multiple price never reaches). Demote arithmetic to the
+    # fallback when no level qualifies / warmup.
+    structural = _structural_net_target(entry_px, side, r_dist, cost_r, features, config)
+    if structural is not None:
+        struct_px, struct_net_r = structural
+        return _assemble(
+            regime, entry_px, side, r_dist, struct_px, struct_net_r, cost_r,
+            gross_r, _BASIS_STRUCTURE, config, tp_split,
+        )
+
+    # Arithmetic fallback: the min_r/min_r_range floor minus costs must itself
+    # clear the net-of-costs expectancy gate, else no trade.
+    if arith_net_r < _min_net_r(config):
+        return None
+    arith_px = _target_px(entry_px, side, r_dist, arith_net_r)
+    return _assemble(
+        regime, entry_px, side, r_dist, arith_px, arith_net_r, cost_r,
+        gross_r, _BASIS_ARITHMETIC, config, tp_split,
+    )
 
 
 def _assemble(
@@ -133,15 +170,19 @@ def _assemble(
     entry_px: float,
     side: str,
     r_dist: float,
-    gross_r: float,
+    net_target_1_px: float,
     net_r: float,
     cost_r: float,
+    gross_r: float,
+    target_basis: str,
     config: dict[str, Any],
     tp_split: TPSplitPolicy | None,
 ) -> TargetPlan:
-    net_target_1_px = _target_px(entry_px, side, r_dist, net_r)
     return TargetPlan(
         regime=regime,
+        # gross_target_1_px stays the ARITHMETIC min-R floor target (entry ± gross_r
+        # × stop_distance): the reference the cost screen + downstream R accounting
+        # are framed in, independent of whether the live first target is structural.
         gross_target_1_px=_target_px(entry_px, side, r_dist, gross_r),
         net_target_1_px=net_target_1_px,
         trailing_atr_multiplier=_trailing_multiplier(regime, config),
@@ -153,6 +194,7 @@ def _assemble(
         cost_deduction_r=cost_r,
         targets_px=_ladder_px(entry_px, side, net_target_1_px, tp_split),
         tranche_fractions=tp_split.priced_fractions if tp_split else (),
+        target_basis=target_basis,
     )
 
 
@@ -210,6 +252,55 @@ def _gross_target_r(regime: str, config: dict[str, Any]) -> float:
 
 def _min_net_r(config: dict[str, Any]) -> float:
     return float(config.get("min_net_r", _DEFAULT_MIN_NET_R))
+
+
+def _structural_net_target(
+    entry_px: float,
+    side: str,
+    r_dist: float,
+    cost_r: float,
+    features: dict[str, Any],
+    config: dict[str, Any],
+) -> tuple[float, float] | None:
+    """The nearest published structural level in the profit direction that clears
+    ``min_net_r`` after costs — returns ``(target_px, net_r)`` or None.
+
+    DoopieCash "target the next level" (§4.3): aim at a real level instead of an
+    arithmetic multiple price never reaches. ``net_r = distance/r_dist − cost_r``
+    (the cost is the stop-derived round-trip already computed by ``_cost_r``;
+    size cancels, so R is pure price geometry). Failure-safe: ``structure_target``
+    off, no level on the profit side, or none clearing the floor -> None (the
+    caller uses the arithmetic floor / no-trade fallback). Warmup levels are None
+    and excluded.
+    """
+    if not bool(config.get("structure_target", _DEFAULT_STRUCTURE_TARGET)):
+        return None
+    if r_dist <= 0:
+        return None
+    min_net_r = _min_net_r(config)
+    long = _is_long(side)
+    best: tuple[float, float] | None = None  # (distance, target_px)
+    for key in _STRUCTURE_TARGET_KEYS:
+        raw = features.get(key)
+        if raw is None:
+            continue
+        try:
+            level = float(raw)
+        except (TypeError, ValueError):
+            continue
+        distance = (level - entry_px) if long else (entry_px - level)
+        if distance <= 0:  # level on the wrong side of entry (or at entry)
+            continue
+        net_r = (distance / r_dist) - cost_r
+        if net_r < min_net_r:
+            continue
+        if best is None or distance < best[0]:
+            best = (distance, level)
+    if best is None:
+        return None
+    target_px = best[1]
+    net_r = (best[0] / r_dist) - cost_r
+    return target_px, net_r
 
 
 def _trailing_multiplier(regime: str, config: dict[str, Any]) -> float | None:

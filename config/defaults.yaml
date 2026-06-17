@@ -258,7 +258,15 @@ hyperliquid:
       k_atr_trend: 2.5          # [VERIFY] wider stop lets trend winners run (Chandelier spirit)
       k_atr_range: 1.5          # [VERIFY] tighter mean-reversion stop; also unknown-regime fallback
       k_atr_volatile: 3.0       # [VERIFY] wider to survive noise; signals size reduction (Story 03/05)
-      structure_buffer_pct: 0.001  # place structure stop 0.1% beyond key_level
+      # Phase 1 (HL structural-R) — DoopieCash Level-2 structural stop. Reads the PUBLISHED
+      # range levels (range_key_lower/range_low for LONG, range_key_upper/range_high for SHORT;
+      # the snapshot keys are range_key_*, NOT the dataclass key_*). The stop sits one
+      # structure_buffer_pct BEYOND the level and is preferred ONLY when WIDER than the bare
+      # k*ATR stop — never tighter (a tighter stop sizes the position larger). Warmup / absent
+      # range levels -> pure ATR (failure-safe). Set structure_anchor=false to A/B back to ATR-only.
+      structure_anchor: true    # toggle the Level-2 structural stop (default on)
+      structure_level: "key"    # which level: "key" (inner range_key_*, the crowd stop) | "extreme" (range_low/high)
+      structure_buffer_pct: 0.001  # place the structural stop 0.1% BEYOND the chosen level (Level-2)
       atr_key: "atr_1m"         # feature-snapshot ATR key (atr_1m | atr_5m | atr_15m)
       min_atr_pct: 0.0010       # floor: stop distance >= 0.10% of entry (10 bps) so a warmup/too-fine ATR can't place a sub-noise stop (Bug 3). Operator alt: set atr_key=atr_5m for a coarser base.
     sizing:                     # SPEC-009 S4.3 fractional-Kelly CAP + Phase 0 risk-based sizing keystone
@@ -275,9 +283,17 @@ hyperliquid:
       fractional_kelly_fraction: 0.25  # quarter-Kelly default (0.25-0.5); applied as a ceiling only
       kelly_min_trades: 100            # min trades before the learner may enable Kelly [VERIFY]
     target_planner:             # SPEC-009 S5/S5.1/S5.2/S5.3/S7 — net-of-costs take-profit targets
-      min_r: 1.5                # minimum-R target FLOOR (not a goal); also TRENDING floor
-      min_r_range: 2.0          # wider fixed-R floor for RANGE setups
-      min_net_r: 0.5            # net-of-costs gate (REPLACES the 2:1 reward:risk rule)
+      # Phase 1 (HL structural-R) — reachable structural target. When the published range
+      # levels are present, net_target_1_px is the NEAREST structural level in the profit
+      # direction (range_mid / range_key_* / range_high|low) that still clears min_net_r after
+      # costs — aim at a REAL level instead of an arithmetic multiple price never reaches
+      # (the diagnosis's target_hit ≈ 0). The arithmetic min_r/min_r_range floor is the
+      # FALLBACK (warmup / no level qualifies). min_net_r stays the hard cost floor.
+      # Set structure_target=false to A/B back to the arithmetic-only target.
+      structure_target: true    # toggle the reachable structural target (default on)
+      min_r: 1.5                # minimum-R target FLOOR (not a goal); also TRENDING floor (arithmetic fallback)
+      min_r_range: 2.0          # wider fixed-R floor for RANGE setups (arithmetic fallback)
+      min_net_r: 0.5            # net-of-costs gate (REPLACES the 2:1 reward:risk rule); the structural target must clear it too
       k_trail: 3.0              # Chandelier ATR multiplier for TRENDING trail [VERIFY 3.0]
       n_trail: 22               # Chandelier lookback (bars); active mgmt is Story 06 [VERIFY 22]
       partial_size_pct_trending: 0.0   # let trend winners run (no partial)

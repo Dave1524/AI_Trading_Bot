@@ -14,6 +14,14 @@ operates on plain row dicts so it is unit-tested without a database. The I/O she
 ``hl_fills`` (the authoritative $ source — ``net_pnl_usd``; ``realized_R`` in the journal
 is GROSS of fees) and prints the §4 what-if table plus a by-setup breakdown.
 
+Phase 1 (HL structural-R) adds per-fill ``captured_bps`` (realized fill->exit move),
+``stop_bps``, and ``structural_target_distance_bps`` (realized target vs the arithmetic
+``min_r`` × stop multiple). REALIZED-FILL CAVEAT: these grade trades that WERE taken — the
+closer-target geometry and fee_R collapse show up directly, but the FILL RATE of the
+never-taken structural exits cannot be simulated here (a trade the new target would have
+caught but the old one missed has no counterfactual row). That requires a paper soak; this
+replay only confirms the geometry and the dollar arithmetic on the realized book.
+
 Usage:
     python scripts/replay_edge_gate.py [--db data/hl_trading.db]
                                        [--since-ms 1781481600000]
@@ -103,6 +111,51 @@ def stop_bps(row: dict) -> float | None:
     if fill is None or stop is None or fill <= 0:
         return None
     return abs(fill - stop) / fill * _BPS
+
+
+def captured_bps(row: dict) -> float | None:
+    """REALIZED move captured fill -> exit, in bps, sign-adjusted by side.
+
+    Positive = favorable (LONG exited above fill / SHORT below). This is the
+    Phase-1 dollar-lever proof on realized fills: did the structural target raise
+    the gross bps captured per trade toward / over the ~5 bps round-trip fee?
+    None when ``fill_px``/``exit_px`` are missing. CAVEAT: this is the move on
+    trades that WERE taken; it cannot show the fill rate of never-taken structural
+    exits — that needs a paper soak (see header)."""
+    fill = _num(row.get("fill_px"))
+    exit_px = _num(row.get("exit_px"))
+    if fill is None or exit_px is None or fill <= 0:
+        return None
+    move = (exit_px - fill) if str(row.get("side", "")).upper().startswith("L") else (fill - exit_px)
+    return move / fill * _BPS
+
+
+def arithmetic_target_bps(row: dict, min_r: float = 1.5) -> float | None:
+    """The ARITHMETIC target distance (``min_r`` × stop) in bps — the pre-Phase-1
+    target geometry, for the structure-vs-arithmetic comparison.
+
+    None when the stop leg is unmeasurable. Note this is the modeled arithmetic
+    target, not a realized fill — it reconstructs what the old planner would have
+    aimed at given this fill's stop distance."""
+    sb = stop_bps(row)
+    if sb is None:
+        return None
+    return min_r * sb
+
+
+def structural_target_distance_bps(row: dict, min_r: float = 1.5) -> float | None:
+    """Realized (structural) target distance minus the arithmetic one, in bps.
+
+    Negative => the realized target sat CLOSER than the arithmetic ``min_r`` × stop
+    multiple — the reachable-target geometry Phase 1 introduces (aim at a real
+    level price can reach rather than an overshooting multiple). Uses the row's
+    ``target_px`` (the realized/placed first target) as the structural leg. None
+    when either leg is unmeasurable."""
+    structural = tp1_bps(row)
+    arithmetic = arithmetic_target_bps(row, min_r)
+    if structural is None or arithmetic is None:
+        return None
+    return structural - arithmetic
 
 
 def risk_usd(row: dict) -> float | None:
@@ -450,6 +503,15 @@ def run(
               f"   widened: feeR={_r(wide.mean_fee_R)} netR={_r(wide.mean_net_R)}")
     print("  (what-if holds fill fixed + moves the stop out; it does NOT re-simulate the")
     print("   outcome — wider stops change fee_R/gross_R, not the realized win/loss here.)")
+    print()
+
+    print("── PHASE-1 GEOMETRY (realized fills — see header caveat) ───────────────────")
+    cap = _mean([captured_bps(r) for r in rows])
+    sb = _mean([stop_bps(r) for r in rows])
+    sd = _mean([structural_target_distance_bps(r) for r in rows])
+    print(f"  mean captured_bps:                  {_r(cap)}  (vs ~5.0 bps round-trip fee)")
+    print(f"  mean stop_bps:                      {_r(sb)}  (R denominator; wider = less fee drag)")
+    print(f"  mean (structural − arithmetic) tgt: {_r(sd)} bps  (negative = closer/reachable target)")
     print()
 
     print("── BY SETUP (baseline) ─────────────────────────────────────────────────────")

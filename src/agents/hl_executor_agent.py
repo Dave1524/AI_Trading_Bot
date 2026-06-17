@@ -1634,6 +1634,15 @@ class HLExecutorAgent(BaseAgent):
                 "accounting_source": "estimated",
                 "fee_token": "USDC",
                 "liquidity_role": "taker",
+                # Phase 1 (HL structural-R) attribution: how the live stop/target
+                # were derived, so the paper soak can split structure vs atr/
+                # arithmetic. "" when no context (legacy / warmup fallback).
+                "stop_basis": (
+                    pre_trade_context.stop_basis if pre_trade_context is not None else ""
+                ),
+                "target_basis": (
+                    pre_trade_context.target_basis if pre_trade_context is not None else ""
+                ),
             }
             if pre_trade_context is not None:
                 fill_dict["pre_trade_context"] = pre_trade_context.to_json()

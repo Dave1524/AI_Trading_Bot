@@ -1,0 +1,226 @@
+"""Range Reversion — structural range-extreme fade to mid (Phase 2, structural-R program).
+
+DoopieCash §5.2: "longs enter below the no-trade zone, as close to the range line
+as possible." The no-trade-zone veto (snag #50) leaves the good extremes open —
+LONG when range_pct < 0.40 (near support), SHORT when range_pct > 0.60 (near
+resistance) — but no live strategy systematically enters there. This plugin fills
+that gap.
+
+Entry model:
+  1. Range extreme:     LONG when range_pct <= range_reversion_long_max (0.20);
+                        SHORT when range_pct >= range_reversion_short_min (0.80).
+  2. Falling-knife gate: l2_imbalance confirms the fade direction (strict > imbalance_min
+                        for LONG; strict < -imbalance_min for SHORT). Missing l2_imbalance
+                        → None (no confirmation possible, fail-safe).
+  3. Warmup guard:      range_pct / range_low / range_high are None until the feature
+                        engine has closed range_min_bars 1m bars → return None.
+  4. Volatility lockout: mandatory RegimeFilter.volatility_lockout, checked first.
+
+Stop & target hints (Phase-1 structural-R convention):
+  stop_px = Level-2 beyond the extreme in the loss direction:
+      LONG:  range_low  * (1 - stop_buffer_bps / 10_000)
+      SHORT: range_high * (1 + stop_buffer_bps / 10_000)
+  targets[0] = range_mid (the planner's TP1 structural path; risk agent validates).
+
+The risk agent's apply_stop_hint validates side + min_atr_pct floor: a too-tight
+hint is rejected and the ATR plan stands (structure can only WIDEN the stop, never
+tighten it). This is enforced downstream, not here.
+
+Family: reversion (shares the 2.0R family heat cap with hl_mean_reversion).
+Valid regimes: RANGE only (via StrategyMeta.valid_regimes). Admitted cold-start via
+the allocator's regime_rules["unknown"] fallback — see registration site 4.
+
+Self-veto proof (coupling with hl_no_trade_zone defaults):
+  LONG fires at range_pct <= 0.20; veto allows LONG when range_pct < 0.40.
+  SHORT fires at range_pct >= 0.80; veto allows SHORT when range_pct > 0.60.
+  No overlap → no self-veto. See test_coupling_guard_* tests.
+
+Documented gap (DoopieCash "afwijzing" / rejection wick): a bar that pierces below
+range_low intrabar but closes inside the range is a stronger confirmation. That needs
+intrabar high/low vs close which the snapshot does not expose per-bar today. Left as
+a follow-up exactly like abrupte_ontsnapping's "void-retest zone" gap.
+"""
+
+from __future__ import annotations
+
+from domain.types import Side
+from strategy.base import BaseStrategy, ConditionStatus, Signal
+from strategy.meta import StrategyMeta
+from strategy.regime_classifier import REGIME_RANGE
+from strategy.regimes import RegimeFilter
+from strategy.registry import register
+
+SETUP_ID = "hl_range_reversion"
+
+_BPS = 10_000.0  # 1 bps = price × 1 / 10_000
+
+_META = StrategyMeta(
+    setup_id=SETUP_ID,
+    display_name="Range Reversion (extreme fade to mid)",
+    family="reversion",
+    # RANGE-extreme fade: enter support/resistance extremes and target range_mid.
+    # The allocator's regime_rules["unknown"] fallback (cold start) admits it
+    # without listing RANGE here — see registration site 4 in run_hl.py.
+    valid_regimes=(REGIME_RANGE,),
+    capital_pct=0.30,
+    management_profile_key=SETUP_ID,
+)
+
+
+@register(_META)
+class RangeReversionStrategy(BaseStrategy):
+    """Range Reversion — structural range-extreme fade to mid.
+
+    Config keys (all read via config.get(...) with defaults):
+      range_reversion_long_max:        0.20  — range_pct <= this triggers LONG
+      range_reversion_short_min:       0.80  — range_pct >= this triggers SHORT
+      range_reversion_imbalance_min:   0.10  — l2_imbalance must be strictly beyond
+                                               this in the fade direction (strict > / <)
+      range_reversion_stop_buffer_bps: 10.0  — bps buffer beyond the range extreme
+                                               (range_low/range_high) for stop_px
+      confidence:                      0.65  — fixed signal confidence
+      default_size:                    1.0   — placeholder size; risk agent's job
+      spread_bps_lockout:              20.0  — passed to RegimeFilter
+      vol_lockout_atr_bps:             100.0 — passed to RegimeFilter
+    """
+
+    def __init__(self, config: dict) -> None:
+        super().__init__(config)
+        self._regime = RegimeFilter(config)
+        self._long_max: float = float(config.get("range_reversion_long_max", 0.20))
+        self._short_min: float = float(config.get("range_reversion_short_min", 0.80))
+        self._imbalance_min: float = float(config.get("range_reversion_imbalance_min", 0.10))
+        self._stop_buffer_bps: float = float(config.get("range_reversion_stop_buffer_bps", 10.0))
+        self._confidence: float = float(config.get("confidence", 0.65))
+        self._default_size: float = float(config.get("default_size", 1.0))
+
+    def on_bar(self, features: dict) -> Signal | None:
+        """Evaluate one feature snapshot; return a LONG/SHORT Range Reversion signal or None.
+
+        Order of checks (mandatory):
+          1. volatility_lockout — always FIRST; True → None (does not touch state).
+          2. Warmup guard: range_pct / range_low / range_high absent → None (fail-safe).
+          3. Entry band: range_pct <= long_max → LONG candidate;
+                         range_pct >= short_min → SHORT candidate; else None.
+          4. Falling-knife gate: l2_imbalance must confirm the fade direction (strict).
+          5. Emit enriched Signal with stop_px, targets, rationale, entry_conditions.
+        """
+        # 1. Mandatory volatility lockout — NEVER SKIP. Does not update any state.
+        if self._regime.volatility_lockout(features):
+            return None
+
+        # 2. Warmup guard: structural range features absent until range_min_bars filled.
+        range_pct = features.get("range_pct")
+        if range_pct is None:
+            return None
+
+        range_low = features.get("range_low")
+        range_high = features.get("range_high")
+        if range_low is None or range_high is None:
+            return None
+
+        # 3. Entry band: classify side or bail.
+        range_pct = float(range_pct)
+        range_low = float(range_low)
+        range_high = float(range_high)
+
+        if range_pct <= self._long_max:
+            side = Side.LONG
+        elif range_pct >= self._short_min:
+            side = Side.SHORT
+        else:
+            return None  # price not at a structural extreme
+
+        # 4. Falling-knife gate: l2_imbalance must be strictly beyond imbalance_min
+        #    in the fade direction (buyers stepping in for LONG; sellers for SHORT).
+        imbalance = features.get("l2_imbalance")
+        if imbalance is None:
+            return None
+        imbalance = float(imbalance)
+
+        if side == Side.LONG and imbalance <= self._imbalance_min:
+            return None  # sellers still in charge → falling knife
+        if side == Side.SHORT and imbalance >= -self._imbalance_min:
+            return None  # buyers still in charge → rising knife
+
+        # 5. Build enriched Signal.
+
+        # Stop: Level-2 beyond the extreme in the loss direction.
+        # LONG:  range_low  * (1 - buf/10000) — below support
+        # SHORT: range_high * (1 + buf/10000) — above resistance
+        # Mirrors _structure_stop_px in stop_engine.py and _stop_px in v_reversal.py.
+        stop_px = self._stop_px(side, range_low, range_high)
+
+        # First target: range_mid — the reachable structural milestone.
+        # The risk agent's apply_targets_hint validates it clears net_target floor.
+        range_mid_raw = features.get("range_mid")
+        if range_mid_raw is None:
+            # Fallback: compute from the levels we already have (degenerate guard).
+            range_mid_raw = (range_low + range_high) / 2.0
+        range_mid = float(range_mid_raw)
+        targets: list[float] = [range_mid]
+
+        # Entry conditions for M2.3 diagnostics (mirroring abrupte_ontsnapping).
+        imbalance_target = self._imbalance_min if side == Side.LONG else -self._imbalance_min
+        entry_conditions = [
+            ConditionStatus(
+                name="range_pct_extreme",
+                computed=range_pct,
+                target=self._long_max if side == Side.LONG else self._short_min,
+                met=True,
+            ),
+            ConditionStatus(
+                name="l2_imbalance",
+                computed=imbalance,
+                target=imbalance_target,
+                met=True,
+            ),
+        ]
+
+        direction = "LONG" if side == Side.LONG else "SHORT"
+        anchor = f"range_low={range_low:.4f}" if side == Side.LONG else f"range_high={range_high:.4f}"
+        rationale = (
+            f"Range Reversion {direction}: range_pct={range_pct:.3f} at extreme "
+            f"({anchor}), l2_imbalance={imbalance:.3f} confirms, "
+            f"stop={stop_px:.4f}, target(mid)={range_mid:.4f}"
+        )
+
+        mark_px = features.get("mark_px")
+        if mark_px is None:
+            mark_px = features.get("oracle_px")
+
+        return Signal(
+            symbol=features.get("symbol", ""),
+            side=side,
+            size=self._default_size,
+            confidence=self._confidence,
+            setup_id=SETUP_ID,
+            management_profile=self.management_profile_for(SETUP_ID),
+            stop_px=stop_px,
+            targets=targets,
+            rationale=rationale,
+            metadata={
+                "range_pct": range_pct,
+                "range_low": range_low,
+                "range_high": range_high,
+                "range_mid": range_mid,
+                "stop_px": stop_px,
+                "l2_imbalance": imbalance,
+            },
+            exchange_ts=features.get("updated_ts_ms", 0) or 0,
+            entry_conditions=entry_conditions,
+        )
+
+    def _stop_px(self, side: Side, range_low: float, range_high: float) -> float:
+        """Level-2 stop: a stop_buffer_bps buffer beyond the range extreme.
+
+        Mirrors _structure_stop_px(level, side, buffer_pct) in stop_engine.py and
+        _stop_px(trough_px, side) in v_reversal.py.
+
+        LONG:  range_low  * (1 - buffer_bps / 10_000) — below support
+        SHORT: range_high * (1 + buffer_bps / 10_000) — above resistance
+        """
+        buf = self._stop_buffer_bps / _BPS
+        if side == Side.LONG:
+            return range_low * (1.0 - buf)
+        return range_high * (1.0 + buf)
