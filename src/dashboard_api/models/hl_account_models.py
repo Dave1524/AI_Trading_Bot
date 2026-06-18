@@ -41,6 +41,13 @@ class HLPositionState(BaseModel):
     mfeR: float | None = None
     regimeAtEntry: str | None = None
     timeStopSec: float | None = None
+    # TP ladder — the full scale-out plan so the terminal renders every rung, not just
+    # TP1. Without these declared, Pydantic strips them and the operator never sees
+    # TP2/runner (managed_fields emits them; the wire model must keep them).
+    tpTargetsPx: list[float] | None = None
+    tpFractions: list[float] | None = None
+    tranchesFilled: int | None = None
+    runnerFraction: float | None = None
     setupId: str | None = None
     confidence: float | None = None
     # Derived display (distances only — never the engine's decisions).

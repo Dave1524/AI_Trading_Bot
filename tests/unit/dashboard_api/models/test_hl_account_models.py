@@ -119,6 +119,22 @@ class TestHLPositionState:
         dumped = HLPositionState.model_validate(full).model_dump()
         assert {key: dumped[key] for key in full} == full
 
+    def test_tp_ladder_fields_survive_serialization(self) -> None:
+        # Regression: the full scale-out ladder must survive model_validate rather than
+        # be dropped as undeclared extras — else the terminal can only ever render TP1
+        # and the operator never sees TP2/runner. (managed_fields emits these; the model
+        # must declare them or Pydantic silently strips them on the way to the wire.)
+        full = {
+            **_VALID_POSITION, "targetPx": 64_214.5,
+            "tpTargetsPx": [64_214.5, 64_516.0], "tpFractions": [0.4, 0.4],
+            "tranchesFilled": 0, "runnerFraction": 0.2,
+        }
+        dumped = HLPositionState.model_validate(full).model_dump()
+        assert dumped["tpTargetsPx"] == [64_214.5, 64_516.0]
+        assert dumped["tpFractions"] == [0.4, 0.4]
+        assert dumped["tranchesFilled"] == 0
+        assert dumped["runnerFraction"] == 0.2
+
     def test_rejects_missing_required(self) -> None:
         bad = dict(_VALID_POSITION)
         del bad["entryPrice"]
