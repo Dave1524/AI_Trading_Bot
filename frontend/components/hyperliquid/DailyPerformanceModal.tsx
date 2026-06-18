@@ -144,7 +144,11 @@ function PerformanceBody({ data }: { data: HLDailyPerformanceResponse }) {
                 <Th>Source</Th>
               </tr>
             </thead>
-            <tbody>{data.trades.flatMap((trade) => renderTradeRows(trade))}</tbody>
+            <tbody>
+              {[...data.trades]
+                .sort((a, b) => (b.entryTs ?? 0) - (a.entryTs ?? 0))
+                .flatMap((trade) => renderTradeRows(trade))}
+            </tbody>
           </table>
         </div>
       )}

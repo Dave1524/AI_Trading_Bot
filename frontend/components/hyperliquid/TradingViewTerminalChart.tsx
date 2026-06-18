@@ -86,13 +86,15 @@ function markersToLW(markers: HLChartMarker[]): SeriesMarker<Time>[] {
     .filter((m) => m.time > 0)
     .sort((a, b) => a.time - b.time)
     .map((m) => {
-      const isEntry = m.label === 'LONG' || m.label === 'SHORT'
+      const isLong = m.label === 'LONG'
+      const isShort = m.label === 'SHORT'
+      const direction = isLong ? 'L' : isShort ? 'S' : null
       return {
         time: (m.time / 1000) as Time,
-        position: isEntry ? ('belowBar' as const) : ('aboveBar' as const),
+        position: isLong ? ('belowBar' as const) : ('aboveBar' as const),
         color: m.color || '#f59e0b',
-        shape: isEntry ? ('arrowUp' as const) : ('arrowDown' as const),
-        text: m.text,
+        shape: isLong ? ('arrowUp' as const) : ('arrowDown' as const),
+        text: direction != null ? `${direction} ${m.text}` : m.text,
       }
     })
 }
