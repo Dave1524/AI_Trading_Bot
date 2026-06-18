@@ -982,3 +982,11 @@ Updated after each session.
 - New interfaces: none (config fix only)
 - Tests added: `test_vercel_config.py::test_fix_vercel_spa_routing_fallback` (validates SPA fallback rewrite in place)
 - Behavior: The initial Vercel deployment lacked an SPA routing fallback, causing 404 errors on `/login`, `/charts`, and other non-root paths. Added catch-all rewrite `source: "/(.*)" → destination: "/index.html"` to allow React Router to handle client-side navigation. The fix requires Vercel redeployment to take effect.
+
+### [2026-06-18] — Fix: HL TP-ladder fields stripped by HLPositionState (terminal showed only TP1)
+- Spec: N/A (diagnosis-driven; brief `fix-hl-tp-ladder-visibility`)
+- Files modified: `src/dashboard_api/models/hl_account_models.py`
+- Files created: none
+- New interfaces: `HLPositionState` +4 optional fields (`tpTargetsPx`/`tpFractions`/`tranchesFilled`/`runnerFraction`) on the `GET /api/hl/account` response
+- Tests added: `tests/unit/dashboard_api/models/test_hl_account_models.py::test_tp_ladder_fields_survive_serialization`
+- Behavior: `managed_fields()` emitted the full scale-out ladder but `HLPositionState` never declared the fields, so `model_validate()` silently stripped them — the terminal could only ever render TP1 (a single low "Target", e.g. BTC 64214) and never TP2/runner, on every deploy. The 2026-06-12 visibility fix (`6e6d02d`) patched `managed_fields` + the Zod schema but missed the Pydantic wire model. Shipped `f2e72e4` (direct-to-master, pushed) + deployed local + VPS (`git pull` → `systemctl restart hl-dashboard-api`; engine untouched). Live API verified emitting `tpTargetsPx:[64214.5,64516.0]`.

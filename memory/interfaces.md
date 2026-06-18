@@ -2001,3 +2001,6 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## frontend/api/auth.ts — Login helper  [2026-06-17]
 - `login(username: string, password: string) → Promise<{access_token: string}>`  — form-encoded POST to `/api/auth/login`
+
+## src/dashboard_api/models/hl_account_models.py — HLPositionState TP ladder  [2026-06-18]
+- `HLPositionState` gains 4 optional wire fields (surfaced on `GET /api/hl/account` → `position`): `tpTargetsPx: list[float] | None`, `tpFractions: list[float] | None`, `tranchesFilled: int | None`, `runnerFraction: float | None`. `managed_fields()` already emitted them; declaring them stops Pydantic `model_validate()` from silently stripping them so the terminal renders the full scale-out ladder (TP1…TPn + runner), not just TP1.
