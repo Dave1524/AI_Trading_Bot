@@ -974,3 +974,11 @@ Updated after each session.
 - Files deleted: `tests/unit/test_dashboard_spa_serving.py` (static serving removed)
 - New interfaces: `POST /api/auth/login`, `jwt_required` FastAPI dependency, `create_access_token`, `verify_token`, `useAuthStore`, `login()` frontend helper
 - Tests added: `tests/unit/test_dashboard_auth.py` (8 tests: token roundtrip, tamper, expiry, login ok/fail, protected route 401/200)
+
+### [2026-06-18] — Fix: Vercel SPA routing fallback for React Router
+- Spec: N/A (diagnosis-driven)
+- Files modified: `vercel.json`
+- Files created: `tests/unit/test_vercel_config.py`
+- New interfaces: none (config fix only)
+- Tests added: `test_vercel_config.py::test_fix_vercel_spa_routing_fallback` (validates SPA fallback rewrite in place)
+- Behavior: The initial Vercel deployment lacked an SPA routing fallback, causing 404 errors on `/login`, `/charts`, and other non-root paths. Added catch-all rewrite `source: "/(.*)" → destination: "/index.html"` to allow React Router to handle client-side navigation. The fix requires Vercel redeployment to take effect.
