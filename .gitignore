@@ -73,3 +73,6 @@ dump.rdb
 .playwright-mcp/
 /hl-snapshot.yml
 hl_fills.db
+
+# Vercel CLI deployment artifacts
+.vercel
