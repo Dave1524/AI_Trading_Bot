@@ -18,7 +18,7 @@ Runs compound SSH/bash commands. To avoid permission prompts, start Claude with
 - **Repo:** `/root/AI_Trading_Bot`, branch `master`. Python venv is **`venv/`** (NOT `.venv/`).
 - **Engine:** runs under **systemd** as `hl-trading-bot.service` (enabled at boot, auto-restarts on crash/reboot) → `venv/bin/python scripts/run_hl.py`. NOT dockerized. Canonical check `systemctl is-active hl-trading-bot`; logs go to the **journal** (`journalctl -u hl-trading-bot`); restart/deploy = `systemctl restart hl-trading-bot`.
 - **Docker:** runs **only Redis** (container `ai_trading_bot-redis-1`). Host `redis-cli` works (port exposed) — use it directly, no `docker exec` needed.
-- **Dashboard:** `hl-dashboard-api.service` (systemd) runs uvicorn `dashboard_api.main:app` on `0.0.0.0:8000`, serving the API + built frontend (`dist/`). `curl localhost:8000/api/health` → `redis:ok`. ⚠️ Known false-negative: that endpoint reads the **Polymarket** agent keys, so it reports the HL agents as `connected:false` even when healthy — trust the Redis `system:health:hl_*` heartbeats below, not the dashboard's agent list.
+- **Dashboard:** `hl-dashboard-api.service` (systemd) runs uvicorn `dashboard_api.main:app` on `0.0.0.0:8000`, serving the API + built frontend (`dist/`). ⚠️ `/api/health` is **auth-gated** (returns `401 {"detail":"Not authenticated"}` to an unauthenticated curl — that is **HEALTHY, not down**; confirmed 2026-06-18). Judge the dashboard by the **:8000 listener** plus the HTTP status code: `200/401/403` all mean it is serving, only `000`/timeout means down. For agent liveness trust the Redis `system:health:hl_*` heartbeats below — never the dashboard's own agent list (it reads the Polymarket keys and false-negatives the HL agents).
 - **Infra layer:** if the `hetzner` MCP is loaded, optionally do a quick read-only sanity (server `ubuntu-4gb-fsn1-1` is `running`, no unexpected reboot/rebuild). NEVER call a mutating Hetzner tool from this command.
 
 ## Arguments — /vps $ARGUMENTS
@@ -51,7 +51,8 @@ echo "host run_hl.py count (expect 1): $(pgrep -fc run_hl.py)"
 echo
 echo "### DASHBOARD (systemd hl-dashboard-api.service) ###"
 echo "active: $(systemctl is-active hl-dashboard-api)  enabled: $(systemctl is-enabled hl-dashboard-api)"
-echo "api health: $(curl -sf --max-time 5 http://localhost:8000/api/health || echo UNREACHABLE)"
+echo "listener :8000: $(ss -ltn 2>/dev/null | grep -qE ':8000\b' && echo UP || echo NO-LISTENER)"
+echo "api health HTTP: $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:8000/api/health)  (200=ok · 401/403=up+auth-gated · 000=DOWN)"
 echo
 echo "### DOCKER (expect only redis) ###"
 docker ps --format '{{.Names}}  {{.Status}}'
@@ -63,7 +64,7 @@ echo "ping:        $(redis-cli ping)"
 echo "engine lock: $(redis-cli get hl:engine:lock)"
 echo "kill_switch: '$(redis-cli get hl:kill_switch)'  reason: '$(redis-cli get hl:kill_switch:reason)'  (empty or 0 = not halted)"
 echo "data_stale:  $(redis-cli get system:data_stale)  (0 = fresh)"
-echo "breaker:     $(redis-cli get hl:circuit_breaker:state)"
+echo "breaker:     tripped_at='$(redis-cli hget hl:circuit_breaker:state tripped_at)'  rejects=$(redis-cli hget hl:circuit_breaker:state consecutive_rejects)  (hash; empty tripped_at = NOT tripped)"
 echo "realized_pnl:$(redis-cli get hl:executor:realized_pnl)"
 echo "positions:   $(redis-cli get hl:executor:positions)"
 echo "heartbeats (system:health:*):"
@@ -111,7 +112,7 @@ Surface any tracebacks / repeated ERROR lines; quote the worst few.
 
 - **Heartbeats:** `system:health:hl_*` are written ~1s. Healthy < 10s old, warn 10–30s, critical > 30s / missing. Expect `hl_data_pipeline`, `hl_ta`, `hl_risk`, `hl_executor` (+ monitor). If a value is an epoch, age it against the box clock.
 - **"Latest code" is two conditions:** HEAD == origin/master **AND** the service restarted since the latest relevant commit. The engine is a long-running systemd process with no source mount, so a current checkout with an old (un-restarted) process is still running old code — compare the lock's `started_at` (or `systemctl ... ActiveEnterTimestamp`) to the `HEAD date`. If the engine started *before* the latest commit, flag "restart needed to pick up latest."
-- **Halted** if `kill_switch` == 1, `data_stale` == 1, or `breaker` shows tripped.
+- **Halted** if `kill_switch` == 1, `data_stale` == 1, or the breaker is tripped. `hl:circuit_breaker:state` is a **hash** (read with `hget`, never `get` — `get` returns `WRONGTYPE`): tripped ⇔ non-empty `tripped_at`. `consecutive_rejects` / `slippage_history` / `flatten_count` are informational, not halt conditions.
 - **Nightly analyses:**
   - Timer `Result: success` = ran cleanly. Anything else (`failed`, `not found`) = investigate journal for root cause.
   - **P&L snapshot** (`hl:daily_analysis:YYYY-MM-DD`): JSON — pull out `summary.netPnlUsd`, `summary.winRate`, `summary.trades`, `sharpe`, and `avgHoldSec`. A quiet day (no trades) writes an all-zero snapshot; that is normal.
@@ -132,8 +133,8 @@ Surface any tracebacks / repeated ERROR lines; quote the worst few.
 - Engine:     hl-trading-bot.service [active/inactive] · run_hl.py pid <pid> · exactly one? [yes / DUAL-ENGINE]
 - Lock:       held by <hostname/pid>  [matches running engine? y/n]
 - Redis:      [UP / DOWN]
-- Dashboard:  hl-dashboard-api [active/inactive] · :8000/api/health [redis:ok / UNREACHABLE]  (ignore its HL agent list — false negatives)
-- Halts:      kill_switch [clear/SET:<reason>] · breaker [clear/TRIPPED] · data_stale [0 fresh / 1 HALTED]
+- Dashboard:  hl-dashboard-api [active/inactive] · :8000 listener [UP / NO-LISTENER] · /api/health HTTP [200 ok / 401 up+auth-gated / 000 DOWN]  (ignore its HL agent list — false negatives)
+- Halts:      kill_switch [clear/SET:<reason>] · breaker [clear / TRIPPED:<tripped_at>] · data_stale [0 fresh / 1 HALTED]
 - Heartbeats: <N> agents, oldest <age>s  [all fresh / stale: <which>]
 - Features:   <N> symbols fresh · realized_pnl <usd> · open positions <n>
 
