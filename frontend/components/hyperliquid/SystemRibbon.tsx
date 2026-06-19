@@ -76,7 +76,7 @@ function _resolveSpec(
       icon: PauseCircle,
       message: 'Session paused (drawdown limit)',
       tone: 'border-[var(--color-warning)]/30 bg-[var(--color-warning)]/8 text-[var(--color-warning)]',
-      showReset: false,
+      showReset: true,
     }
   }
 

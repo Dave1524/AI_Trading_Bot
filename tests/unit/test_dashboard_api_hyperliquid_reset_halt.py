@@ -58,6 +58,26 @@ def test_reset_halt_clears_kill_switch_and_circuit_breaker(redis_ops):
     assert cb_state["ws_disconnect_times"] == "[]"
 
 
+def test_fix_reset_halt_clears_session_drawdown_pause(redis_ops):
+    """Regression: the session-drawdown auto-pause (hl:executor:paused) and its
+    baseline must be cleared by reset-halt. They live on different keys than the
+    kill switch, so the pre-fix route left the "Session paused (drawdown limit)"
+    banner lit forever (until 00:00 UTC). Baseline is dropped too so the next
+    fill re-baselines at current equity instead of immediately re-pausing.
+    """
+    _seed_halted_state(redis_ops)
+    redis_ops.string_set("hl:executor:paused", "1")
+    redis_ops.string_set("hl:executor:session_baseline", "2026-06-19|9875.0")
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+
+    client = TestClient(app)
+    response = client.post("/api/hl/reset-halt")
+
+    assert response.status_code == 200
+    assert redis_ops.string_get("hl:executor:paused") is None
+    assert redis_ops.string_get("hl:executor:session_baseline") is None
+
+
 def test_reset_halt_is_idempotent(redis_ops):
     _seed_halted_state(redis_ops)
     app.dependency_overrides[get_redis_ops] = lambda: redis_ops

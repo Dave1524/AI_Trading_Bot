@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Clear HL kill switch and circuit breaker state in Redis.
+"""Clear every HL trading-halt latch in Redis.
 
-When the circuit breaker trips, the executor sets hl:kill_switch=1; the CB hash
-keeps tripped_at/trip_reason until cooldown or an explicit reset. This script
-deactivates the kill switch and resets CB counters so trading can resume
-without waiting or wiping trade history.
+Deactivates the kill switch, resets circuit-breaker counters, and clears the
+session-drawdown pause (hl:executor:paused — the "Session paused (drawdown
+limit)" banner) plus its baseline so trading can resume without waiting for the
+00:00-UTC TTL or wiping trade history. Shares risk.hl_halt_reset with the
+/hl/reset-halt dashboard route to avoid drift.
 
 Usage (from project root):
   .venv/bin/python scripts/reset_hl_trading_halt.py
@@ -19,9 +20,7 @@ sys.path.insert(0, "src")
 from config.loader import load_config
 from redis_layer.client import RedisClient
 from redis_layer.operations import RedisOperations
-from risk.hl_circuit_breakers import HLCircuitBreaker
-from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
-from risk.hl_kill_switch import HLKillSwitch
+from risk.hl_halt_reset import reset_hl_trading_halt
 
 
 def main() -> None:
@@ -34,9 +33,10 @@ def main() -> None:
         sys.exit(1)
     ops = RedisOperations(client)
     try:
-        HLKillSwitch(ops).deactivate()
-        HLCircuitBreaker(ops, DEFAULT_HL_RISK_CONFIG).reset()
-        print("HL kill switch deactivated and circuit breaker state reset.")
+        reset_hl_trading_halt(ops)
+        print(
+            "HL kill switch, circuit breaker, and session-drawdown pause reset."
+        )
     finally:
         client.disconnect()
 

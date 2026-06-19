@@ -75,7 +75,7 @@ describe('SystemRibbon', () => {
     expect(screen.getByText(/5/)).toBeInTheDocument()
   })
 
-  it('shows paused ribbon without Reset button', () => {
+  it('shows paused ribbon with Reset button (reset now clears the drawdown pause)', () => {
     render(
       <SystemRibbon
         systemStatus={paused}
@@ -85,7 +85,7 @@ describe('SystemRibbon', () => {
       />,
     )
     expect(screen.getByText(/paused/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /reset/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /reset/i })).toBeInTheDocument()
   })
 
   it('shows connection-degraded ribbon without Reset button', () => {

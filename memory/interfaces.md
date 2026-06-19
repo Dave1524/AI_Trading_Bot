@@ -2004,3 +2004,7 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ## src/dashboard_api/models/hl_account_models.py — HLPositionState TP ladder  [2026-06-18]
 - `HLPositionState` gains 4 optional wire fields (surfaced on `GET /api/hl/account` → `position`): `tpTargetsPx: list[float] | None`, `tpFractions: list[float] | None`, `tranchesFilled: int | None`, `runnerFraction: float | None`. `managed_fields()` already emitted them; declaring them stops Pydantic `model_validate()` from silently stripping them so the terminal renders the full scale-out ladder (TP1…TPn + runner), not just TP1.
+
+## src/risk/hl_halt_reset.py — unified HL halt reset  [2026-06-19]
+- `reset_hl_trading_halt(ops: RedisOperations) → None` — single source of truth shared by `scripts/reset_hl_trading_halt.py` and the `POST /api/hl/reset-halt` route. Clears ALL halt latches: kill switch + reason (`HLKillSwitch.deactivate`), circuit-breaker state (`HLCircuitBreaker.reset`), the session-drawdown pause `hl:executor:paused`, and `hl:executor:session_baseline` (dropped so the next fill re-baselines at current equity instead of instantly re-pausing). Before this, the session-drawdown pause was set-only (auto-expires 00:00 UTC) and no reset path cleared it.
+- `POST /api/hl/reset-halt` behavior CHANGE (signature unchanged): now also clears `hl:executor:paused` + baseline via the shared helper. Frontend `SystemRibbon` paused banner now renders the Reset button (`showReset: true`) wired to this endpoint.

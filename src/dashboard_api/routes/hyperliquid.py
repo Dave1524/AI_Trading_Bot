@@ -76,9 +76,7 @@ from dashboard_api.services.hl import (
 from dashboard_api.services.hl.terminal import DEFAULT_TIMEFRAMES, ensure_symbol
 from domain.manual_intent import ManualIntentAction
 from redis_layer.operations import RedisOperations
-from risk.hl_circuit_breakers import HLCircuitBreaker
-from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
-from risk.hl_kill_switch import HLKillSwitch
+from risk.hl_halt_reset import reset_hl_trading_halt
 
 router = APIRouter()
 
@@ -398,12 +396,13 @@ class HLResetHaltResponse(BaseModel):
 def reset_hl_halt(
     ops: RedisOperations | None = Depends(get_redis_ops),
 ) -> JSONResponse:
-    """Clear hl:kill_switch + hl:circuit_breaker:state so trading can resume.
+    """Clear every HL trading-halt latch so trading can resume.
 
-    Mirrors scripts/reset_hl_trading_halt.py: HLKillSwitch.deactivate() then
-    HLCircuitBreaker.reset(). Both helpers swallow internal Redis errors; any
-    exception that bubbles up here indicates a programming or dependency fault
-    and yields HTTP 500.
+    Delegates to risk.hl_halt_reset.reset_hl_trading_halt (shared with
+    scripts/reset_hl_trading_halt.py to avoid drift): kill switch + circuit
+    breaker + the session-drawdown pause (hl:executor:paused) and its baseline.
+    Any exception that bubbles up indicates a programming or dependency fault and
+    yields HTTP 500.
     """
     if ops is None:
         return JSONResponse(
@@ -411,8 +410,7 @@ def reset_hl_halt(
             content={"ok": False, "reason": "redis_unavailable"},
         )
     try:
-        HLKillSwitch(ops).deactivate()
-        HLCircuitBreaker(ops, DEFAULT_HL_RISK_CONFIG).reset()
+        reset_hl_trading_halt(ops)
     except Exception as exc:  # noqa: BLE001 — surface any failure to the operator
         return JSONResponse(
             status_code=500,
