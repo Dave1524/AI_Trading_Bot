@@ -179,7 +179,7 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     "unknown" is the cold-start / missing-key fallback — all four live setups
     #     are permitted so the bot keeps running.
     "allocator_regime_rules": {
-        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
+        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
         # hl_range_reversion is a range-extreme fade — valid in RANGE; also added to "unknown"
         # for cold-start coverage alongside hl_mean_reversion (both in the "reversion" family,
         # sharing the allocator_max_family_heat_R cap).
@@ -193,6 +193,6 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         # hl_range_reversion is NOT added to VOLATILE (a range-extreme fade in volatile tape
         # would be chasing a breakout; that is abrupte_ontsnapping's job).
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }

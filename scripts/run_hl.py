@@ -111,7 +111,7 @@ _DEFAULT_RISK_CONFIG = {
     # hl_range_reversion is a range-extreme fade — added to "RANGE" and "unknown" (cold-start
     # fallback). NOT added to VOLATILE (a range fade in volatile tape chases a breakout).
     "allocator_regime_rules": {
-        "TRENDING": ["hl_trend_continuation", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
+        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
         # hl_range_reversion shares the "reversion" family with hl_mean_reversion; both are
         # range plays that contend for the same allocator_max_family_heat_R cap (2.0R).
         "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
@@ -119,7 +119,7 @@ _DEFAULT_RISK_CONFIG = {
         # this gate). When that veto is relaxed, add "hl_abrupte_ontsnapping" here too.
         # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
         "VOLATILE": [],
-        "unknown":  ["hl_trend_continuation", "hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }
 
@@ -127,7 +127,8 @@ _DEFAULT_STRATEGY_CONFIG = {
     # M1: enabled strategies list — registry-driven; append a setup_id here to add
     # a strategy without any kernel change. Matches the registered @register setup_ids.
     "strategies_enabled": [
-        "hl_trend_continuation",
+        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder; fires counter to
+        # the DoopieCash reversion setups). Re-add here + in allocator_regime_rules to resume.
         "hl_mean_reversion",
         "hl_range_reversion",
         "hl_breakout",

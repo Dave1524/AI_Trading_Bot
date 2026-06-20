@@ -864,13 +864,17 @@ class TestM1ZeroKernelProperty:
     """
 
     def test_all_four_strategies_enabled_by_default(self, global_config):
-        """The default run_hl config enables all M1 strategies (now seven with Phase 2)."""
+        """The default run_hl config enables the live M1 strategies.
+
+        hl_trend_continuation is PAUSED as of 2026-06-20 (net-negative bleeder;
+        fires counter to the DoopieCash reversion setups) — so the default set is
+        six, not seven. Re-add it here if trend_continuation is resumed.
+        """
         import strategy.plugins  # noqa: F401 — ensures registry is populated
         from scripts.run_hl import _DEFAULT_STRATEGY_CONFIG  # type: ignore[import]
 
         enabled = _DEFAULT_STRATEGY_CONFIG.get("strategies_enabled", [])
         assert set(enabled) == {
-            "hl_trend_continuation",
             "hl_mean_reversion",
             "hl_range_reversion",
             "hl_breakout",
