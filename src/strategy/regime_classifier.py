@@ -9,6 +9,7 @@ symbol (``RegimeFilter`` tracks the 15m EMA(20) slope; this also tracks the wind
 
 from __future__ import annotations
 
+import statistics
 from collections import deque
 from dataclasses import dataclass
 
@@ -35,7 +36,7 @@ class RegimeClassifier:
 
     config (dict, all optional — defaults match RegimeFilter / _DEFAULT_REGIME_CONFIG):
       adx_trend_min=25.0, adx_range_max=20.0, spread_bps_lockout=20.0,
-      vol_lockout_atr_bps=100.0, vol_atr_percentile=80.0,
+      vol_lockout_atr_bps=100.0, vol_atr_percentile=80.0, vol_rel_spike_mult=1.8,
       regime_atr_window=100, regime_atr_min_samples=20
     """
 
@@ -43,6 +44,7 @@ class RegimeClassifier:
         self._filter = RegimeFilter(config)
         self._vol_atr_percentile = float(config.get("vol_atr_percentile", 80.0))
         self._vol_lockout_atr_bps = float(config.get("vol_lockout_atr_bps", 100.0))
+        self._vol_rel_spike_mult = float(config.get("vol_rel_spike_mult", 1.8))
         self._adx_range_max = float(config.get("adx_range_max", 20.0))
         self._min_samples = int(config.get("regime_atr_min_samples", 20))
         window = int(config.get("regime_atr_window", 100))
@@ -59,7 +61,7 @@ class RegimeClassifier:
         self._atr_window.append(atr_pct)
         atr_percentile = self._compute_percentile(atr_pct)
 
-        regime = self._classify_regime(features, atr_percentile)
+        regime = self._classify_regime(features, atr_pct, atr_percentile)
         return RegimeDecision(
             regime=regime,
             adx=float(adx),
@@ -80,17 +82,27 @@ class RegimeClassifier:
         at_or_below = sum(1 for v in window if v <= atr_pct)
         return 100.0 * at_or_below / len(window)
 
-    def _classify_regime(self, features: dict, atr_percentile: float) -> str:
-        if self._is_volatile(features, atr_percentile):
+    def _classify_regime(self, features: dict, atr_pct: float, atr_percentile: float) -> str:
+        if self._is_volatile(features, atr_pct, atr_percentile):
             return REGIME_VOLATILE
         if self._filter.is_trend(features):
             return REGIME_TRENDING
         return REGIME_RANGE
 
-    def _is_volatile(self, features: dict, atr_percentile: float) -> bool:
+    def _is_volatile(self, features: dict, atr_pct: float, atr_percentile: float) -> bool:
         if self._filter.volatility_lockout(features):
             return True
-        return atr_percentile >= 0.0 and atr_percentile >= self._vol_atr_percentile
+        if atr_percentile < 0.0 or atr_percentile < self._vol_atr_percentile:
+            return False
+        # Rank alone conflates a trend's natural ATR expansion with toxic chop:
+        # in a clean trend the current bar is routinely in the top of its own
+        # window without the tape being volatile. Require a genuine spike — the
+        # bar must also be >= vol_rel_spike_mult × the window median.
+        return atr_pct >= self._vol_rel_spike_mult * self._window_median()
+
+    def _window_median(self) -> float:
+        """Median of the post-append ATR window; 0.0 when empty (warmup-guarded)."""
+        return statistics.median(self._atr_window) if self._atr_window else 0.0
 
     def _confidence(
         self, regime: str, adx: float, atr_pct: float, atr_percentile: float

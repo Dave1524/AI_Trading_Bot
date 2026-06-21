@@ -160,6 +160,57 @@ class TestConfidenceBounded:
         assert 0.0 <= decision.confidence <= 1.0
 
 
+class TestRelativeSpikeGate:
+    """The relative atr_percentile VOLATILE trigger must also clear a spike floor.
+
+    Pure rank conflates a trend's natural ATR expansion (current bar in the top
+    of its own recent history) with toxic chop. Calibrated on the live BTC/ETH
+    distribution: in a clean ADX-65+ trend the smoothed ATR ranges only to ~2x
+    its window median, so a 1.8x multiplier keeps clean-trend wiggle TRENDING
+    while a genuine spike still trips VOLATILE. The absolute lockout is untouched.
+    """
+
+    def _fill_flat(self, classifier, *, atr_bps: float, adx: float = 75.0, n: int = 100):
+        for _ in range(n):
+            classifier.classify(_features(adx=adx, atr_bps=atr_bps, ema=100.0))
+
+    def test_fix_high_rank_modest_atr_stays_trending(self):
+        # Flat baseline -> the next bar ranks at the very TOP of its own window
+        # (old percentile-only rule would call this VOLATILE), but at 1.5x the
+        # window median it is below the 1.8x spike floor -> stays TRENDING.
+        clf = RegimeClassifier(_config(vol_rel_spike_mult=1.8))
+        self._fill_flat(clf, atr_bps=1.0)
+        d = clf.classify(_features(adx=75.0, atr_bps=1.5, ema=100.0))
+        assert d.atr_percentile >= 80.0  # rank trigger IS met (old rule -> VOLATILE)
+        assert d.regime == REGIME_TRENDING  # spike gate keeps it TRENDING
+
+    def test_fix_genuine_spike_still_volatile(self):
+        clf = RegimeClassifier(_config(vol_rel_spike_mult=1.8))
+        self._fill_flat(clf, atr_bps=1.0)
+        d = clf.classify(_features(adx=75.0, atr_bps=3.0, ema=100.0))  # 3x median
+        assert d.regime == REGIME_VOLATILE
+
+    def test_fix_absolute_lockout_unaffected_by_spike_gate(self):
+        # atr 120 bps > absolute lockout (100): VOLATILE regardless of the gate,
+        # even with a multiplier high enough that the relative path never fires.
+        d = RegimeClassifier(_config(vol_rel_spike_mult=99.0)).classify(
+            _features(adx=75.0, atr_bps=120.0, ema=100.0)
+        )
+        assert d.regime == REGIME_VOLATILE
+
+    @pytest.mark.parametrize(
+        "atr_bps,expected",
+        [(1.7, REGIME_TRENDING), (1.8, REGIME_VOLATILE)],
+    )
+    def test_fix_spike_multiplier_boundary(self, atr_bps, expected):
+        # Window median == 1.0, multiplier 1.8 -> threshold 1.8. Just under stays
+        # TRENDING; at/above trips VOLATILE.
+        clf = RegimeClassifier(_config(vol_rel_spike_mult=1.8))
+        self._fill_flat(clf, atr_bps=1.0)
+        d = clf.classify(_features(adx=75.0, atr_bps=atr_bps, ema=100.0))
+        assert d.regime == expected
+
+
 def test_track_boundary_no_contracts_import():
     """HARD HL rule: the pure classifier must not import Polymarket `contracts`."""
     path = Path(__file__).resolve().parents[2] / "src" / "strategy" / "regime_classifier.py"

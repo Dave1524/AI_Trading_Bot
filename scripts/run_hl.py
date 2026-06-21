@@ -226,6 +226,13 @@ _DEFAULT_REGIME_CONFIG = {
     "spread_bps_lockout": 20.0,
     "vol_lockout_atr_bps": 100.0,
     "vol_atr_percentile": 80.0,
+    # vol_rel_spike_mult: the relative atr_percentile VOLATILE trigger ALSO requires
+    # the current ATR to be >= this multiple of the window median. Pure rank flips a
+    # clean ADX-65+ trend to VOLATILE because its ATR is routinely top-20% of its own
+    # history (smoothed ATR ranges only ~2x its median in a trend); 1.8x sits at that
+    # distribution's ~p95, so clean-trend wiggle stays TRENDING and only a genuine
+    # spike trips the veto. The absolute vol_lockout_atr_bps gate is unaffected.
+    "vol_rel_spike_mult": 1.8,
     "regime_atr_window": 100,
     "regime_atr_min_samples": 20,
 }
