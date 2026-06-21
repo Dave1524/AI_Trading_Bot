@@ -104,6 +104,52 @@ class TestActiveSetFromRegime:
 
 
 # ---------------------------------------------------------------------------
+# Regression — a single VOLATILE symbol must not blank the whole book
+# (fix-regime-classifier-volatile-blanks-book). VOLATILE maps to [] by design,
+# but it is handled PER-SYMBOL by the risk-agent veto. When the 2-symbol book
+# splits 1-1 between VOLATILE and a tradeable regime, the lexicographic tie-break
+# used to hand dominance to VOLATILE ("VOLATILE" > "TRENDING"/"RANGE"), zeroing
+# the active set for the full 300s allocator window — denying the tradeable
+# symbol its valid setups. A blank-active regime must not win while any symbol
+# is in a tradeable regime; only an all-VOLATILE book goes flat.
+# ---------------------------------------------------------------------------
+
+class TestVolatileDoesNotBlankBookWithTradeableSymbol:
+    def test_fix_volatile_plus_trending_does_not_blank(self):
+        result = compute_allocation(
+            {"BTC": "VOLATILE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        # TRENDING set must govern the book; VOLATILE (BTC) is vetoed per-symbol.
+        assert any(result.active.values()), "book blanked by one VOLATILE symbol"
+        assert result.active.get("hl_trend_continuation") is True
+        assert result.active.get("hl_breakout") is True
+
+    def test_fix_volatile_plus_range_does_not_blank(self):
+        result = compute_allocation(
+            {"BTC": "VOLATILE", "ETH": "RANGE"}, {}, _base_config(), ts_ms=1000
+        )
+        assert any(result.active.values()), "book blanked by one VOLATILE symbol"
+        assert result.active.get("hl_mean_reversion") is True
+
+    def test_fix_all_volatile_still_blanks(self):
+        # Design invariant preserved: a wholly-VOLATILE book still goes flat.
+        result = compute_allocation(
+            {"BTC": "VOLATILE", "ETH": "VOLATILE"}, {}, _base_config(), ts_ms=1000
+        )
+        assert not any(result.active.values())
+
+    def test_fix_volatile_minority_loses_to_tradeable_majority(self):
+        # 1×VOLATILE + 2 tradeable → tradeable regime governs (RANGE here).
+        result = compute_allocation(
+            {"BTC": "VOLATILE", "ETH": "RANGE", "SOL": "RANGE"},
+            {},
+            _base_config(),
+            ts_ms=1000,
+        )
+        assert result.active.get("hl_mean_reversion") is True
+
+
+# ---------------------------------------------------------------------------
 # Step 2 — expectancy tilt
 # ---------------------------------------------------------------------------
 

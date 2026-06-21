@@ -68,7 +68,7 @@ def compute_allocation(
     family_overrides: dict[str, str] = config.get("allocator_family_overrides", {})
 
     # ── Step 1: active set from dominant regime ──────────────────────────────
-    dominant = _pick_dominant_regime(regime_by_symbol)
+    dominant = _pick_dominant_regime(regime_by_symbol, regime_rules)
     base_active_set: list[str] = regime_rules.get(dominant, regime_rules.get("unknown", _ALL_KNOWN_SETUPS[:]))
 
     # ── Step 2: expectancy tilt ──────────────────────────────────────────────
@@ -108,29 +108,41 @@ def compute_allocation(
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _pick_dominant_regime(regime_by_symbol: dict[str, str]) -> str:
-    """Return the most-common regime label across symbols.
+def _pick_dominant_regime(
+    regime_by_symbol: dict[str, str],
+    regime_rules: dict[str, list[str]],
+) -> str:
+    """Return the dominant regime label across symbols.
 
-    Tie-breaking: first occurrence (sorted by symbol name for determinism).
+    A regime mapped to an EMPTY active set (e.g. VOLATILE — handled per-symbol by
+    the risk-agent veto) must not set portfolio policy while any symbol is in a
+    tradeable regime: otherwise one chaotic symbol blanks the whole book for the
+    full allocator window. Such regimes are excluded from the vote unless every
+    symbol is in one — only then does the book go flat.
+
+    Tie-breaking: highest count first, then lexicographic label (deterministic).
     Falls back to "unknown" when regime_by_symbol is empty or all labels
     are missing/blank.
     """
     if not regime_by_symbol:
         return "unknown"
 
-    counts: dict[str, int] = {}
+    labels: list[str] = []
     for regime in regime_by_symbol.values():
-        label = (regime or "unknown").strip()
-        if not label:
-            label = "unknown"
+        label = (regime or "unknown").strip() or "unknown"
+        labels.append(label)
+
+    # Prefer regimes that actually permit trading; fall back to the full pool
+    # only when no symbol is tradeable (all map to an empty active set).
+    tradeable = [label for label in labels if regime_rules.get(label)]
+    pool = tradeable or labels
+
+    counts: dict[str, int] = {}
+    for label in pool:
         counts[label] = counts.get(label, 0) + 1
 
-    if not counts:
-        return "unknown"
-
     # Deterministic tie-break: highest count first, then lexicographic label
-    dominant = max(counts, key=lambda r: (counts[r], r))
-    return dominant
+    return max(counts, key=lambda r: (counts[r], r))
 
 
 def _tilt_weight(
