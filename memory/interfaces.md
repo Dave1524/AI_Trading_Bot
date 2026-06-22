@@ -2065,3 +2065,14 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 ### backtest/pipeline_backtester.py — interval threading (signature change)
 - `default_backtest_config(bar_interval: str = "1d") -> dict` — was no-arg; now stamps `bar_interval`, `stop_params_by_interval` (1h→50 bps, 1d→100 bps `min_atr_pct` floor), `min_stop_cost_mult=3.0`, `edge_vs_cost_round_trip_bps=12.0`, and `timeframe_params` (1d `hl_abrupte_ontsnapping` `rel_volume_min=1.8`).
 - `scripts/run_backtest.py` passes `--interval` through to `default_backtest_config(bar_interval=...)`.
+
+---
+
+## HL backtest honest-cost slippage knob  [2026-06-22]
+
+### backtest/pipeline_backtester.py — slippage cost knob (behavior change, signatures stable)
+- `default_backtest_config(bar_interval="1d") -> dict` — now also carries `slippage_bps` (default `0.0` = back-compat; preset stays at the old 5 bps round trip).
+- `PipelineBacktester(*, config, capital_usd, variant="bt_yahoo")` — reads `config["slippage_bps"]` (per-leg, default 0.0) and charges it symmetrically on entry+exit as a price-fraction (same shape as `taker_fee_bps`). Round-trip drag = `slippage_frac × (entry_notional + exit_notional)`. The ledger row's `slippage_bps` now surfaces the configured per-leg bps instead of a literal `0.0`. `slippage_bps=0.0` is byte-identical to the prior sim (golden e2e unchanged).
+
+### scripts/run_backtest.py — cost-honest CLI knobs
+- New args `--taker-fee-bps` / `--slippage-bps` (both default None = use preset); overlay the preset config so a run is made cost-honest without editing code. Summary prints `<fee> fee + <slip> slip bps/leg → <round_trip> bps round trip`. Validation preset: `--taker-fee-bps 2.5 --slippage-bps 3.5` = 12 bps round trip (the live edge-vs-cost floor).

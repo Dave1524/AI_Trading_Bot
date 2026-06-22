@@ -47,6 +47,7 @@ from strategy.regime_classifier import RegimeClassifier
 
 _BPS = 10_000.0
 _DEFAULT_TAKER_FEE_BPS = 2.5  # per leg (≈ 5 bps round trip), mirrors PaperSim
+_DEFAULT_SLIPPAGE_BPS = 0.0  # per leg; 0 = back-compat (sim charged no slippage historically)
 _DEFAULT_CHANDELIER_PERIOD = 3
 
 
@@ -89,6 +90,7 @@ def default_backtest_config(bar_interval: str = "1d") -> dict[str, Any]:
         "risk_per_trade_pct": 0.005,
         "max_leverage": 3.0,
         "taker_fee_bps": _DEFAULT_TAKER_FEE_BPS,
+        "slippage_bps": _DEFAULT_SLIPPAGE_BPS,
         "chandelier_period": _DEFAULT_CHANDELIER_PERIOD,
         "time_stop_bars": 0,  # 0 = disabled; bar-count time-stop (not wall-clock)
         "edge_vs_cost_enabled": False,
@@ -120,6 +122,7 @@ class _OpenPosition:
     regime: str
     risk_pct: float
     entry_fee: float
+    entry_slippage: float
     breakeven_enabled: bool
     breakeven_at_r: float
     trail: ChandelierTrail | None
@@ -143,6 +146,8 @@ class PipelineBacktester:
         self._capital_usd = capital_usd
         self._variant = variant
         self._fee_frac = float(config.get("taker_fee_bps", _DEFAULT_TAKER_FEE_BPS)) / _BPS
+        self._slippage_bps = float(config.get("slippage_bps", _DEFAULT_SLIPPAGE_BPS))
+        self._slippage_frac = self._slippage_bps / _BPS
         self._chandelier_period = int(config.get("chandelier_period", _DEFAULT_CHANDELIER_PERIOD))
         self._time_stop_bars = int(config.get("time_stop_bars", 0))
 
@@ -281,7 +286,8 @@ class PipelineBacktester:
         entry_px = float(candle.close)
         target_px, trail = self._exit_style(signal.side, target_plan)
         entry_fee = entry_px * size * self._fee_frac
-        self._realized_net -= entry_fee
+        entry_slippage = entry_px * size * self._slippage_frac
+        self._realized_net -= entry_fee + entry_slippage
         self._trade_seq += 1
         self._pos = _OpenPosition(
             trade_id=f"{candle.market}-{self._variant}-{self._trade_seq}",
@@ -298,6 +304,7 @@ class PipelineBacktester:
             regime=regime,
             risk_pct=float(self._config.get("risk_per_trade_pct", 0.005)),
             entry_fee=entry_fee,
+            entry_slippage=entry_slippage,
             breakeven_enabled=target_plan.breakeven_enabled,
             breakeven_at_r=target_plan.breakeven_at_r,
             trail=trail,
@@ -379,8 +386,9 @@ class PipelineBacktester:
         assert pos is not None
         gross = _excursion(pos.side, pos.entry_px, exit_px) * pos.size
         exit_fee = exit_px * pos.size * self._fee_frac
-        self._realized_net += gross - exit_fee
-        net = gross - pos.entry_fee - exit_fee
+        exit_slippage = exit_px * pos.size * self._slippage_frac
+        self._realized_net += gross - exit_fee - exit_slippage
+        net = gross - pos.entry_fee - pos.entry_slippage - exit_fee - exit_slippage
         if pos.r_distance > 0:
             self._total_r += _excursion(pos.side, pos.entry_px, exit_px) / pos.r_distance
         self._closed_count += 1
@@ -442,7 +450,7 @@ class PipelineBacktester:
                 "avg_fill_px": fill_px,
                 "fee_usd": fee_usd,
                 "funding_usd": 0.0,
-                "slippage_bps": 0.0,
+                "slippage_bps": self._slippage_bps,
                 "realized_pnl_usd": realized_pnl_usd,
                 "equity_after_usd": self._capital_usd + self._realized_net,
             }
