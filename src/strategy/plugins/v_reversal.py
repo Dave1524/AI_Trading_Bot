@@ -137,14 +137,11 @@ class VReversalStrategy(BaseStrategy):
         if not self._trend_aligned(features, side):
             return None
 
-        # 5. L2 imbalance confirms direction.
+        # 5. L2 imbalance confirms direction (skipped in price-action mode).
         imbalance = features.get("l2_imbalance")
-        if imbalance is None:
+        if not self.imbalance_confirms(imbalance, side, self._imbalance_min):
             return None
-        if side == Side.LONG and imbalance <= self._imbalance_min:
-            return None
-        if side == Side.SHORT and imbalance >= -self._imbalance_min:
-            return None
+        imbalance = 0.0 if imbalance is None else imbalance
 
         # Structural stop hint: the V trough/peak close ± a bps buffer in the loss
         # direction (Phase 1). LONG stops below the trough; SHORT above the peak.

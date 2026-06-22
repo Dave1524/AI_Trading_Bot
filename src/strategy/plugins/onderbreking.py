@@ -165,18 +165,17 @@ class OnderbrekingStrategy(BaseStrategy):
         if detected_side is None:
             return None
 
-        # 5. L2 imbalance confirms direction.
+        # 5. L2 imbalance confirms direction (skipped in price-action mode).
         imbalance = features.get("l2_imbalance")
+        if not self.imbalance_confirms(imbalance, side, self._imbalance_min):
+            return None
         if imbalance is None:
-            return None
-        try:
-            imbalance_f = float(imbalance)
-        except (TypeError, ValueError):
-            return None
-        if side == Side.LONG and imbalance_f <= self._imbalance_min:
-            return None
-        if side == Side.SHORT and imbalance_f >= -self._imbalance_min:
-            return None
+            imbalance_f = 0.0
+        else:
+            try:
+                imbalance_f = float(imbalance)
+            except (TypeError, ValueError):
+                return None
 
         # 6. Build enriched Signal.
         # stop_px: just beyond the interruption extreme.

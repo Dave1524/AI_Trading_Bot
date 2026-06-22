@@ -1,0 +1,122 @@
+"""End-to-end backtest pipeline over an engineered V-shape (test plan #6, AC1/5/6/7).
+
+A registered ``hl_v_reversal`` runs through the full pipeline (price-action mode,
+no order book) over synthetic candles: it opens on a clean V, the protective stop
+resolves intrabar on the next bar, and the closed trade lands in hl_trade_journal
+where the existing analysis stack reads it back. Deterministic by construction.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from backtest import reports
+from backtest.pipeline_backtester import PipelineBacktester, default_backtest_config
+from domain.events import Candle
+from domain.types import Timeframe
+from storage import hl_fills_repo, journal_repo
+from storage.database import DatabaseManager
+
+BASE_TS = 60_000
+
+
+def _candle(i: int, o: float, h: float, low: float, c: float) -> Candle:
+    return Candle(
+        exchange_ts=BASE_TS + i * 60_000,
+        market="BTC",
+        timeframe=Timeframe.M1,
+        open=o,
+        high=h,
+        low=low,
+        close=c,
+        volume=10.0,
+        trades=0,
+    )
+
+
+def _v_shape_candles() -> list[Candle]:
+    """110 warmup bars (5m EMAs warm + bullish), a clean V, then a stop-piercing bar."""
+    closes = [100.0 + i * 0.5 for i in range(110)]   # steady uptrend → 154.5
+    closes += [152.5, 150.5, 148.5]                  # descent into the trough
+    closes += [150.5, 152.5, 154.5]                  # impulse out (entry on the last)
+    candles = [_candle(i, c, c + 0.4, c - 0.4, c) for i, c in enumerate(closes)]
+    # The down bar pierces the V-trough stop intrabar (bar.low well below the stop).
+    down_index = len(candles)
+    candles.append(_candle(down_index, 154.5, 154.5, 140.0, 142.0))
+    return candles
+
+
+class _StaticSource:
+    def __init__(self, candles: list[Candle]) -> None:
+        self._candles = candles
+
+    def events(self):
+        return iter(self._candles)
+
+
+def _config() -> dict:
+    # vol_atr_percentile high so the relative-spike VOLATILE path never fires —
+    # keeps the engineered run deterministically TRENDING/RANGE.
+    return {**default_backtest_config(), "vol_atr_percentile": 101.0}
+
+
+@pytest.fixture
+def journal_db() -> DatabaseManager:
+    db = DatabaseManager(":memory:")
+    hl_fills_repo.initialize_journal(db)
+    return db
+
+
+def _run(db: DatabaseManager | None = None) -> tuple[PipelineBacktester, object]:
+    bt = PipelineBacktester(config=_config(), capital_usd=10_000.0)
+    result = bt.run("hl_v_reversal", _StaticSource(_v_shape_candles()), db=db)
+    return bt, result
+
+
+def test_pipeline_opens_and_closes_one_trade(journal_db: DatabaseManager) -> None:
+    bt, result = _run(journal_db)
+    assert bt.closed_trades == 1
+    assert len(result.equity_curve) == len(_v_shape_candles())
+
+
+def test_journal_row_has_correct_r_accounting(journal_db: DatabaseManager) -> None:
+    _run(journal_db)
+    rows = journal_repo.get_journal_entries(journal_db)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["setup_id"] == "hl_v_reversal"
+    assert row["side"] == "LONG"
+    assert row["variant"] == "bt_yahoo"
+    assert row["entry_px"] == pytest.approx(154.5)
+    # Intrabar stop fill at the V-trough hint stop (AC5: fills at the stop price).
+    assert row["exit_reason"] == "stop_hit"
+    assert row["exit_px"] == pytest.approx(148.42575)
+    assert row["realized_R"] == pytest.approx(-1.0, abs=1e-6)
+    assert row["regime"] == "TRENDING"
+
+
+def test_existing_analysis_stack_consumes_backtest_rows(journal_db: DatabaseManager) -> None:
+    _, result = _run(journal_db)
+
+    scorecard = journal_repo.get_scorecard_rows(journal_db, variant="bt_yahoo")
+    assert [r["setup_id"] for r in scorecard] == ["hl_v_reversal"]
+
+    expectancy = journal_repo.get_expectancy_by_setup(journal_db)
+    assert any(r["setup_id"] == "hl_v_reversal" for r in expectancy)
+
+    metrics = reports.compute_metrics(result)
+    assert metrics.win_rate == 0.0  # the single trade was a stop-out
+    assert metrics.expectancy < 0.0
+
+
+def test_backtest_rows_isolated_from_live_variant(journal_db: DatabaseManager) -> None:
+    _run(journal_db)
+    assert journal_repo.get_scorecard_rows(journal_db, variant="live") == []
+
+
+def test_run_is_deterministic() -> None:
+    first, first_result = _run()
+    second, second_result = _run()
+    assert first.closed_trades == second.closed_trades
+    assert first.total_r == pytest.approx(second.total_r)
+    assert list(first_result.equity_curve) == list(second_result.equity_curve)

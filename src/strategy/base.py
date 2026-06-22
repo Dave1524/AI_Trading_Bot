@@ -90,6 +90,36 @@ class BaseStrategy(ABC):
 
     def __init__(self, config: dict) -> None:
         self.config = config
+        # Price-action toggle (backtest Phase 1): when False, the microstructure
+        # confirmation gates (l2_imbalance + spread/ATR volatility lockout) are
+        # skipped so OHLC-only data with no order book can still emit signals.
+        # Default True preserves the live path byte-for-byte.
+        self._require_microstructure_gates: bool = bool(
+            config.get("require_microstructure_gates", True)
+        )
+
+    def imbalance_confirms(
+        self, imbalance: float | None, side: Side, imbalance_min: float
+    ) -> bool:
+        """Whether ``l2_imbalance`` confirms ``side`` — the shared microstructure gate.
+
+        Live default (``require_microstructure_gates=True``): a None imbalance
+        fails and the directional threshold applies. This is byte-identical to
+        each strategy's prior inline ``imbalance is None`` / ``<= min`` /
+        ``>= -min`` check (LONG confirms only on ``imbalance > min``; SHORT only
+        on ``imbalance < -min``).
+
+        Price-action mode (``False``): the confirmation is skipped (always
+        passes), because OHLC-only sources expose no order book — see the
+        backtest harness Phase 1 brief.
+        """
+        if not self._require_microstructure_gates:
+            return True
+        if imbalance is None:
+            return False
+        if side == Side.LONG:
+            return imbalance > imbalance_min
+        return imbalance < -imbalance_min
 
     def management_profile_for(self, setup_id: str) -> ManagementProfile | None:
         """The strategy's declared exit profile (M0.5) from config's

@@ -102,16 +102,12 @@ class BreakoutStrategy(BaseStrategy):
         if spread is None or spread >= self._spread_cap_bps:
             return None
 
-        # 5. Direction gate via l2_imbalance
+        # 5. Direction gate via l2_imbalance (price-action mode falls back to EMA cross)
         imbalance = features.get("l2_imbalance")
-        if imbalance is None:
+        side = self._direction(imbalance, features)
+        if side is None:
             return None
-        if imbalance > self._imbalance_threshold:
-            side = Side.LONG
-        elif imbalance < -self._imbalance_threshold:
-            side = Side.SHORT
-        else:
-            return None  # imbalance too neutral — no directional conviction
+        imbalance = 0.0 if imbalance is None else imbalance
 
         # M2.3 — per-condition diagnostics, built from local vars (no extra reads).
         # Reaching here means every leaf passed, so met=True for all. target is the
@@ -162,3 +158,33 @@ class BreakoutStrategy(BaseStrategy):
             exchange_ts=features.get("updated_ts_ms", 0) or 0,
             entry_conditions=entry_conditions,
         )
+
+    def _direction(self, imbalance: float | None, features: dict) -> Side | None:
+        """Resolve the breakout direction, or None for no conviction.
+
+        Live (gates on): the sign of ``l2_imbalance`` beyond ``imbalance_threshold``;
+        a None or neutral imbalance yields no signal — byte-identical to the prior
+        inline gate. Price-action mode (gates off): ``l2_imbalance`` is unavailable
+        on OHLC-only data, so direction falls back to the 5m EMA(9) vs EMA(21) cross.
+        """
+        if imbalance is not None:
+            if imbalance > self._imbalance_threshold:
+                return Side.LONG
+            if imbalance < -self._imbalance_threshold:
+                return Side.SHORT
+            return None  # neutral imbalance — no directional conviction
+        if self._require_microstructure_gates:
+            return None  # live: no imbalance, no direction
+        return self._ema_direction(features)
+
+    def _ema_direction(self, features: dict) -> Side | None:
+        """5m EMA(9) vs EMA(21) cross as the price-action direction proxy."""
+        ema9 = features.get("ema9_5m")
+        ema21 = features.get("ema21_5m")
+        if ema9 is None or ema21 is None:
+            return None
+        if ema9 > ema21:
+            return Side.LONG
+        if ema9 < ema21:
+            return Side.SHORT
+        return None

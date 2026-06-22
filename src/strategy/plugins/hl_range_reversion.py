@@ -133,15 +133,11 @@ class RangeReversionStrategy(BaseStrategy):
 
         # 4. Falling-knife gate: l2_imbalance must be strictly beyond imbalance_min
         #    in the fade direction (buyers stepping in for LONG; sellers for SHORT).
+        #    Skipped in price-action mode (no order book on OHLC-only data).
         imbalance = features.get("l2_imbalance")
-        if imbalance is None:
+        if not self.imbalance_confirms(imbalance, side, self._imbalance_min):
             return None
-        imbalance = float(imbalance)
-
-        if side == Side.LONG and imbalance <= self._imbalance_min:
-            return None  # sellers still in charge → falling knife
-        if side == Side.SHORT and imbalance >= -self._imbalance_min:
-            return None  # buyers still in charge → rising knife
+        imbalance = 0.0 if imbalance is None else float(imbalance)
 
         # 5. Build enriched Signal.
 

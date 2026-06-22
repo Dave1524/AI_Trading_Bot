@@ -2008,3 +2008,43 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 ## src/risk/hl_halt_reset.py — unified HL halt reset  [2026-06-19]
 - `reset_hl_trading_halt(ops: RedisOperations) → None` — single source of truth shared by `scripts/reset_hl_trading_halt.py` and the `POST /api/hl/reset-halt` route. Clears ALL halt latches: kill switch + reason (`HLKillSwitch.deactivate`), circuit-breaker state (`HLCircuitBreaker.reset`), the session-drawdown pause `hl:executor:paused`, and `hl:executor:session_baseline` (dropped so the next fill re-baselines at current equity instead of instantly re-pausing). Before this, the session-drawdown pause was set-only (auto-expires 00:00 UTC) and no reset path cleared it.
 - `POST /api/hl/reset-halt` behavior CHANGE (signature unchanged): now also clears `hl:executor:paused` + baseline via the shared helper. Frontend `SystemRibbon` paused banner now renders the Reset button (`showReset: true`) wired to this endpoint.
+
+---
+
+## src/backtest/ — strategy backtest harness Phase 1 (Yahoo/OHLC)  [2026-06-22]
+
+### backtest/data_source.py
+- `BacktestDataSource(Protocol)` — `.events() -> Iterator[Candle | L2Book | OI]` (ascending `exchange_ts`)
+
+### backtest/yahoo_source.py
+- `YahooDataSource(symbol, start, end, interval="1d", *, base_ts_ms=1_577_836_800_000)` — `.events() -> Iterator[Candle]`; lazy `yfinance` import. Every Yahoo bar becomes one `Timeframe.M1` candle with synthetic uniform ts (`base + i*60_000`); non-zero default base so v_reversal's `if not ts` guard does not drop bar 0.
+- `candles_from_frame(frame, symbol, *, base_ts_ms=0) -> list[Candle]` — pure yfinance-DataFrame -> Candle mapper (flattens MultiIndex columns, skips NaN rows, keeps ts monotonic).
+
+### backtest/strategy_adapter.py
+- `StrategyAdapter(setup_id, config)` — fresh registered-strategy instance per run (imports `strategy.plugins` for registration); `.on_bar(snapshot) -> Signal | None`; `.setup_id`.
+
+### backtest/bar_exit_resolver.py
+- `ExitContext(side, stop_px, target_px=None, stop_reason="stop_hit")` — frozen dataclass of a bar's active exit levels.
+- `BarExit(exit_px, exit_reason)` — frozen dataclass; resolved fill.
+- `resolve_bar_exit(ctx, bar: Candle) -> BarExit | None` — intrabar stop/TP on high/low; stop wins when both inside the bar; fills at the trigger price.
+
+### backtest/journal_bridge.py
+- `build_closed_trade(*, trade_id, symbol, side: Side, entry_px, exit_px, stop_px, entry_ts_ms, exit_ts_ms, capital_usd, risk_pct, mae_px, mfe_px, exit_reason, regime, setup_id, variant="bt_yahoo", n_exits=1) -> ClosedTrade` — `r_unit=abs(entry-stop)`, side-adjusted `realized_R`, clamped `mae_R<=0`/`mfe_R>=0`.
+- `record_backtest_trade(db, trade: ClosedTrade) -> None` — INSERT OR IGNORE + commit.
+- `DEFAULT_BACKTEST_VARIANT = "bt_yahoo"`.
+
+### backtest/pipeline_backtester.py
+- `default_backtest_config() -> dict` — price-action-mode preset (gates off; optional vetoes off; SPEC-009 stop/target/sizing defaults).
+- `PipelineBacktester(*, config: dict, capital_usd: float, variant="bt_yahoo")`
+  - `.run(strategy_id: str, source: BacktestDataSource, *, db: DatabaseManager | None = None) -> SimResult` — full pipeline replay (feature engine -> adapter -> no-trade-zone/volatile/stop/target/edge-vs-cost/sizing -> intrabar exit mgmt (breakeven/chandelier/bar-count time-stop) -> fees -> journal). Reuses `SimResult`/`ExecutionKPIs` from `backtest.simulator`.
+  - `.closed_trades -> int` · `.total_r -> float`
+
+### scripts/run_backtest.py
+- CLI: `--strategy --source {yahoo} --symbols --start --end --interval --capital --variant --db --report`; prints trades/win-rate/expectancy/Sharpe/maxDD/total-R/net-P&L.
+
+### strategy/base.py — shared microstructure-gate toggle
+- `BaseStrategy.imbalance_confirms(imbalance: float | None, side: Side, imbalance_min: float) -> bool` — central l2_imbalance confirmation; gates-on byte-identical to prior inline checks (LONG confirms on `> min`, SHORT on `< -min`, None blocks), gates-off always passes.
+- `BaseStrategy._require_microstructure_gates: bool` — from config `require_microstructure_gates` (default True = live).
+
+### strategy/regimes.py — RegimeFilter gate toggle
+- `RegimeFilter.volatility_lockout(features)` now returns False when `require_microstructure_gates=False` (price-action mode); live default applies both spread + ATR/oracle triggers unchanged.

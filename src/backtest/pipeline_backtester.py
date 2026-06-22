@@ -1,0 +1,468 @@
+"""PipelineBacktester — replay a strategy through the full HL pipeline over OHLC.
+
+Wires the REAL pure functions (no live agents, no Redis): feature engine → strategy
+adapter → risk gates (no-trade-zone, volatile, stop plan, target plan, edge-vs-cost,
+stop-derived sizing) → intrabar exit resolver → fee accounting → journal. The output
+is a ``SimResult`` (equity curve + trade ledger) consumable by ``reports.compute_metrics``,
+plus R-tagged rows in ``hl_trade_journal`` (``variant=`` the run's tag) that the existing
+scorecard / expectancy stack reads back.
+
+Stubs for live-coupled stages (single-symbol Phase 1): allocator active-set =
+strategy-under-test active; positions / PnL / exposure / heat = backtest-tracked
+state reset per run; ``mark_px``/``oracle_px`` = bar close; funding = 0 when absent.
+Regime is computed offline at entry time by ``RegimeClassifier`` (close as oracle_px
+proxy) — entry-time, not the live close-time debt.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import pandas as pd
+
+from backtest.bar_exit_resolver import ExitContext, resolve_bar_exit
+from backtest.data_source import BacktestDataSource
+from backtest.journal_bridge import (
+    DEFAULT_BACKTEST_VARIANT,
+    build_closed_trade,
+    record_backtest_trade,
+)
+from backtest.simulator import ExecutionKPIs, SimResult, _NullRedisOps
+from backtest.strategy_adapter import StrategyAdapter
+from domain.events import Candle
+from domain.types import Side
+from exits.chandelier import ChandelierTrail
+from exits.stop_engine import StopPlan, compute_stop_plan
+from exits.target_planner import TargetPlan, compute_target_plan
+from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
+from features.online import OnlineFeatureEngine
+from risk.hl_edge_vs_cost import edge_vs_cost_reason
+from risk.hl_no_trade_zone import no_trade_zone_reason
+from risk.hl_sizing import compute_size_from_stop
+from risk.hl_volatile_gate import volatile_regime_reason
+from storage import hl_fills_repo
+from storage.database import DatabaseManager
+from strategy.regime_classifier import RegimeClassifier
+
+_BPS = 10_000.0
+_DEFAULT_TAKER_FEE_BPS = 2.5  # per leg (≈ 5 bps round trip), mirrors PaperSim
+_DEFAULT_CHANDELIER_PERIOD = 3
+
+
+def default_backtest_config() -> dict[str, Any]:
+    """A price-action-mode config preset for OHLC research runs.
+
+    Microstructure gates OFF (no order book on OHLC); the optional-veto gates
+    (edge-vs-cost, no-trade-zone, volatile-veto) default OFF so a run produces
+    trades with current SPEC-009 stop/target/sizing defaults. Tuning these per
+    timeframe is the documented follow-up (the M1 thresholds do not transfer).
+    """
+    return {
+        "require_microstructure_gates": False,
+        "risk_per_trade_pct": 0.005,
+        "max_leverage": 3.0,
+        "taker_fee_bps": _DEFAULT_TAKER_FEE_BPS,
+        "chandelier_period": _DEFAULT_CHANDELIER_PERIOD,
+        "time_stop_bars": 0,  # 0 = disabled; bar-count time-stop (not wall-clock)
+        "edge_vs_cost_enabled": False,
+        "no_trade_zone_enabled": False,
+        "volatile_regime_mode": "off",
+    }
+
+
+@dataclass
+class _OpenPosition:
+    """Backtest-tracked state for one open position."""
+
+    trade_id: str
+    side: Side
+    setup_id: str
+    entry_px: float
+    entry_ts_ms: int
+    size: float
+    initial_stop_px: float
+    r_distance: float
+    stop_px: float
+    stop_reason: str
+    target_px: float | None
+    regime: str
+    risk_pct: float
+    entry_fee: float
+    breakeven_enabled: bool
+    breakeven_at_r: float
+    trail: ChandelierTrail | None
+    bars_held: int = 0
+    breakeven_done: bool = False
+    mae_px: float = 0.0
+    mfe_px: float = 0.0
+
+
+class PipelineBacktester:
+    """Replay one strategy through the full pipeline over a ``BacktestDataSource``."""
+
+    def __init__(
+        self,
+        *,
+        config: dict[str, Any],
+        capital_usd: float,
+        variant: str = DEFAULT_BACKTEST_VARIANT,
+    ) -> None:
+        self._config = config
+        self._capital_usd = capital_usd
+        self._variant = variant
+        self._fee_frac = float(config.get("taker_fee_bps", _DEFAULT_TAKER_FEE_BPS)) / _BPS
+        self._chandelier_period = int(config.get("chandelier_period", _DEFAULT_CHANDELIER_PERIOD))
+        self._time_stop_bars = int(config.get("time_stop_bars", 0))
+
+    def run(
+        self,
+        strategy_id: str,
+        source: BacktestDataSource,
+        *,
+        db: DatabaseManager | None = None,
+    ) -> SimResult:
+        """Replay ``strategy_id`` over ``source``; persist journal rows when ``db`` set."""
+        self._reset(strategy_id, db)
+        for event in source.events():
+            if isinstance(event, Candle):
+                self._on_candle(event)
+        self._flush_open_position()
+        return self._build_result()
+
+    # ------------------------------------------------------------------
+    # Run lifecycle
+    # ------------------------------------------------------------------
+
+    def _reset(self, strategy_id: str, db: DatabaseManager | None) -> None:
+        self._adapter = StrategyAdapter(strategy_id, self._config)
+        self._engine = OnlineFeatureEngine(_NullRedisOps())
+        self._regime = RegimeClassifier(self._config)
+        self._db = db
+        if db is not None:
+            hl_fills_repo.initialize_journal(db)
+        self._pos: _OpenPosition | None = None
+        self._realized_net = 0.0
+        self._total_r = 0.0
+        self._trade_seq = 0
+        self._closed_count = 0
+        self._rows: list[dict[str, Any]] = []
+        self._equity_points: list[tuple[int, float]] = []
+        self._last_close = 0.0
+        self._last_ts = 0
+
+    def _on_candle(self, candle: Candle) -> None:
+        self._engine.on_event(candle)
+        snapshot = self._snapshot_for(candle)
+        regime = self._classify(snapshot)
+        self._last_close = float(candle.close)
+        self._last_ts = candle.exchange_ts
+
+        if self._pos is not None:
+            self._manage_open(candle, snapshot)
+        if self._pos is None:
+            self._try_enter(candle, snapshot, regime)
+        self._equity_points.append((candle.exchange_ts, self._equity(self._last_close)))
+
+    def _snapshot_for(self, candle: Candle) -> dict[str, Any]:
+        """Feature snapshot with bar-close price overlay + event-time stamping.
+
+        OHLC sources carry no OI event, so ``mark_px``/``oracle_px`` are absent;
+        we proxy both with the bar close. ``updated_ts_ms`` is overridden with the
+        event's ``exchange_ts`` (the engine stamps wall-clock) so bar-bucketing
+        and staleness logic are deterministic on event time (AC8).
+        """
+        snapshot = self._engine.get_snapshot(candle.market)
+        snapshot["mark_px"] = float(candle.close)
+        snapshot["oracle_px"] = float(candle.close)
+        snapshot["updated_ts_ms"] = candle.exchange_ts
+        return snapshot
+
+    def _classify(self, snapshot: dict[str, Any]) -> str:
+        decision = self._regime.classify(snapshot)
+        return decision.regime if decision is not None else "unknown"
+
+    # ------------------------------------------------------------------
+    # Entry: the pure risk pipeline
+    # ------------------------------------------------------------------
+
+    def _try_enter(self, candle: Candle, snapshot: dict[str, Any], regime: str) -> None:
+        signal = self._adapter.on_bar(snapshot)
+        if signal is None:
+            return
+        entry_px = float(candle.close)
+        if not self._entry_gates_pass(signal.side, entry_px, snapshot, regime):
+            return
+        stop_plan = self._stop_plan(signal, entry_px, snapshot, regime)
+        if stop_plan is None:
+            return
+        target_plan = self._target_plan(signal, stop_plan, entry_px, snapshot)
+        if target_plan is None:
+            return
+        if edge_vs_cost_reason(target_plan, entry_px, self._config) is not None:
+            return
+        size = self._size(signal, entry_px, stop_plan)
+        if size <= 0.0:
+            return
+        self._open_position(signal, candle, stop_plan, target_plan, size, regime)
+
+    def _entry_gates_pass(
+        self, side: Side, entry_px: float, snapshot: dict[str, Any], regime: str
+    ) -> bool:
+        if no_trade_zone_reason(side, entry_px, snapshot, self._config) is not None:
+            return False
+        if volatile_regime_reason({"regime": regime}, self._config) is not None:
+            return False
+        return True
+
+    def _stop_plan(
+        self, signal: Any, entry_px: float, snapshot: dict[str, Any], regime: str
+    ) -> StopPlan | None:
+        plan = compute_stop_plan(
+            entry_px, signal.side.value, snapshot, {"regime": regime}, self._config
+        )
+        return apply_stop_hint(plan, signal.stop_px, entry_px, signal.side.value, self._config)
+
+    def _target_plan(
+        self, signal: Any, stop_plan: StopPlan, entry_px: float, snapshot: dict[str, Any]
+    ) -> TargetPlan | None:
+        profile = signal.management_profile
+        tp_split = profile.tp_split if profile is not None else None
+        plan = compute_target_plan(
+            stop_plan, entry_px, signal.side.value, snapshot, self._config, tp_split
+        )
+        return apply_targets_hint(plan, signal.targets, entry_px, signal.side.value)
+
+    def _size(self, signal: Any, entry_px: float, stop_plan: StopPlan) -> float:
+        signal.price = entry_px
+        sizing_cfg = {**self._config, "reduce_size": stop_plan.reduce_size_signal}
+        return compute_size_from_stop(signal, self._capital_usd, stop_plan.stop_distance, sizing_cfg)
+
+    def _open_position(
+        self,
+        signal: Any,
+        candle: Candle,
+        stop_plan: StopPlan,
+        target_plan: TargetPlan,
+        size: float,
+        regime: str,
+    ) -> None:
+        entry_px = float(candle.close)
+        target_px, trail = self._exit_style(signal.side, target_plan)
+        entry_fee = entry_px * size * self._fee_frac
+        self._realized_net -= entry_fee
+        self._trade_seq += 1
+        self._pos = _OpenPosition(
+            trade_id=f"{candle.market}-{self._variant}-{self._trade_seq}",
+            side=signal.side,
+            setup_id=signal.setup_id,
+            entry_px=entry_px,
+            entry_ts_ms=candle.exchange_ts,
+            size=size,
+            initial_stop_px=stop_plan.stop_px,
+            r_distance=stop_plan.stop_distance,
+            stop_px=stop_plan.stop_px,
+            stop_reason="stop_hit",
+            target_px=target_px,
+            regime=regime,
+            risk_pct=float(self._config.get("risk_per_trade_pct", 0.005)),
+            entry_fee=entry_fee,
+            breakeven_enabled=target_plan.breakeven_enabled,
+            breakeven_at_r=target_plan.breakeven_at_r,
+            trail=trail,
+        )
+        self._record_row(candle.exchange_ts, signal.side, size, entry_px, entry_fee, 0.0)
+
+    def _exit_style(
+        self, side: Side, target_plan: TargetPlan
+    ) -> tuple[float | None, ChandelierTrail | None]:
+        """TRENDING (trailing multiplier set) trails the runner with no fixed TP;
+        RANGE exits at the fixed first target. Partial scale-out is a Phase-1 non-goal."""
+        if target_plan.trailing_atr_multiplier is not None:
+            trail = ChandelierTrail(
+                period=self._chandelier_period,
+                k=target_plan.trailing_atr_multiplier,
+                side=side.value,
+            )
+            return None, trail
+        return target_plan.net_target_1_px, None
+
+    # ------------------------------------------------------------------
+    # Open-position management
+    # ------------------------------------------------------------------
+
+    def _manage_open(self, candle: Candle, snapshot: dict[str, Any]) -> None:
+        pos = self._pos
+        assert pos is not None
+        ctx = ExitContext(
+            side=pos.side,
+            stop_px=pos.stop_px,
+            target_px=pos.target_px,
+            stop_reason=pos.stop_reason,
+        )
+        bar_exit = resolve_bar_exit(ctx, candle)
+        if bar_exit is not None:
+            self._close(bar_exit.exit_px, bar_exit.exit_reason, candle.exchange_ts)
+            return
+        pos.bars_held += 1
+        self._sample_excursion(pos, candle)
+        if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
+            self._close(float(candle.close), "time_stop", candle.exchange_ts)
+            return
+        self._advance_breakeven(pos)
+        self._advance_trail(pos, candle, snapshot)
+
+    def _sample_excursion(self, pos: _OpenPosition, candle: Candle) -> None:
+        for mark in (float(candle.high), float(candle.low)):
+            excursion = _excursion(pos.side, pos.entry_px, mark)
+            pos.mae_px = min(pos.mae_px, excursion)
+            pos.mfe_px = max(pos.mfe_px, excursion)
+
+    def _advance_breakeven(self, pos: _OpenPosition) -> None:
+        if not pos.breakeven_enabled or pos.breakeven_done or pos.r_distance <= 0:
+            return
+        if pos.mfe_px / pos.r_distance < pos.breakeven_at_r:
+            return
+        pos.stop_px = _tighter(pos.side, pos.stop_px, pos.entry_px)
+        pos.stop_reason = "breakeven_stop"
+        pos.breakeven_done = True
+
+    def _advance_trail(self, pos: _OpenPosition, candle: Candle, snapshot: dict[str, Any]) -> None:
+        if pos.trail is None:
+            return
+        extreme = float(candle.high) if pos.side == Side.LONG else float(candle.low)
+        level = pos.trail.update(extreme, snapshot.get("atr_1m"))
+        if level is None:
+            return
+        tightened = _tighter(pos.side, pos.stop_px, level)
+        if tightened != pos.stop_px:
+            pos.stop_px = tightened
+            pos.stop_reason = "runner_trail_stop"
+
+    def _flush_open_position(self) -> None:
+        if self._pos is not None:
+            self._close(self._last_close, "end_of_data", self._last_ts)
+
+    def _close(self, exit_px: float, exit_reason: str, exit_ts_ms: int) -> None:
+        pos = self._pos
+        assert pos is not None
+        gross = _excursion(pos.side, pos.entry_px, exit_px) * pos.size
+        exit_fee = exit_px * pos.size * self._fee_frac
+        self._realized_net += gross - exit_fee
+        net = gross - pos.entry_fee - exit_fee
+        if pos.r_distance > 0:
+            self._total_r += _excursion(pos.side, pos.entry_px, exit_px) / pos.r_distance
+        self._closed_count += 1
+        self._write_journal(pos, exit_px, exit_reason, exit_ts_ms)
+        self._record_row(exit_ts_ms, _closing_side(pos.side), pos.size, exit_px, exit_fee, net)
+        self._pos = None
+
+    def _write_journal(
+        self, pos: _OpenPosition, exit_px: float, exit_reason: str, exit_ts_ms: int
+    ) -> None:
+        if self._db is None:
+            return
+        closed = build_closed_trade(
+            trade_id=pos.trade_id,
+            symbol=pos.trade_id.split("-")[0],
+            side=pos.side,
+            entry_px=pos.entry_px,
+            exit_px=exit_px,
+            stop_px=pos.initial_stop_px,
+            entry_ts_ms=pos.entry_ts_ms,
+            exit_ts_ms=exit_ts_ms,
+            capital_usd=self._capital_usd,
+            risk_pct=pos.risk_pct,
+            mae_px=pos.mae_px,
+            mfe_px=pos.mfe_px,
+            exit_reason=exit_reason,
+            regime=pos.regime,
+            setup_id=pos.setup_id,
+            variant=self._variant,
+        )
+        record_backtest_trade(self._db, closed)
+
+    # ------------------------------------------------------------------
+    # Equity + result assembly
+    # ------------------------------------------------------------------
+
+    def _equity(self, mark_px: float) -> float:
+        equity = self._capital_usd + self._realized_net
+        if self._pos is not None:
+            equity += _excursion(self._pos.side, self._pos.entry_px, mark_px) * self._pos.size
+        return equity
+
+    def _record_row(
+        self,
+        ts_ms: int,
+        side: Side,
+        size: float,
+        fill_px: float,
+        fee_usd: float,
+        realized_pnl_usd: float,
+    ) -> None:
+        self._rows.append(
+            {
+                "ts_ms": ts_ms,
+                "action": "buy" if side == Side.LONG else "sell",
+                "requested_qty": size,
+                "filled_qty": size,
+                "filled": True,
+                "avg_fill_px": fill_px,
+                "fee_usd": fee_usd,
+                "funding_usd": 0.0,
+                "slippage_bps": 0.0,
+                "realized_pnl_usd": realized_pnl_usd,
+                "equity_after_usd": self._capital_usd + self._realized_net,
+            }
+        )
+
+    def _build_result(self) -> SimResult:
+        equity_curve = pd.Series(
+            [value for _, value in self._equity_points],
+            index=[ts for ts, _ in self._equity_points],
+            dtype=float,
+        )
+        if equity_curve.empty:
+            equity_curve = pd.Series([self._capital_usd], index=[0], dtype=float)
+        trade_ledger = pd.DataFrame(self._rows) if self._rows else _empty_ledger()
+        return SimResult(
+            equity_curve=equity_curve,
+            trade_ledger=trade_ledger,
+            exec_kpis=ExecutionKPIs(0.0, 0.0, 0.0, 1.0, 0.0),
+        )
+
+    @property
+    def closed_trades(self) -> int:
+        return self._closed_count
+
+    @property
+    def total_r(self) -> float:
+        return self._total_r
+
+
+def _excursion(side: Side, entry_px: float, mark_px: float) -> float:
+    if side == Side.LONG:
+        return mark_px - entry_px
+    return entry_px - mark_px
+
+
+def _tighter(side: Side, current_stop: float, candidate: float) -> float:
+    """Move the stop only in the trade's favour: never loosen it."""
+    if side == Side.LONG:
+        return max(current_stop, candidate)
+    return min(current_stop, candidate)
+
+
+def _closing_side(side: Side) -> Side:
+    return Side.SHORT if side == Side.LONG else Side.LONG
+
+
+def _empty_ledger() -> pd.DataFrame:
+    return pd.DataFrame(
+        columns=[
+            "ts_ms", "action", "requested_qty", "filled_qty", "filled",
+            "avg_fill_px", "fee_usd", "funding_usd", "slippage_bps",
+            "realized_pnl_usd", "equity_after_usd",
+        ]
+    )

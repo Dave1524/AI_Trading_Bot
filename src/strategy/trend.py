@@ -86,14 +86,11 @@ class TrendContinuationStrategy(BaseStrategy):
         else:
             return None  # equal — no directional conviction
 
-        # 4. L2 order book imbalance confirms direction
+        # 4. L2 order book imbalance confirms direction (skipped in price-action mode)
         imbalance = features.get("l2_imbalance")
-        if imbalance is None:
+        if not self.imbalance_confirms(imbalance, candidate_side, self._imbalance_min):
             return None
-        if candidate_side == Side.LONG and imbalance <= self._imbalance_min:
-            return None
-        if candidate_side == Side.SHORT and imbalance >= -self._imbalance_min:
-            return None
+        imbalance = 0.0 if imbalance is None else imbalance
 
         # M2.3 — per-condition diagnostics, built from local vars (no extra reads).
         # Reaching here means every leaf passed, so met=True for all. target is the

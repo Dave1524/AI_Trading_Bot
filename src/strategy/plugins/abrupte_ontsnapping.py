@@ -174,17 +174,13 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
         if distance_from_level > band_distance:
             return None  # price not in retest zone
 
-        # 6. l2_imbalance confirmation — must align with break direction.
-        imbalance = features.get("l2_imbalance")
-        if imbalance is None:
-            return None
-        imbalance = float(imbalance)
-
+        # 6. l2_imbalance confirmation — must align with break direction
+        #    (skipped in price-action mode).
         side = self._break_record.side
-        if side == Side.LONG and imbalance <= self._imbalance_min:
-            return None  # needs positive imbalance to confirm long continuation
-        if side == Side.SHORT and imbalance >= -self._imbalance_min:
-            return None  # needs negative imbalance to confirm short continuation
+        imbalance = features.get("l2_imbalance")
+        if not self.imbalance_confirms(imbalance, side, self._imbalance_min):
+            return None
+        imbalance = 0.0 if imbalance is None else float(imbalance)
 
         # 7. All conditions met — build enriched Signal.
         buffer_px = broken_level * self._level_buffer_bps / _BPS

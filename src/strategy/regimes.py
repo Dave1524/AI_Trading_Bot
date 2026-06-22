@@ -25,6 +25,10 @@ class RegimeFilter:
         self._adx_range_max: float = float(config.get("adx_range_max", 20.0))
         self._spread_bps_lockout: float = float(config.get("spread_bps_lockout", 20.0))
         self._vol_lockout_atr_bps: float = float(config.get("vol_lockout_atr_bps", 100.0))
+        # Price-action toggle (backtest Phase 1). Default True = live path unchanged.
+        self._require_microstructure_gates: bool = bool(
+            config.get("require_microstructure_gates", True)
+        )
 
     def volatility_lockout(self, features: dict) -> bool:
         """Return True when trading must halt due to high volatility or wide spread.
@@ -36,7 +40,15 @@ class RegimeFilter:
           - spread_bps > spread_bps_lockout, OR
           - atr_1m / oracle_px * 10_000 > vol_lockout_atr_bps
         Returns False if required values are None (safe default: do not lockout on missing data).
+
+        Price-action mode (``require_microstructure_gates=False``): both triggers
+        are realtime-microstructure / M1-tuned gates that do not transfer to HTF
+        OHLC research (a daily ATR routinely clears the 100-bps absolute floor),
+        so the lockout is disabled. The live default applies both triggers.
         """
+        if not self._require_microstructure_gates:
+            return False
+
         spread = features.get("spread_bps")
         if spread is not None and spread > self._spread_bps_lockout:
             return True
