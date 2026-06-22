@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from exits.stop_engine import StopPlan, compute_stop_plan
+from exits.stop_engine import StopPlan, compute_stop_plan, min_stop_distance
 from pre_trade.context import build_context_from_signal
 from pre_trade.framework_gate import completeness_count
 
@@ -226,6 +226,92 @@ class TestMinAtrFloor:
         )
         assert plan is not None
         assert plan.stop_distance == pytest.approx(8.2)
+
+
+class TestCostFloor:
+    """Cost floor: no stop tighter than min_stop_cost_mult × round-trip cost."""
+
+    def test_cost_floor_disabled_by_default(self):
+        # No min_stop_cost_mult key → bare min_atr_pct floor (back-compat / live golden).
+        assert min_stop_distance(100.0, _cfg()) == pytest.approx(100.0 * 0.0010)
+
+    def test_cost_floor_zero_mult_disabled(self):
+        cfg = _cfg(min_stop_cost_mult=0.0, edge_vs_cost_round_trip_bps=12.0)
+        assert min_stop_distance(100.0, cfg) == pytest.approx(100.0 * 0.0010)
+
+    def test_cost_floor_dominates_when_wider(self):
+        # 3.0 × 12 bps = 36 bps = 0.36 pt; min_atr_pct 10 bps = 0.10 pt → cost wins.
+        cfg = _cfg(min_stop_cost_mult=3.0, edge_vs_cost_round_trip_bps=12.0)
+        assert min_stop_distance(100.0, cfg) == pytest.approx(0.36)
+
+    def test_min_atr_pct_dominates_when_wider(self):
+        # min_atr_pct 50 bps (0.50) > cost floor 36 bps (0.36) → min_atr_pct wins.
+        cfg = _cfg(
+            min_stop_cost_mult=3.0, edge_vs_cost_round_trip_bps=12.0, min_atr_pct=0.005
+        )
+        assert min_stop_distance(100.0, cfg) == pytest.approx(0.50)
+
+    def test_cost_floor_widens_atr_stop(self):
+        # entry 1640, atr 0.18, k 2.5 → k*atr = 0.45 pt. min_atr_pct floor = 1.64 pt.
+        # Cost floor 3 × 12 bps = 36 bps = 5.904 pt → dominates both.
+        cfg = _cfg(min_stop_cost_mult=3.0, edge_vs_cost_round_trip_bps=12.0)
+        plan = compute_stop_plan(1640.0, "LONG", {"atr_1m": 0.18}, _regime("TRENDING"), cfg)
+        assert plan is not None
+        assert plan.stop_distance == pytest.approx(1640.0 * 0.0036)  # 5.904
+
+
+class TestIntervalResolution:
+    """Interval overlay: 1m/absent is a pure no-op; a 1d override widens floors/k."""
+
+    def _interval_cfg(self, interval: str, **overrides: Any) -> dict[str, Any]:
+        return _cfg(
+            bar_interval=interval,
+            stop_params_by_interval={
+                "1d": {"min_atr_pct": 0.01, "k_atr_trend": 3.5},
+            },
+            **overrides,
+        )
+
+    def test_1m_interval_is_no_op(self):
+        cfg = self._interval_cfg("1m")
+        assert min_stop_distance(100.0, cfg) == pytest.approx(100.0 * 0.0010)
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), cfg)
+        assert plan is not None
+        assert plan.k_used == 2.5  # flat k_atr_trend, not the 1d override
+
+    def test_absent_interval_is_no_op(self):
+        # No bar_interval key at all → flat keys.
+        cfg = _cfg(stop_params_by_interval={"1d": {"min_atr_pct": 0.01}})
+        assert min_stop_distance(100.0, cfg) == pytest.approx(100.0 * 0.0010)
+
+    def test_1d_override_widens_floor_and_k(self):
+        cfg = self._interval_cfg("1d")
+        # min_atr_pct override 0.01 → 1.0 pt floor at entry 100.
+        assert min_stop_distance(100.0, cfg) == pytest.approx(1.0)
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), cfg)
+        assert plan is not None
+        assert plan.k_used == 3.5  # the 1d k override applied
+
+    def test_missing_interval_entry_falls_back(self):
+        # bar_interval points at an interval with no override entry → flat keys.
+        cfg = self._interval_cfg("4h")
+        assert min_stop_distance(100.0, cfg) == pytest.approx(100.0 * 0.0010)
+
+
+class TestLiveGoldenPlan:
+    """A live-shape config (1m, no cost floor, no overlay) is byte-identical."""
+
+    def test_live_plan_unchanged(self):
+        # Mirrors the pre-change behavior exactly: k_atr_trend stop, floor inert.
+        plan = compute_stop_plan(ENTRY, "LONG", {"atr_1m": ATR}, _regime("TRENDING"), _cfg())
+        assert plan == StopPlan(
+            stop_px=pytest.approx(ENTRY - 2.5 * ATR),
+            stop_distance=pytest.approx(2.5 * ATR),
+            k_used=2.5,
+            basis="atr",
+            regime="TRENDING",
+            reduce_size_signal=False,
+        )
 
 
 class TestBuildContextWithStop:

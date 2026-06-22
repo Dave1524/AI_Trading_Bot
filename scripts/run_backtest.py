@@ -51,7 +51,9 @@ def main(argv: list[str] | None = None) -> int:
     db = DatabaseManager(args.db)
     hl_fills_repo.initialize_journal(db)
     backtester = PipelineBacktester(
-        config=default_backtest_config(), capital_usd=args.capital, variant=args.variant
+        config=default_backtest_config(bar_interval=args.interval),
+        capital_usd=args.capital,
+        variant=args.variant,
     )
     result = backtester.run(args.strategy, source, db=db)
     _print_summary(args, backtester, result)

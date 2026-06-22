@@ -523,6 +523,101 @@ class TestDirectionGate:
 
 
 # ---------------------------------------------------------------------------
+# ATR-fraction retest band (fix-hl-timeframe-aware-strategy-params)
+# ---------------------------------------------------------------------------
+
+class TestAtrFractionRetestBand:
+    def test_1m_scale_reproduces_15bps_floor(self):
+        """Tiny/absent ATR → floor governs → the legacy 15 bps behavior (regression)."""
+        s = _strategy(lookback_bars=5)
+        # range_high=101.0; floor band = 15 bps ≈ 0.1515. Retest 50 bps away (100.495)
+        # must be REJECTED at 1m scale (atr_1m absent → floor).
+        sig = _feed_break_then_retest(
+            s, break_range_pct=1.5, break_rel_volume=3.0,
+            retest_mark_px=100.495, range_high=101.0,  # ~50 bps below the level
+            retest_l2_imbalance=0.3,
+        )
+        assert sig is None
+
+    def test_daily_scale_atr_widens_band(self):
+        """A daily-scale ATR% widens the band so a ~50 bps retest now PASSES."""
+        # atr_1m=3.0 on price ~101 → atr_pct ≈ 297 bps; band = 0.25 × 297 ≈ 74 bps.
+        # Price-action mode (as the daily backtest runs) → no volatility lockout on
+        # the daily-scale ATR. The break bar and retest bar both carry that ATR.
+        s = _strategy(lookback_bars=5, require_microstructure_gates=False)
+        s.on_bar(_features(
+            mark_px=101.5, range_high=101.0, range_low=99.0,
+            range_pct=1.5, rel_volume_1m=3.0, l2_imbalance=0.0, atr_1m=3.0,
+        ))
+        for i in range(3):
+            s.on_bar(_features(
+                range_high=101.0, range_low=99.0, range_pct=0.5,
+                rel_volume_1m=1.0, atr_1m=3.0,
+                updated_ts_ms=1_700_000_000_000 + (i + 1) * 1_000,
+            ))
+        sig = s.on_bar(_features(
+            mark_px=100.495, range_high=101.0, range_low=99.0,  # ~50 bps below level
+            range_pct=0.5, rel_volume_1m=1.0, l2_imbalance=0.3, atr_1m=3.0,
+            updated_ts_ms=1_700_000_000_000 + 5_000,
+        ))
+        assert sig is not None
+        assert sig.side == Side.LONG
+
+    def test_floor_overrides_when_wider_than_atr_term(self):
+        """A custom floor wider than the ATR term still governs (max semantics)."""
+        s = _strategy(
+            lookback_bars=5, retest_band_bps_floor=80.0, k_retest=0.25,
+            require_microstructure_gates=False,
+        )
+        # atr_1m=0.5 on ~101 → atr_pct ≈ 49.5 bps; k×atr ≈ 12.4 bps < 80 floor.
+        # 70 bps retest passes only because the floor is 80 bps.
+        s.on_bar(_features(
+            mark_px=101.5, range_high=101.0, range_pct=1.5,
+            rel_volume_1m=3.0, l2_imbalance=0.0, atr_1m=0.5,
+        ))
+        for i in range(3):
+            s.on_bar(_features(range_pct=0.5, rel_volume_1m=1.0, atr_1m=0.5,
+                               updated_ts_ms=1_700_000_000_000 + (i + 1) * 1_000))
+        sig = s.on_bar(_features(
+            mark_px=100.293, range_high=101.0,  # ~70 bps below the level
+            range_pct=0.5, rel_volume_1m=1.0, l2_imbalance=0.3, atr_1m=0.5,
+            updated_ts_ms=1_700_000_000_000 + 5_000,
+        ))
+        assert sig is not None
+
+
+class TestTimeframeRelVolume:
+    def test_daily_overlay_raises_rel_volume_min(self):
+        """The 1d timeframe overlay lifts rel_volume_min; a 1.9× break no longer arms."""
+        cfg = _config(
+            lookback_bars=5,
+            bar_interval="1d",
+            timeframe_params={"1d": {SETUP_ID_EXPECTED: {"rel_volume_min": 2.2}}},
+        )
+        s = AbrupteOntsnappingStrategy(cfg)
+        # 1.9× clears the 1.8 default but NOT the 2.2 daily floor → never arms.
+        sig = _feed_break_then_retest(
+            s, break_range_pct=1.5, break_rel_volume=1.9,
+            retest_mark_px=101.05, retest_l2_imbalance=0.3,
+        )
+        assert sig is None
+
+    def test_live_1m_keeps_default_rel_volume_min(self):
+        """1m bar_interval is a no-op overlay → the 1.8 default still arms at 1.9×."""
+        cfg = _config(
+            lookback_bars=5,
+            bar_interval="1m",
+            timeframe_params={"1d": {SETUP_ID_EXPECTED: {"rel_volume_min": 2.2}}},
+        )
+        s = AbrupteOntsnappingStrategy(cfg)
+        sig = _feed_break_then_retest(
+            s, break_range_pct=1.5, break_rel_volume=1.9,
+            retest_mark_px=101.05, retest_l2_imbalance=0.3,
+        )
+        assert sig is not None
+
+
+# ---------------------------------------------------------------------------
 # AC7: Registration — @register and build_enabled
 # ---------------------------------------------------------------------------
 

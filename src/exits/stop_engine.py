@@ -43,6 +43,19 @@ _DEFAULT_ATR_KEY = "atr_1m"
 # Minimum stop distance as a fraction of entry (10 bps). Floors the ATR distance so a
 # warmup or too-fine ATR can't place the stop inside the noise band (Bug 3 / SPEC-009 S3).
 _DEFAULT_MIN_ATR_PCT = 0.0010
+# Cost floor multiple: no protective stop may be tighter than this multiple of the true
+# round-trip cost, so per-trade fee drag stays <= 1/mult of R. 0.0 = disabled (the live
+# default until a config sets it), which keeps the bare-ATR floor byte-identical.
+_DEFAULT_MIN_STOP_COST_MULT = 0.0
+# True round-trip cost in bps. Reuses the edge-vs-cost gate's knob name so the stop floor
+# and the entry gate read the SAME cost number (no second cost that can drift).
+_DEFAULT_ROUND_TRIP_BPS = 12.0
+_BPS = 10_000.0
+
+# Live runs feed 1m bars (no interval override). The backtest stamps ``bar_interval`` so
+# the engine can overlay interval-appropriate stop params (e.g. a wider ``min_atr_pct``
+# floor at 1d) — a 10 bps floor calibrated for 1m noise is absurdly tight on a daily bar.
+_LIVE_BAR_INTERVAL = "1m"
 
 _BASIS_ATR = "atr"
 _BASIS_STRUCTURE = "structure"
@@ -94,17 +107,18 @@ def _build_plan(
 ) -> StopPlan | None:
     if entry_px <= 0:
         return None
-    atr = _read_atr(features, config)
+    cfg = _resolve_interval_config(config)
+    atr = _read_atr(features, cfg)
     if atr is None:
         return None
 
     regime = _resolve_regime(regime_json)
-    k = _select_k(regime, config)
-    atr_distance = _floor_atr_distance(k * atr, entry_px, config)
+    k = _select_k(regime, cfg)
+    atr_distance = _floor_atr_distance(k * atr, entry_px, cfg)
     atr_stop_px = _atr_stop_px(entry_px, side, atr_distance)
 
     basis, stop_px, stop_distance = _apply_structure_override(
-        entry_px, side, atr_stop_px, atr_distance, features, config
+        entry_px, side, atr_stop_px, atr_distance, features, cfg
     )
     return StopPlan(
         stop_px=stop_px,
@@ -126,15 +140,54 @@ def _read_atr(features: dict[str, Any], config: dict[str, Any]) -> float | None:
     return atr if atr > 0 else None
 
 
-def min_stop_distance(entry_px: float, config: dict[str, Any]) -> float:
-    """The ``min_atr_pct`` floor as an absolute distance (Bug 3, SPEC-009 S3).
+def _resolve_interval_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Overlay the interval-specific stop params onto the base config.
 
-    Public because the same floor gates strategy stop HINTS (M1,
-    ``exits.trade_intent_hints``): a hint tighter than this would size LARGER
-    via stop-derived sizing — the one direction that loosens risk.
+    Live feeds 1m (or stamps no ``bar_interval``) → no override → the returned
+    dict is the input unchanged, so the live stop path is byte-identical. The
+    backtest stamps ``bar_interval`` + a ``stop_params_by_interval`` sub-dict;
+    the matching entry is shallow-merged over the base reads (``k_atr_*``,
+    ``min_atr_pct``, ``atr_key``). Fail-open: a missing/non-dict override or a
+    1m/absent interval returns the base config verbatim.
     """
-    min_pct = float(config.get("min_atr_pct", _DEFAULT_MIN_ATR_PCT))
-    return entry_px * min_pct
+    interval = config.get("bar_interval")
+    if not interval or str(interval) == _LIVE_BAR_INTERVAL:
+        return config
+    overrides = config.get("stop_params_by_interval")
+    if not isinstance(overrides, dict):
+        return config
+    override = overrides.get(str(interval))
+    if not isinstance(override, dict):
+        return config
+    return {**config, **override}
+
+
+def _cost_floor_pct(config: dict[str, Any]) -> float:
+    """The round-trip-cost floor as a fraction of entry (0.0 when disabled).
+
+    Reuses ``edge_vs_cost_round_trip_bps`` so the stop floor and the edge-vs-cost
+    entry gate read the SAME cost number. ``min_stop_cost_mult <= 0`` disables it.
+    """
+    mult = float(config.get("min_stop_cost_mult", _DEFAULT_MIN_STOP_COST_MULT))
+    if mult <= 0:
+        return 0.0
+    round_trip_bps = float(config.get("edge_vs_cost_round_trip_bps", _DEFAULT_ROUND_TRIP_BPS))
+    return mult * round_trip_bps / _BPS
+
+
+def min_stop_distance(entry_px: float, config: dict[str, Any]) -> float:
+    """The protective-stop floor as an absolute distance (Bug 3, SPEC-009 S3).
+
+    The wider of two floors: the ``min_atr_pct`` noise floor and the round-trip
+    cost floor (``min_stop_cost_mult`` × cost). Public because the same floor
+    gates strategy stop HINTS (M1, ``exits.trade_intent_hints``): a hint tighter
+    than this would size LARGER via stop-derived sizing — the one direction that
+    loosens risk. Resolves the interval overlay so the hint floor is also
+    interval-aware.
+    """
+    cfg = _resolve_interval_config(config)
+    min_pct = float(cfg.get("min_atr_pct", _DEFAULT_MIN_ATR_PCT))
+    return entry_px * max(min_pct, _cost_floor_pct(cfg))
 
 
 def _floor_atr_distance(raw_distance: float, entry_px: float, config: dict[str, Any]) -> float:

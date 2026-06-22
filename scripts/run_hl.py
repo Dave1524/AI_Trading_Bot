@@ -43,6 +43,9 @@ _DEFAULT_RISK_CONFIG = {
     "ws_disconnect_window_sec": 60,
     "risk_pct": 0.01,
     "k_atr": 2.0,
+    # Cost floor on the protective stop — see hl_default_risk_config.py. 3.0 × 12 bps round
+    # trip = 36 bps min stop, capping worst-case fee drag at <= 0.33R. 0.0 disables.
+    "min_stop_cost_mult": 3.0,
     # SPEC-009 S6 perps guards (Story 05) — wired as live HLRiskAgent vetoes in Story 06.
     "liq_buffer_mult": 2.5,
     "funding_r_threshold": 0.20,

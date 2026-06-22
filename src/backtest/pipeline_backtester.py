@@ -50,13 +50,39 @@ _DEFAULT_TAKER_FEE_BPS = 2.5  # per leg (≈ 5 bps round trip), mirrors PaperSim
 _DEFAULT_CHANDELIER_PERIOD = 3
 
 
-def default_backtest_config() -> dict[str, Any]:
+# Interval-appropriate stop floors (fix-hl-interval-aware-stop-cost-floor). The 10 bps
+# ``min_atr_pct`` floor is calibrated for 1m noise; on a daily bar (range often >100 bps)
+# it places the stop a fraction of the move away, inflating R multiples and Sharpe. These
+# widen the floor to each interval's noise band. k_atr is NOT overridden — k × ATR already
+# scales with interval because the snapshot ATR is the fed-bar's ATR.
+_STOP_PARAMS_BY_INTERVAL: dict[str, dict[str, Any]] = {
+    "1h": {"min_atr_pct": 0.0050},  # 50 bps floor — hourly noise band (> 36 bps cost floor)
+    "1d": {"min_atr_pct": 0.0100},  # 100 bps floor — daily noise band
+}
+
+# Per-interval strategy params (fix-hl-timeframe-aware-strategy-params). The retest band is
+# an ATR fraction (auto-scales with no constant); rel_volume_min is the per-interval knob.
+# COUNTERINTUITIVE (verified on BTC-USD 2021-2024 daily): a daily breakout demands a LOWER,
+# not higher, multiplier — daily volume is smoother so relative-volume spikes are smaller
+# (p95 ≈ 1.6 vs the 1m world). The brief's 2.2 prior starves the setup to 0 trades; 1.8 (the
+# detected-break threshold) fires ~5 and keeps the high-conviction breaks that actually retest.
+# Nested interval → setup; live 1m is a pure no-op fallback.
+_TIMEFRAME_PARAMS: dict[str, dict[str, dict[str, Any]]] = {
+    "1d": {"hl_abrupte_ontsnapping": {"rel_volume_min": 1.8}},
+}
+
+
+def default_backtest_config(bar_interval: str = "1d") -> dict[str, Any]:
     """A price-action-mode config preset for OHLC research runs.
 
     Microstructure gates OFF (no order book on OHLC); the optional-veto gates
     (edge-vs-cost, no-trade-zone, volatile-veto) default OFF so a run produces
     trades with current SPEC-009 stop/target/sizing defaults. Tuning these per
     timeframe is the documented follow-up (the M1 thresholds do not transfer).
+
+    ``bar_interval`` stamps the source interval so the stop engine overlays
+    interval-appropriate stop floors (``_STOP_PARAMS_BY_INTERVAL``); the cost
+    floor is enabled here too so HTF backtests match live's fee-aware sizing.
     """
     return {
         "require_microstructure_gates": False,
@@ -68,6 +94,11 @@ def default_backtest_config() -> dict[str, Any]:
         "edge_vs_cost_enabled": False,
         "no_trade_zone_enabled": False,
         "volatile_regime_mode": "off",
+        "bar_interval": str(bar_interval),
+        "stop_params_by_interval": _STOP_PARAMS_BY_INTERVAL,
+        "min_stop_cost_mult": 3.0,
+        "edge_vs_cost_round_trip_bps": 12.0,
+        "timeframe_params": _TIMEFRAME_PARAMS,
     }
 
 

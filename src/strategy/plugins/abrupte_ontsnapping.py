@@ -38,6 +38,7 @@ from strategy.meta import StrategyMeta
 from strategy.regime_classifier import REGIME_TRENDING, REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
+from strategy.timeframe_params import resolve_timeframe_params
 
 SETUP_ID = "hl_abrupte_ontsnapping"
 
@@ -72,21 +73,35 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
     Config keys (all read via config.get(...) with defaults):
       rel_volume_min: 1.8          — rel_volume_1m must be >= this to qualify the break
       lookback_bars: 10            — how many bars a recorded break stays valid
-      retest_band_bps: 15.0        — price must be within this many bps of the broken level
+      retest_band_bps: 15.0        — back-compat seed for retest_band_bps_floor (below)
+      retest_band_bps_floor: 15.0  — lower bound on the retest band in bps (1m noise)
+      k_retest: 0.25               — retest band = max(floor, k_retest × atr_pct_bps);
+                                     auto-scales the band across 1m/1h/1d off ATR%
       level_buffer_bps: 10.0       — stop_px distance from the broken level (bps)
       imbalance_min: 0.05          — |l2_imbalance| must exceed this for direction gate
       confidence: 0.65             — fixed signal confidence
       default_size: 1.0            — placeholder size; position sizing is the risk agent's job
       spread_bps_lockout: 20.0     — passed through to RegimeFilter volatility_lockout
       vol_lockout_atr_bps: 100.0   — passed through to RegimeFilter volatility_lockout
+
+    Params resolve through the timeframe overlay (``bar_interval`` +
+    ``timeframe_params``) so a daily run can require higher relative volume; the
+    live 1m path is a pure no-op fallback. The retest band is an ATR fraction,
+    so it needs no per-interval constant — it widens with daily volatility.
     """
 
     def __init__(self, config: dict) -> None:
         super().__init__(config)
+        config = resolve_timeframe_params(config, SETUP_ID)
         self._regime = RegimeFilter(config)
         self._rel_volume_min: float = float(config.get("rel_volume_min", 1.8))
         self._lookback_bars: int = int(config.get("lookback_bars", 10))
-        self._retest_band_bps: float = float(config.get("retest_band_bps", 15.0))
+        # ATR-fraction retest band: floor seeds from the legacy retest_band_bps so an
+        # existing 1m config is unchanged when ATR is small (floor governs).
+        self._retest_band_bps_floor: float = float(
+            config.get("retest_band_bps_floor", config.get("retest_band_bps", 15.0))
+        )
+        self._k_retest: float = float(config.get("k_retest", 0.25))
         self._level_buffer_bps: float = float(config.get("level_buffer_bps", 10.0))
         self._imbalance_min: float = float(config.get("imbalance_min", 0.05))
         self._confidence: float = float(config.get("confidence", 0.65))
@@ -169,7 +184,8 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
             return None
 
         broken_level = self._break_record.level
-        band_distance = broken_level * self._retest_band_bps / _BPS
+        retest_band_bps = self._retest_band_bps(features, float(mark_px))
+        band_distance = broken_level * retest_band_bps / _BPS
         distance_from_level = abs(float(mark_px) - broken_level)
         if distance_from_level > band_distance:
             return None  # price not in retest zone
@@ -195,7 +211,7 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
         break_side_label = "up-break above range_high" if side == Side.LONG else "down-break below range_low"
         rationale = (
             f"Abrupte Ontsnapping {direction}: {break_side_label} "
-            f"(level={broken_level:.4f}), retest within {self._retest_band_bps:.1f}bps, "
+            f"(level={broken_level:.4f}), retest within {retest_band_bps:.1f}bps, "
             f"l2_imbalance={imbalance:.3f} confirms"
         )
 
@@ -212,7 +228,7 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
             ConditionStatus(
                 name="retest_band_bps",
                 computed=round(distance_from_level / (broken_level / _BPS), 4),
-                target=self._retest_band_bps,
+                target=retest_band_bps,
                 met=True,
             ),
             ConditionStatus(
@@ -245,3 +261,18 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
             exchange_ts=features.get("updated_ts_ms", 0) or 0,
             entry_conditions=entry_conditions,
         )
+
+    def _retest_band_bps(self, features: dict, price: float) -> float:
+        """ATR-fraction retest band in bps: ``max(floor, k_retest × atr_pct)``.
+
+        ``atr_pct`` (bps) = atr_1m / price × 10_000, the same definition the
+        regime classifier uses. The band auto-scales across intervals — on a
+        daily bar (large ATR%) it widens far past the 15 bps M1 floor, which is
+        functionally impossible to retest at 1d. On warmup (no ATR / bad price)
+        the floor governs, so the 1m path is unchanged.
+        """
+        atr_1m = features.get("atr_1m")
+        if atr_1m is None or price <= 0:
+            return self._retest_band_bps_floor
+        atr_pct_bps = float(atr_1m) / price * _BPS
+        return max(self._retest_band_bps_floor, self._k_retest * atr_pct_bps)

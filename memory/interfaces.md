@@ -2048,3 +2048,20 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ### strategy/regimes.py — RegimeFilter gate toggle
 - `RegimeFilter.volatility_lockout(features)` now returns False when `require_microstructure_gates=False` (price-action mode); live default applies both spread + ATR/oracle triggers unchanged.
+
+---
+
+## HL interval-aware stop cost floor + timeframe params  [2026-06-22]
+
+### exits/stop_engine.py — cost floor + interval overlay (behavior change, signatures stable)
+- `min_stop_distance(entry_px, config) -> float` — now returns `entry_px × max(min_atr_pct, min_stop_cost_mult × edge_vs_cost_round_trip_bps / 10_000)` and resolves the interval overlay internally. New config knobs (both fail-safe defaults preserve the prior bare-ATR floor): `min_stop_cost_mult` (default 0.0 = disabled; 3.0 in both live risk dicts), reuses `edge_vs_cost_round_trip_bps` (12.0). Interval keys: `bar_interval` (default/absent "1m" = no-op) + `stop_params_by_interval: {interval: {k_atr_*/min_atr_pct/atr_key overrides}}`. `compute_stop_plan` reads k/atr/floor through the same overlay; live 1m StopPlan byte-identical (golden test).
+
+### strategy/timeframe_params.py — NEW (Timeframe Config Mapper)
+- `resolve_timeframe_params(config, setup_id) -> dict` — pure; overlays `config["timeframe_params"][interval][setup_id]` onto the base config. Returns the input object unchanged (identity) for 1m/absent interval or any missing/malformed overlay; never mutates the base.
+
+### strategy/plugins/abrupte_ontsnapping.py — ATR-fraction retest band + timeframe params
+- `AbrupteOntsnappingStrategy.__init__(config)` resolves config through `resolve_timeframe_params` before reading thresholds. New config keys: `retest_band_bps_floor` (defaults to legacy `retest_band_bps`, 15.0) and `k_retest` (0.25). Retest band per bar = `max(retest_band_bps_floor, k_retest × atr_pct_bps)` where `atr_pct_bps = atr_1m / price × 10_000`.
+
+### backtest/pipeline_backtester.py — interval threading (signature change)
+- `default_backtest_config(bar_interval: str = "1d") -> dict` — was no-arg; now stamps `bar_interval`, `stop_params_by_interval` (1h→50 bps, 1d→100 bps `min_atr_pct` floor), `min_stop_cost_mult=3.0`, `edge_vs_cost_round_trip_bps=12.0`, and `timeframe_params` (1d `hl_abrupte_ontsnapping` `rel_volume_min=1.8`).
+- `scripts/run_backtest.py` passes `--interval` through to `default_backtest_config(bar_interval=...)`.

@@ -34,6 +34,12 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "ws_disconnect_window_sec": 60,
     "risk_pct": 0.01,
     "k_atr": 2.0,
+    # Cost floor on the protective stop (fix-hl-interval-aware-stop-cost-floor). No stop —
+    # ATR-derived OR strategy-hint — may sit tighter than min_stop_cost_mult × the true
+    # round-trip cost (edge_vs_cost_round_trip_bps, shared knob). At 3.0 × 12 bps = 36 bps
+    # the worst-case fee drag is <= 0.33R, lifting 1m entries off the ~12 bps fee-bleed that
+    # made structural-level entries net-negative. 0.0 disables (pre-fix bare-ATR floor).
+    "min_stop_cost_mult": 3.0,
     # SPEC-009 S6 perps guards (Story 05)
     "liq_buffer_mult": 2.5,            # stop must be <= 1/2.5 of the liquidation distance
     "funding_r_threshold": 0.20,       # ADVISORY: flag when funding > 20% of initial R
