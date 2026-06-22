@@ -84,17 +84,27 @@ class RollingRangeLevels:
     def update(self, high: float, low: float) -> RangeLevels | None:
         """Ingest a closed bar's high and low; return RangeLevels or None.
 
-        Returns None until >= min_bars samples have been accumulated.
+        Levels are computed from the PRIOR window state (before the current bar
+        is appended), so range_pct(close) > 1.0 when close exceeds the prior
+        window high and < 0.0 when below the prior window low.  This is what
+        breakout-detection strategies require.
+
+        Returns None until >= min_bars samples existed BEFORE the current bar
+        (i.e. the first non-None is returned on the (min_bars + 1)-th call).
         Never raises on degenerate inputs (e.g. high == low).
         """
+        prior_count = len(self._highs)
+        prior_h = max(self._highs) if prior_count > 0 else None
+        prior_l = min(self._lows) if prior_count > 0 else None
+
         self._highs.append(high)
         self._lows.append(low)
 
-        if len(self._highs) < self._min_bars:
+        if prior_count < self._min_bars:
             return None
 
-        h = max(self._highs)
-        l = min(self._lows)
+        h = prior_h
+        l = prior_l
         mid = (h + l) / 2.0
         key_upper = (h + mid) / 2.0
         key_lower = (mid + l) / 2.0

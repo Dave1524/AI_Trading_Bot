@@ -209,6 +209,9 @@ services:
       COMPOSE_CWD: /workspace
       DASHBOARD_CORS_ORIGINS: ${DASHBOARD_CORS_ORIGINS:-*}
       PYTHONPATH: /app/src
+      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-admin}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
     depends_on:
       redis:
         condition: service_healthy

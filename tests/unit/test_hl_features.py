@@ -888,24 +888,30 @@ def test_range_features_none_during_warmup(redis_ops):
 
 
 def test_range_features_populated_at_min_bars(redis_ops):
-    """All range features are non-None at exactly min_bars closed bars (AC #1)."""
+    """All range features are non-None once min_bars prior bars exist (AC #1).
+
+    Levels are computed from the prior window, so min_bars+1 events are needed
+    for the first non-None snapshot.
+    """
     engine = OnlineFeatureEngine(redis_ops, range_min_bars=10)
     symbol = "BTC"
-    for i in range(10):
+    for i in range(11):
         engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=105.0, low=95.0, close=100.0))
     snap = engine.get_snapshot(symbol)
     for key in ("range_high", "range_low", "range_mid", "range_key_upper", "range_key_lower", "range_pct", "range_span_bps"):
-        assert snap[key] is not None, f"Expected {key} non-None at min_bars, got None"
+        assert snap[key] is not None, f"Expected {key} non-None at min_bars+1, got None"
 
 
 def test_range_high_low_track_fed_series(redis_ops):
-    """range_high/range_low track the max/min of fed bar highs/lows (AC #2)."""
+    """range_high/range_low reflect the max/min of the prior window bars (AC #2)."""
     engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
     symbol = "ETH"
     highs = [110.0, 115.0, 108.0, 120.0, 112.0]
     lows = [90.0, 85.0, 92.0, 88.0, 95.0]
     for i, (h, l) in enumerate(zip(highs, lows)):
         engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=h, low=l, close=(h + l) / 2))
+    # Feed a 6th neutral bar to trigger levels from the 5-bar prior window
+    engine.on_event(make_candle(symbol, ts_ms=60_000 * 6, high=100.0, low=100.0, close=100.0))
     snap = engine.get_snapshot(symbol)
     assert snap["range_high"] == pytest.approx(max(highs))
     assert snap["range_low"] == pytest.approx(min(lows))
@@ -915,7 +921,7 @@ def test_range_five_levels_ordering(redis_ops):
     """Strict ordering: range_low < range_key_lower < range_mid < range_key_upper < range_high (AC #3)."""
     engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
     symbol = "BTC"
-    for i in range(5):
+    for i in range(6):
         engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=200.0, low=100.0, close=150.0))
     snap = engine.get_snapshot(symbol)
     assert snap["range_low"] < snap["range_key_lower"]
@@ -928,8 +934,8 @@ def test_range_pct_in_range(redis_ops):
     """range_pct is in [0,1] for price within the range (AC #4)."""
     engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
     symbol = "BTC"
-    # Feed bars with high=200, low=100, close=150 (midpoint → pct should be ~0.5)
-    for i in range(5):
+    # Feed bars with high=200, low=100; close=150 is the midpoint → pct ~0.5
+    for i in range(6):
         engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=200.0, low=100.0, close=150.0))
     snap = engine.get_snapshot(symbol)
     assert snap["range_pct"] is not None
@@ -941,7 +947,7 @@ def test_range_span_bps_math(redis_ops):
     """range_span_bps = (range_high - range_low) / range_mid * 10_000 (AC #5)."""
     engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
     symbol = "ETH"
-    for i in range(5):
+    for i in range(6):
         engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=110.0, low=90.0, close=100.0))
     snap = engine.get_snapshot(symbol)
     mid = (110.0 + 90.0) / 2  # 100.0
@@ -960,14 +966,16 @@ def test_range_window_eviction(redis_ops):
     for i in range(min_bars):
         engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=105.0, low=95.0, close=100.0))
 
-    # Feed a spike
+    # Feed spike — levels on this event still reflect the pre-spike prior window
     engine.on_event(make_candle(symbol, ts_ms=60_000 * (min_bars + 1), high=999.0, low=1.0, close=500.0))
+    # Feed one more normal bar to trigger levels from the prior window that includes the spike
+    engine.on_event(make_candle(symbol, ts_ms=60_000 * (min_bars + 2), high=105.0, low=95.0, close=100.0))
     snap_spike = engine.get_snapshot(symbol)
     assert snap_spike["range_high"] == pytest.approx(999.0), "spike must dominate while in window"
 
     # Evict the spike by feeding window+1 more normal bars
     for j in range(window + 1):
-        idx = min_bars + 2 + j
+        idx = min_bars + 3 + j
         engine.on_event(make_candle(symbol, ts_ms=60_000 * idx, high=105.0, low=95.0, close=100.0))
 
     snap_after = engine.get_snapshot(symbol)
@@ -1008,7 +1016,7 @@ def test_range_fail_safe_never_raises(redis_ops):
     engine = OnlineFeatureEngine(redis_ops, range_min_bars=5)
     symbol = "BTC"
     # All bars at exact same price — span = 0
-    for i in range(5):
+    for i in range(6):
         engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=100.0, low=100.0, close=100.0))
     # Must not raise; range_pct must be None (degenerate span)
     snap = engine.get_snapshot(symbol)

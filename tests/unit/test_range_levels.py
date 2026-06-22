@@ -62,16 +62,19 @@ def test_range_levels_span_bps_math():
     (200, 30),
 ])
 def test_rolling_range_levels_warmup(window_bars, min_bars):
-    """Returns None until min_bars samples; non-None at min_bars."""
-    rrl = RollingRangeLevels(window_bars=window_bars, min_bars=min_bars)
-    result = None
-    for i in range(min_bars - 1):
-        result = rrl.update(high=float(100 + i), low=float(90 + i))
-        assert result is None, f"Expected None at bar {i + 1}, got {result}"
+    """Returns None until min_bars prior samples exist; non-None on call min_bars+1.
 
-    # min_bars-th update → should return a RangeLevels
+    Levels are computed from the prior window, so the first non-None requires
+    min_bars bars already in the deque before the current bar is appended.
+    """
+    rrl = RollingRangeLevels(window_bars=window_bars, min_bars=min_bars)
+    for i in range(min_bars):
+        result = rrl.update(high=float(100 + i), low=float(90 + i))
+        assert result is None, f"Expected None at bar {i + 1} (prior count {i}), got {result}"
+
+    # (min_bars + 1)-th update → first non-None (prior window now has min_bars bars)
     result = rrl.update(high=110.0, low=90.0)
-    assert result is not None, "Expected non-None at min_bars"
+    assert result is not None, "Expected non-None on call min_bars + 1"
     assert isinstance(result, RangeLevels)
 
 
@@ -87,13 +90,18 @@ def test_rolling_range_levels_default_constants():
 
 
 def test_rolling_range_levels_high_low_tracking():
-    """high/low == max/min of fed highs/lows."""
+    """high/low of returned levels == max/min of the prior window bars.
+
+    Levels are computed from the window state before the current bar is
+    appended, so min_bars+1 calls are required for the first non-None.
+    """
     rrl = RollingRangeLevels(window_bars=200, min_bars=5)
     highs = [110.0, 115.0, 108.0, 120.0, 112.0]
     lows = [90.0, 85.0, 92.0, 88.0, 95.0]
-    result = None
     for h, l in zip(highs, lows):
-        result = rrl.update(high=h, low=l)
+        rrl.update(high=h, low=l)
+    # Trigger levels from the 5-bar prior window by feeding a 6th bar
+    result = rrl.update(high=100.0, low=100.0)
     assert result is not None
     assert result.high == pytest.approx(max(highs))
     assert result.low == pytest.approx(min(lows))
@@ -142,29 +150,35 @@ def test_rolling_range_levels_span_bps():
 
 
 def test_rolling_range_levels_window_eviction():
-    """A spike that scrolls out of the window no longer affects high/low."""
+    """A spike that scrolls out of the window no longer affects high/low.
+
+    Levels reflect the prior window, so the spike appears in levels on the
+    bar AFTER it is ingested and disappears once it scrolls out.
+    """
     window = 10
     min_bars = 5
     rrl = RollingRangeLevels(window_bars=window, min_bars=min_bars)
 
-    # Feed min_bars bars first to prime warmup
-    for i in range(min_bars):
+    # Prime: feed min_bars bars so subsequent calls return levels
+    for _ in range(min_bars):
         rrl.update(high=105.0, low=95.0)
 
-    # Feed a spike as bar min_bars+1
-    result_spike = rrl.update(high=999.0, low=1.0)
-    assert result_spike is not None
-    assert result_spike.high == pytest.approx(999.0)
-    assert result_spike.low == pytest.approx(1.0)
+    # Ingest spike — levels here still reflect the prior all-normal window
+    rrl.update(high=999.0, low=1.0)
 
-    # Now feed enough bars to push the spike out of the window
-    # window=10, spike was at position 6; need 5 more bars to evict it
+    # Next call: prior window now contains the spike → levels should show it
+    result_spike_visible = rrl.update(high=105.0, low=95.0)
+    assert result_spike_visible is not None
+    assert result_spike_visible.high == pytest.approx(999.0)
+    assert result_spike_visible.low == pytest.approx(1.0)
+
+    # Feed enough bars to push the spike out of the window, then one more to
+    # trigger levels from the post-eviction prior window
     for _ in range(window):
         rrl.update(high=105.0, low=95.0)
 
     result_after = rrl.update(high=105.0, low=95.0)
     assert result_after is not None
-    # Spike should be evicted — high/low should be back to the normal range
     assert result_after.high < 200.0, "Spike should have been evicted from window"
     assert result_after.low > 50.0, "Spike low should have been evicted from window"
 
@@ -194,3 +208,49 @@ def test_rolling_range_levels_range_pct_computation():
     assert result.pct(125.0) == pytest.approx(0.25)
     # Price at 175 = upper quartile → pct == 0.75
     assert result.pct(175.0) == pytest.approx(0.75)
+
+
+# ---------------------------------------------------------------------------
+# RollingRangeLevels — breakout detection regression (prior-window semantics)
+# ---------------------------------------------------------------------------
+
+
+def test_rolling_range_levels_breakout_above_returns_pct_above_one():
+    """A bar whose close exceeds the prior window high must yield range_pct > 1.0.
+
+    Regression for the bug where the current bar was included in the window
+    before computing levels, making pct always <= 1.0 and preventing breakout
+    strategies from ever arming.
+    """
+    rrl = RollingRangeLevels(window_bars=100, min_bars=5)
+    # Prime the window with a stable range: high=200, low=100 for min_bars bars
+    for _ in range(5):
+        rrl.update(high=200.0, low=100.0)
+
+    # Feed a breakout bar: high=300 (above prior window high of 200)
+    # Levels should reflect the prior window (high=200, low=100)
+    result = rrl.update(high=300.0, low=100.0)
+    assert result is not None
+    assert result.high == pytest.approx(200.0), "Levels must reflect prior window, not current bar"
+    # close=300 is above the prior range high=200 → pct > 1.0
+    assert result.pct(300.0) is not None
+    assert result.pct(300.0) > 1.0, (
+        f"range_pct for a close above prior high must be > 1.0, got {result.pct(300.0)}"
+    )
+
+
+def test_rolling_range_levels_breakout_below_returns_pct_below_zero():
+    """A bar whose close falls below the prior window low must yield range_pct < 0.0."""
+    rrl = RollingRangeLevels(window_bars=100, min_bars=5)
+    for _ in range(5):
+        rrl.update(high=200.0, low=100.0)
+
+    # Feed a breakdown bar: low=50 (below prior window low of 100)
+    result = rrl.update(high=200.0, low=50.0)
+    assert result is not None
+    assert result.low == pytest.approx(100.0), "Levels must reflect prior window, not current bar"
+    # close=50 is below the prior range low=100 → pct < 0.0
+    assert result.pct(50.0) is not None
+    assert result.pct(50.0) < 0.0, (
+        f"range_pct for a close below prior low must be < 0.0, got {result.pct(50.0)}"
+    )
