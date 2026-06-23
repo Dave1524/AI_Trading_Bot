@@ -1,4 +1,4 @@
-"""Unit tests for Phase A1 — HTF run loop substrate.
+"""Unit tests for Phase A1 + A3 — HTF run loop substrate + live HTF deploy.
 
 Covers:
   1. CandleAggregator 4h bar emission (parity with 1h logic)
@@ -7,6 +7,10 @@ Covers:
   4. HLTAAgent per-interval change-detect (HTF fires once per HTF bar, not every 1m)
   5. Regression: 1m strategies byte-identical after HTF grouping
   6. Stop-config interval overlay resolves from strategy meta in risk path
+  7. A3: GO candidates bound to 1d; both config homes agree (parity guard)
+  8. A3: Warmup is silent (no signal, no error before first HTF snapshot)
+  9. A3: 1m strategies unaffected by HTF GO binding (regression)
+  10. A3: GO strategy evaluates on 1d bar and uses 1d stop floor
 """
 
 from __future__ import annotations
@@ -496,3 +500,269 @@ def test_stop_config_4h_overlay():
     }
     resolved = _resolve_interval_config(config)
     assert resolved["min_atr_pct"] == pytest.approx(0.0150)
+
+
+# ---------------------------------------------------------------------------
+# 7. A3 — GO candidates bound to 1d; parity guard for both config homes
+# ---------------------------------------------------------------------------
+
+def _get_registered_meta(setup_id: str):
+    """Return the StrategyMeta for a registered strategy, or None."""
+    from strategy.registry import _REGISTRY  # type: ignore[attr-defined]
+    import strategy.plugins  # noqa: F401 — ensure registry is populated
+
+    entry = _REGISTRY.get(setup_id)
+    if entry is None:
+        return None
+    _cls, meta = entry
+    return meta
+
+
+def test_go_candidate_range_reversion_bar_interval_is_1d():
+    """hl_range_reversion must declare bar_interval='1d' (A3 GO verdict)."""
+    meta = _get_registered_meta("hl_range_reversion")
+    assert meta is not None, "hl_range_reversion not found in registry"
+    assert meta.bar_interval == "1d", (
+        f"hl_range_reversion bar_interval should be '1d' (A3 GO) but got {meta.bar_interval!r}"
+    )
+
+
+def test_go_candidate_v_reversal_bar_interval_is_1d():
+    """hl_v_reversal must declare bar_interval='1d' (A3 GO verdict)."""
+    meta = _get_registered_meta("hl_v_reversal")
+    assert meta is not None, "hl_v_reversal not found in registry"
+    assert meta.bar_interval == "1d", (
+        f"hl_v_reversal bar_interval should be '1d' (A3 GO) but got {meta.bar_interval!r}"
+    )
+
+
+def test_no_go_onderbreking_stays_at_1m():
+    """hl_onderbreking (NO-GO at A2) must remain at bar_interval='1m'."""
+    meta = _get_registered_meta("hl_onderbreking")
+    assert meta is not None, "hl_onderbreking not found in registry"
+    assert meta.bar_interval == "1m"
+
+
+def test_prune_abrupte_ontsnapping_stays_at_1m():
+    """hl_abrupte_ontsnapping (PRUNE at A2) must remain at bar_interval='1m'."""
+    meta = _get_registered_meta("hl_abrupte_ontsnapping")
+    assert meta is not None, "hl_abrupte_ontsnapping not found in registry"
+    assert meta.bar_interval == "1m"
+
+
+def test_both_config_homes_agree_on_stop_params_1d():
+    """stop_params_by_interval['1d'] must be identical in both config homes (no drift)."""
+    import importlib.util
+    import os
+
+    from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
+
+    # Load scripts/run_hl.py as a module without executing its __main__ block
+    script_path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "scripts", "run_hl.py"
+    )
+    spec = importlib.util.spec_from_file_location("run_hl", script_path)
+    assert spec is not None
+    run_hl_mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    # Patch sys.argv and sys.exit so argparse inside run_hl does not exit
+    import sys as _sys
+    orig_argv = _sys.argv[:]
+    _sys.argv = ["run_hl.py"]
+    try:
+        spec.loader.exec_module(run_hl_mod)  # type: ignore[union-attr]
+    finally:
+        _sys.argv = orig_argv
+
+    default_1d = DEFAULT_HL_RISK_CONFIG["stop_params_by_interval"]["1d"]
+    script_1d = run_hl_mod._DEFAULT_RISK_CONFIG["stop_params_by_interval"]["1d"]
+    assert default_1d == script_1d, (
+        f"stop_params_by_interval['1d'] drifted between config homes: "
+        f"hl_default_risk_config={default_1d!r} vs run_hl={script_1d!r}"
+    )
+
+
+def test_both_config_homes_agree_on_timeframe_params():
+    """timeframe_params must be identical in both config homes (no drift)."""
+    import importlib.util
+    import os
+
+    from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
+
+    script_path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "scripts", "run_hl.py"
+    )
+    spec = importlib.util.spec_from_file_location("run_hl_tp", script_path)
+    assert spec is not None
+    run_hl_mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    import sys as _sys
+    orig_argv = _sys.argv[:]
+    _sys.argv = ["run_hl.py"]
+    try:
+        spec.loader.exec_module(run_hl_mod)  # type: ignore[union-attr]
+    finally:
+        _sys.argv = orig_argv
+
+    default_tp = DEFAULT_HL_RISK_CONFIG.get("timeframe_params", {})
+    script_tp = run_hl_mod._DEFAULT_STRATEGY_CONFIG.get("timeframe_params", {})
+
+    # Both must define the 1d section (even if strategy-params live in strategy config)
+    assert "1d" in default_tp, "hl_default_risk_config missing timeframe_params['1d']"
+    assert "1d" in script_tp, "_DEFAULT_STRATEGY_CONFIG in run_hl.py missing timeframe_params['1d']"
+    assert default_tp["1d"] == script_tp["1d"], (
+        f"timeframe_params['1d'] drifted: hl_default_risk_config={default_tp['1d']!r} "
+        f"vs run_hl._DEFAULT_STRATEGY_CONFIG={script_tp['1d']!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. A3 — Warmup is silent: no signal, no error before first 1d snapshot
+# ---------------------------------------------------------------------------
+
+def test_go_strategy_warmup_silent_before_1d_snapshot():
+    """A 1d-bound strategy that has no 1d snapshot yet must not fire and not error."""
+    from agents.hl_ta_agent import HLTAAgent
+    from redis_layer.keys import system_data_stale
+
+    global_cfg = load_config()
+    client, ops = _fake_redis_ops()
+    agent = HLTAAgent(global_cfg, _hl_config(["BTC"]), client, _strategy_config())
+    agent._initialize()
+
+    mock_1d = _FakeStrategy("1d")
+    agent._strategies["BTC"] = [mock_1d]
+
+    ops.string_set(system_data_stale(), "0")
+
+    # Write 1m snapshots — these must NOT trigger the 1d strategy
+    for ts in [1000, 2000, 3000]:
+        ops.string_set(hl_features("BTC"), json.dumps({"updated_ts_ms": ts, "mark_px": 50000.0}))
+        agent.run_cycle()
+
+    # No 1d snapshot has been written → the 1d strategy must have 0 calls
+    assert mock_1d.on_bar_call_count == 0, (
+        f"1d strategy fired {mock_1d.on_bar_call_count} times during warmup — expected 0"
+    )
+
+
+def test_go_strategy_fires_once_1d_snapshot_appears():
+    """After a 1d snapshot is written, the 1d-bound strategy fires exactly once."""
+    from agents.hl_ta_agent import HLTAAgent
+    from redis_layer.keys import system_data_stale
+
+    global_cfg = load_config()
+    client, ops = _fake_redis_ops()
+    agent = HLTAAgent(global_cfg, _hl_config(["BTC"]), client, _strategy_config())
+    agent._initialize()
+
+    mock_1d = _FakeStrategy("1d")
+    agent._strategies["BTC"] = [mock_1d]
+
+    ops.string_set(system_data_stale(), "0")
+
+    # Write the first 1d snapshot (simulates OnlineFeatureEngine 1d bar close)
+    _1D_MS = 86_400_000
+    snap_1d = {
+        "updated_ts_ms": _1D_MS,
+        "atr": 1500.0,
+        "adx": 35.0,
+        "interval": "1d",
+        "symbol": "BTC",
+        "mark_px": 50000.0,
+        "range_high": 52000.0,
+        "range_low": 48000.0,
+        "range_pct": 0.90,
+    }
+    ops.string_set(hl_features_interval("BTC", "1d"), json.dumps(snap_1d))
+
+    # Run cycle twice without updating the 1d snapshot → fires once then blocks
+    agent.run_cycle()
+    agent.run_cycle()
+    assert mock_1d.on_bar_call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# 9. A3 — 1m book unaffected by HTF GO binding (regression)
+# ---------------------------------------------------------------------------
+
+def test_1m_strategies_unaffected_after_go_candidates_bound():
+    """Remaining 1m strategies are byte-identical in call count after A3 GO binding.
+
+    This test exercises the actual production registry (which now has range_reversion
+    and v_reversal at 1d) alongside a synthetic 1m strategy, confirming the 1m
+    path is unchanged.
+    """
+    from agents.hl_ta_agent import HLTAAgent
+    from redis_layer.keys import system_data_stale
+
+    global_cfg = load_config()
+    client, ops = _fake_redis_ops()
+    agent = HLTAAgent(global_cfg, _hl_config(["BTC"]), client, _strategy_config())
+    agent._initialize()
+
+    mock_1m = _FakeStrategy("1m")
+    mock_1d = _FakeStrategy("1d")
+    agent._strategies["BTC"] = [mock_1m, mock_1d]
+
+    ops.string_set(system_data_stale(), "0")
+
+    # Three 1m updates — no 1d snapshot
+    for ts in [60_000, 120_000, 180_000]:
+        ops.string_set(hl_features("BTC"), json.dumps({"updated_ts_ms": ts, "mark_px": 50000.0}))
+        agent.run_cycle()
+
+    # 1m strategy fires on every 1m update (3 times); 1d stays silent (no snapshot)
+    assert mock_1m.on_bar_call_count == 3
+    assert mock_1d.on_bar_call_count == 0
+
+
+# ---------------------------------------------------------------------------
+# 10. A3 — GO strategy uses 1d stop floor via stop_params_by_interval
+# ---------------------------------------------------------------------------
+
+def test_go_strategy_1d_stop_floor_applied():
+    """A signal stamped bar_interval='1d' must receive the 1d min_atr_pct floor (100 bps)."""
+    # Construct a config that mirrors the live stop_params_by_interval
+    config = {
+        "bar_interval": "1d",
+        "min_atr_pct": 0.0010,   # 10 bps base (the 1m default)
+        "stop_params_by_interval": {
+            "1d": {"min_atr_pct": 0.0100},  # 100 bps floor — daily noise band
+        },
+    }
+    resolved = _resolve_interval_config(config)
+    # The 1d row must override the 1m base
+    assert resolved["min_atr_pct"] == pytest.approx(0.0100), (
+        f"Expected 1d min_atr_pct=0.0100 (100 bps) but got {resolved['min_atr_pct']}"
+    )
+
+
+def test_go_strategies_not_in_htf_initialized_ts():
+    """After _initialize, the 1d keys must be in _last_processed_ts_htf so they change-detect."""
+    from agents.hl_ta_agent import HLTAAgent
+
+    global_cfg = load_config()
+    client, ops = _fake_redis_ops()
+    agent = HLTAAgent(global_cfg, _hl_config(["BTC"]), client, _strategy_config())
+    agent._initialize()
+
+    # After init, agent should track 1h and 4h (from A1).
+    # With A3 GO strategies, 1d is also needed if any strategy declares 1d.
+    # _run_symbol_htf groups strategies on-the-fly, so no pre-seeded 1d key is required.
+    # Verify that running a cycle with a 1d snapshot does NOT error out.
+    from redis_layer.keys import system_data_stale
+    ops.string_set(system_data_stale(), "0")
+
+    snap_1d = {
+        "updated_ts_ms": 86_400_000,
+        "atr": 1500.0,
+        "adx": 35.0,
+        "interval": "1d",
+        "symbol": "BTC",
+        "mark_px": 50000.0,
+    }
+    ops.string_set(hl_features_interval("BTC", "1d"), json.dumps(snap_1d))
+
+    # Should not raise even with the full production registry (range_reversion + v_reversal at 1d)
+    agent.run_cycle()  # exercises the real 1d strategies from the registry

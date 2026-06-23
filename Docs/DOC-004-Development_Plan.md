@@ -1079,3 +1079,26 @@ Updated after each session.
 
   Cross-checks: range_reversion & v_reversal both have Sharpe <3 at 1d (in-band, no directional-flattery rejection); both positive net **dollars** on the OOS symbol; both ≥flat in the 1d-2022 bear proxy. range_reversion 1h Sharpe 5.65/3.38 = inflation → rejected (1d is the keeper). v_reversal 1h splits (BTC −$1801 / ETH +$1111) → rejected (1d is the keeper). onderbreking 1d fails OOS + bear; its 1h positivity is bull-window-only and stays provisional pending Phase-2/Track-A HL-archive replay.
 - **Gate to A3:** deploy `hl_range_reversion` and `hl_v_reversal` at `bar_interval="1d"` (each with the 1d stop floor now in both config homes); `hl_onderbreking` stays paused/1m (re-evaluate at Track-A); `hl_abrupte_ontsnapping` → Phase P prune. A2 is research-only — nothing in the live book changed.
+
+### [2026-06-23] — HTF re-basing Phase A3 — live HTF deploy of GO candidates
+
+- Files modified: `src/strategy/plugins/hl_range_reversion.py` (`bar_interval="1d"`), `src/strategy/plugins/v_reversal.py` (`bar_interval="1d"`), `src/market_data/candles.py` (`KNOWN_BAR_INTERVALS` + 1d aggregation), `src/features/online.py` (`_HTF_SNAPSHOT_INTERVALS` + `"1d"`), `src/agents/hl_ta_agent.py` (seed `_last_processed_ts_htf[(sym, "1d")]`), `src/risk/hl_default_risk_config.py` (`timeframe_params` 1d row), `scripts/run_hl.py` (`timeframe_params` 1d + `v_reversal_bar_interval_ms=86_400_000`)
+- Tests added: `tests/unit/test_hl_htf_run_loop.py` §7–10 (11 new tests): GO candidates bound to 1d, NO-GO/PRUNE at 1m, both config homes agree (stop_params + timeframe_params parity), warmup silent before 1d snapshot, 1d strategy fires once on snapshot, 1m book unaffected, 1d stop floor (100 bps) applied
+- `make test` 3505 passed / 1 skipped; `make lint` clean
+
+- **Config binding (A3):** `hl_range_reversion` and `hl_v_reversal` now declare `bar_interval="1d"` on `StrategyMeta`. The engine evaluates each once per daily bar close (via A1's per-interval snapshot change-detect). `hl_onderbreking` (NO-GO) and `hl_abrupte_ontsnapping` (PRUNE) retain `bar_interval="1m"` unchanged. `KNOWN_BAR_INTERVALS` extended to include `"1d"`; `CandleAggregator` emits 1d `ClosedBar`s; `OnlineFeatureEngine` writes `hl:features:{sym}:1d:latest` on 1d bar close.
+
+- **v_reversal_bar_interval_ms:** set to 86_400_000 ms (1d) in `scripts/run_hl.py._DEFAULT_STRATEGY_CONFIG` so close-sampling aligns with the meta's 1d cadence. Default in the plugin remains 60_000 (1m) to preserve unit-test compatibility; the live deploy always overrides via config.
+
+- **Both config homes in sync:** `stop_params_by_interval["1d"]` and `timeframe_params["1d"]` are identical in `hl_default_risk_config.DEFAULT_HL_RISK_CONFIG` and `scripts/run_hl.py._DEFAULT_RISK_CONFIG`/`_DEFAULT_STRATEGY_CONFIG`. Parity guard tests added (will catch future drift).
+
+- **Paper soak baseline (expected — record as live fills accrue):**
+
+  | Strategy | A2 backtest E[$/trade] | A2 backtest E[gross bps] | A2 target hold-time |
+  |---|---|---|---|
+  | `hl_range_reversion` | +$31 net/trade (BTC) | ~40–80 bps | ~1 day |
+  | `hl_v_reversal` | +$33 net/trade (BTC) | ~35–70 bps | ~1 day |
+
+  A live/backtest divergence on hold-time (sub-1d fills = 1m-cadence mis-trigger, A1 routing suspect) or net $/trade (gross bps < 12 = fee-dominated, regime-gate or allocator suspect) must be investigated — not treated as noise.
+
+- **VPS deploy note (when ready):** `git pull` + `systemctl restart hl-trading-bot` (rides ~30s lock-TTL backoff). No docker rebuild for the engine. Allow ~1 day of warmup before expecting signals (range levels + V-window need 60+ bars; both strategies are silent until then — expected). Only restart `hl-dashboard-api` if API/replay surface changed.

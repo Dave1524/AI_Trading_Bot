@@ -56,6 +56,10 @@ _META = StrategyMeta(
     valid_regimes=(REGIME_TRENDING, REGIME_VOLATILE),
     capital_pct=0.30,
     management_profile_key=SETUP_ID,
+    # A3 — GO @ 1d (A2 verdict: Sharpe 1.87/BTC, 1.73/ETH OOS, 1.23 in 2022 bear proxy).
+    # Evaluated once per daily bar close; 1m path byte-identical for remaining strategies.
+    # Low N (BTC=30, ETH=22) — confirm edge in paper soak before scaling capital.
+    bar_interval="1d",
 )
 
 
@@ -96,7 +100,9 @@ class VReversalStrategy(BaseStrategy):
         # Snag #47: sample ONE close per bar, not per WS tick. Live mark_px sits
         # flat at integer-dollar granularity across sub-second ticks, which defeats
         # _detect_v's strict monotonicity. Bars are delimited by updated_ts_ms
-        # floored to this window (default 60s = M1).
+        # floored to this window. Default 60_000 = 1m (unit-test + 1m-cadence safe);
+        # set v_reversal_bar_interval_ms=86_400_000 (1d) in run_hl.py to match
+        # meta.bar_interval="1d" (A3: done — see _DEFAULT_STRATEGY_CONFIG).
         self._bar_interval_ms: int = int(config.get("v_reversal_bar_interval_ms", 60_000))
         self._last_bar_bucket: int | None = None
         # Phase 1 (HL structural-R): emit the V-trough as a structural stop_px hint

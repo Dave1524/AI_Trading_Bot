@@ -122,6 +122,7 @@ class HLTAAgent(BaseAgent):
                 self._last_processed_ts[symbol] = 0
                 self._last_processed_ts_htf[(symbol, "1h")] = 0
                 self._last_processed_ts_htf[(symbol, "4h")] = 0
+                self._last_processed_ts_htf[(symbol, "1d")] = 0
             strategy_count = len(next(iter(self._strategies.values()), []))
             self._metrics = MetricsEmitter(self.redis_ops)
             logger.info(

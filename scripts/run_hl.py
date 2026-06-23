@@ -107,7 +107,16 @@ _DEFAULT_RISK_CONFIG = {
         "15m": {"min_atr_pct": 0.0020},
         "1h":  {"min_atr_pct": 0.0050},
         "4h":  {"min_atr_pct": 0.0100},
-        "1d":  {"min_atr_pct": 0.0100},  # A2: 100 bps floor — daily noise band (matches backtest preset)
+        "1d":  {"min_atr_pct": 0.0100},  # A3: 100 bps floor — daily noise band (GO candidates run here)
+    },
+    # A3 Per-interval strategy params — see hl_default_risk_config.py for full commentary.
+    # Mirrors _TIMEFRAME_PARAMS in pipeline_backtester.py. GO candidates: hl_range_reversion
+    # and hl_v_reversal at 1d. NO-GO (hl_onderbreking) and PRUNE (hl_abrupte_ontsnapping)
+    # stay at bar_interval="1m". Keep in sync with DEFAULT_HL_RISK_CONFIG.
+    "timeframe_params": {
+        "1d": {
+            "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
+        },
     },
     # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
     # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).
@@ -181,6 +190,10 @@ _DEFAULT_STRATEGY_CONFIG = {
     # buffer beyond it in the loss direction. apply_stop_hint still validates side +
     # min_atr_pct (a trough inside the floor is rejected, ATR plan stands).
     "v_reversal_stop_buffer_bps": 5.0,
+    # A3: V-Reversal bar-sampling window = 1d (matches meta.bar_interval="1d").
+    # One close is sampled per calendar day; sub-day ticks are collapsed (snag #47).
+    # Was 60_000 (1m) at 1m cadence; 86_400_000 = 24h in ms.
+    "v_reversal_bar_interval_ms": 86_400_000,
     # Abrupte Ontsnapping (APA) plugin knobs — only those that differ from strategy defaults.
     # Full default set: rel_volume_min=1.8, lookback_bars=10, retest_band_bps=15.0,
     # level_buffer_bps=10.0, imbalance_min=0.05, confidence=0.65, default_size=1.0.
@@ -229,6 +242,13 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_abrupte_ontsnapping": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_onderbreking": {"stop_style": "ratchet", "tp_split": "30_30_40"},
+    },
+    # A3 Per-interval strategy params — see _DEFAULT_RISK_CONFIG["timeframe_params"] for full
+    # commentary. Must mirror hl_default_risk_config.DEFAULT_HL_RISK_CONFIG["timeframe_params"].
+    "timeframe_params": {
+        "1d": {
+            "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
+        },
     },
 }
 

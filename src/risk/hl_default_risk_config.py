@@ -151,7 +151,26 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         "15m": {"min_atr_pct": 0.0020},   # 20 bps floor — 15m noise band
         "1h":  {"min_atr_pct": 0.0050},   # 50 bps floor — hourly noise band
         "4h":  {"min_atr_pct": 0.0100},   # 100 bps floor — 4h noise band
-        "1d":  {"min_atr_pct": 0.0100},   # 100 bps floor — daily noise band (A2 GO candidates run here)
+        "1d":  {"min_atr_pct": 0.0100},   # 100 bps floor — daily noise band (A3 GO candidates run here)
+    },
+    # ── A3 Per-interval strategy params (Phase A3 — live HTF deploy of GO candidates) ──
+    # Mirrors _TIMEFRAME_PARAMS in pipeline_backtester.py (keep in sync).
+    # GO candidates at 1d: hl_range_reversion (Sharpe 2.78 BTC / 2.40 ETH OOS) and
+    # hl_v_reversal (Sharpe 1.87 BTC / 1.73 ETH OOS). NO-GO (hl_onderbreking) and
+    # PRUNE (hl_abrupte_ontsnapping) stay at bar_interval="1m" — no rows for them here.
+    #
+    # hl_range_reversion at 1d: no param overrides beyond the stop floor above;
+    #   the A2-validated defaults (long_max=0.20, short_min=0.80, imbalance_min=0.10,
+    #   stop_buffer_bps=10.0) work at daily granularity. The stop hint geometry fix
+    #   (A2) means the interval-aware ATR plan governs (100 bps floor > 10 bps buffer).
+    # hl_v_reversal at 1d: bar sampling window updated to 1d (86_400_000ms default);
+    #   confirmed via run_hl.py's v_reversal_bar_interval_ms knob.
+    # hl_abrupte_ontsnapping at 1d: NOT a GO — but the backtest-tested rel_volume_min
+    #   override is kept here for research consistency (mirrors backtest preset).
+    "timeframe_params": {
+        "1d": {
+            "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
+        },
     },
     # ── M3 Deterministic allocator (North Star M3) ──────────────────────────────
     # allocator_enabled: False = floor-only rollout (all setups active, weight=1.0,

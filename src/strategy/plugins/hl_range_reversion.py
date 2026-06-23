@@ -64,6 +64,9 @@ _META = StrategyMeta(
     valid_regimes=(REGIME_RANGE,),
     capital_pct=0.30,
     management_profile_key=SETUP_ID,
+    # A3 — GO @ 1d (A2 verdict: Sharpe 2.78/BTC, 2.40/ETH OOS, flat in 2022 bear proxy).
+    # Evaluated once per daily bar close; 1m path byte-identical for remaining strategies.
+    bar_interval="1d",
 )
 
 

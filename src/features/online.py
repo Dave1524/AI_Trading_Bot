@@ -26,7 +26,8 @@ _CLOSED_CANDLES_MAXLEN = 500
 
 # Intervals that receive a per-interval snapshot (generic-key) on bar close.
 # 5m is excluded: no HTF strategy targets 5m in the current roadmap.
-_HTF_SNAPSHOT_INTERVALS: frozenset[str] = frozenset({"15m", "1h", "4h"})
+# 1d included: A3 GO candidates (hl_range_reversion, hl_v_reversal) run at 1d.
+_HTF_SNAPSHOT_INTERVALS: frozenset[str] = frozenset({"15m", "1h", "4h", "1d"})
 
 
 class OnlineFeatureEngine:
