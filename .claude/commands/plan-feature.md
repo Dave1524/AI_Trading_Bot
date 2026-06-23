@@ -60,6 +60,22 @@ do not re-read the source.
 If acceptance criteria are ambiguous or two implementation approaches conflict in
 load-bearing ways, ask **one** targeted question. Otherwise skip this step.
 
+### 4.5. Capture the Notion task link
+
+The brief carries the Notion task it implements so `/implement` can mark it
+In progress and `/finish` can auto-close it. Resolve the link in this order:
+
+1. **The argument is a Notion URL** (`app.notion.com` / `notion.so`) → use it
+   verbatim as the brief's `**Notion:**` field.
+2. **A Notion URL appears anywhere in the user's request** → use it.
+3. **Otherwise** → leave the field as `N/A`. Do **not** search the Notion workspace
+   for a matching task or invent a link — a wrong id would later close the wrong
+   task on `/finish`. A missing link simply means the Notion-sync steps no-op.
+
+When you do have a URL, `notion-fetch` it once to confirm it resolves and to copy the
+exact task title into the brief (a quick sanity check that the id is real). If it
+fails to resolve, record `N/A` and note that the link was unverified.
+
 ### 5. Archive existing `current.md`
 
 Before writing the new brief:
@@ -191,6 +207,7 @@ in the brief.
 ```markdown
 # Brief: [Feature name]
 **Spec:** [SPEC-XXX, PR id, or "N/A"]  **Track:** [Polymarket | HL]  **Date:** [YYYY-MM-DD]
+**Notion:** [task/feature page URL from step 4.5, or "N/A"]
 
 ## Acceptance criteria
 [Verbatim or bullet list — testable, specific. No paraphrasing.]
@@ -244,6 +261,7 @@ step independently testable.]
 - [DOC-004 implementation log entry on /finish]
 - [DOC-009 lessons learned — only if genuinely new]
 - [DOC-010 snag list — only if the brief surfaces or resolves snags]
+- [Notion task auto-closed to Done on /finish if the `**Notion:**` link is set — "N/A" otherwise]
 
 ## Do not touch
 [Explicit out-of-scope modules. Include: "No SDK imports outside src/venues/*/,
@@ -272,6 +290,7 @@ Brief written to:
   .claude/briefs/current.md (for default /implement)
 
 Track: [Polymarket | HL]
+Notion: [task URL or "N/A — no task linked"]
 
 Files to touch: [count]
   Modify: [list]

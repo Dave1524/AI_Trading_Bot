@@ -24,6 +24,21 @@ If the brief file is missing, **stop** and say:
 Use the named-brief form when multiple Claude instances are working in parallel so each
 instance operates on its own brief without touching `current.md`.
 
+## Mark the Notion task In progress (if linked)
+
+If the brief carries a `**Notion:**` link (an `app.notion.com` / `notion.so` URL —
+`/plan-feature` stamps it; `N/A` means none), move that task to **In progress** before
+writing code, so the tracker reflects active work:
+
+- `notion-fetch` the page, confirm the title matches the brief (wrong id → skip, don't
+  guess), then `notion-update-page` `update_properties` `{"Status": "In progress"}`.
+- If the task is already In progress / Done, or the field is `N/A`, **skip silently**.
+- A Notion tool error must **never block implementation** — note it and proceed. The
+  brief is the contract; Notion is a mirror. (`/finish` flips the same task to Done.)
+
+This is the only Notion touch in `/implement` — do not read Notion for requirements;
+the brief is the single source of truth for this cycle (Iron Law #1).
+
 ## Read scope (minimal)
 
 Read **only**:

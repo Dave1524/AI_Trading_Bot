@@ -265,6 +265,104 @@ If there is no upstream yet:
 git push -u origin HEAD
 ```
 
+## 5.5. Close out Notion tracking (if the brief links a Notion task)
+
+Notion is the product-owner-facing tracker; `/finish` keeps it in sync so a shipped
+feature is never left showing "Planned". This step runs **only after** the commit +
+push in step 5 succeed — never mark Notion Done for work that isn't committed.
+
+**Find the Notion target.** Scan the brief body for a Notion link or id — an
+`app.notion.com` / `notion.so` URL, or an explicit `**Notion:**` field that
+`/plan-feature` may have stamped. If **none is present, skip this step** and note
+"no Notion task linked" in the completion checklist. Do not guess or search the
+workspace for a matching title — only act on a link the brief actually carries.
+
+**Confirm before flipping (one line).** Notion is outward-facing state, so surface
+the target first: print the page title + current Status and the ids you intend to
+close. Proceed on the user's existing `/finish` go-ahead — they invoked the workflow
+knowing it closes tracking — but if the page Status is already `Done`, skip silently.
+
+**Mark Done.** Use the Notion MCP tools (`notion-fetch` to read schema + current
+state, `notion-update-page` with `command: update_properties`,
+`{"Status": "Done"}` — the Task Inbox status option is literally `Done`):
+
+1. Fetch the linked page. Verify it really is this feature (title matches the brief),
+   not a stale/wrong id — if it doesn't match, **stop and ask** rather than closing
+   the wrong task.
+2. Set the page Status → `Done`.
+3. **Sub-items:** if the page is a parent `Feature` with a `Sub-item` relation AND
+   this brief shipped the whole feature (not one story of many), fetch each sub-item
+   and set any not-already-`Done` story to `Done`. If the brief is a single story
+   under a larger feature, close only that story — leave the parent for its own
+   `/finish`. When unsure whether the brief covers the full feature, close only the
+   linked page and list the open sub-items in the checklist for the user to decide.
+4. Re-fetch and confirm the Status actually changed (the update tool returns only an
+   id; verify rather than assume).
+
+If a Notion tool errors or the connector is unavailable (e.g. a headless run), do
+**not** fail `/finish` — note "Notion update failed: <reason>" in the checklist and
+continue. The commit is the source of truth; Notion is a mirror.
+
+## 5.6. Deploy to the VPS (ask first)
+
+The live HL stack runs on the VPS (`root@138.201.88.30`, repo `/root/AI_Trading_Bot`,
+venv `venv/`) as systemd host services: `hl-trading-bot` (engine) and
+`hl-dashboard-api` (API + frontend). A pushed commit is **not** live until the box
+pulls and restarts. `/finish` must offer this — but **never deploy without asking**:
+deployment is hard-to-reverse, outward-facing, and changes live trading risk.
+
+**First, decide if this is even deployable.** Skip the prompt entirely (note why in
+the checklist) when the brief is:
+- **Polymarket track** — not on the VPS.
+- **Research / backtest / docs / config-only** with an `## Ops` section that says
+  "no live deploy" / "no restart" (e.g. the strategy stays paused). Honor the brief's
+  own Ops note — it is the authoritative signal.
+
+Otherwise (an HL change that touches live code paths), **ask** with `AskUserQuestion`:
+- `question`: "This shipped to GitHub but isn't live yet. Deploy to the VPS now?"
+- `header`: "Deploy"
+- options: `[{label: "Deploy now", description: "git pull + restart the affected service on 138.201.88.30, then verify health"}, {label: "Skip", description: "Leave the VPS on the old code; deploy manually later"}]`
+
+Surface the **risk one-liner** alongside the question when the change alters live
+trading behavior (new/looser risk gate, stop geometry, sizing, a strategy un-pause):
+state what changes about live risk so the go-ahead is conscious.
+
+**If "Skip":** note "VPS deploy skipped — still on <old commit>" in the checklist and stop here.
+
+**If "Deploy now":** pick the target service from what the brief touched, then deploy
+and verify (all over read-only-safe SSH; never `--steal-lock` against a live engine):
+
+```bash
+# 1. Pull the pushed commit
+ssh root@138.201.88.30 'cd /root/AI_Trading_Bot && git pull --ff-only origin master'
+
+# 2a. Engine change (risk / strategy / exits / sizing / pipeline / config dicts):
+ssh root@138.201.88.30 'systemctl restart hl-trading-bot'
+#    Restart rides a ~30s engine-lock TTL backoff — "activating" then "active" is normal.
+#    Startup clock-skew / "data stale" warnings are the candle backfill replaying — transient.
+
+# 2b. Dashboard backend route change → restart hl-dashboard-api ONLY (never the engine):
+ssh root@138.201.88.30 'systemctl restart hl-dashboard-api'
+
+# 2c. Frontend change → build dist locally, rsync, restart the API service:
+#     npm --prefix frontend run build && rsync dist/ to the box, then restart hl-dashboard-api.
+```
+
+**Verify it actually came up (do not assume):**
+
+```bash
+# Running the new commit + service active
+ssh root@138.201.88.30 'cd /root/AI_Trading_Bot && git log --oneline -1 && systemctl is-active hl-trading-bot'
+# Engine health: data fresh + all agents heartbeating
+ssh root@138.201.88.30 'redis-cli get system:data_stale && redis-cli --scan --pattern "system:health:hl_*"'
+```
+
+Confirm the running commit matches what you pushed, the service is `active` (after the
+lock-TTL settle), `system:data_stale` is `0`, and the HL agents are heartbeating. For a
+dashboard deploy, hit the changed endpoint instead. Report the verified state in the
+checklist. If verification fails, say so plainly with the output — do not claim a green
+deploy you did not observe.
+
 ## 6. Completion checklist (print)
 
 ```
@@ -282,6 +380,8 @@ git push -u origin HEAD
 ✓ DOC-010 updated (or skipped if no snags resolved/surfaced)
 ✓ Brief archived → .claude/briefs/<track>/archive/YYYY-MM-DD-<name>.md
 ✓ Committed and pushed → [branch name]
+✓ Notion task closed → [page title] Done ([N] sub-items closed) (or skipped — no Notion task linked / update failed: <reason>)
+✓ VPS deploy → [old commit] → [new commit], hl-trading-bot active, data_stale=0, agents heartbeating (or skipped — not deployable / user chose Skip)
 
 Next: open PR or merge feature branch → main/develop, then start the next brief
 with /plan-feature.
