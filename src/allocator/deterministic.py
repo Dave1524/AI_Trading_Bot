@@ -16,15 +16,17 @@ import uuid
 from allocator.config import AllocationConfig
 from allocator.families import resolve_families
 
-# HL known setups — used to fully populate active dict (including inactive entries)
+# HL known setups — fee-surviving setups only.
+# Pruned 2026-06-23 (Phase P): hl_abrupte_ontsnapping (net-neg every interval),
+#   hl_onderbreking (NO-GO A2 — fails OOS + bear). Code retained; re-enable =
+#   add to strategies_enabled + allocator_regime_rules in both config homes.
+# Paused 2026-06-20: hl_trend_continuation (net-negative bleeder).
 _ALL_KNOWN_SETUPS: list[str] = [
     "hl_trend_continuation",
     "hl_breakout",
     "hl_mean_reversion",
     "hl_range_reversion",
     "hl_v_reversal",
-    "hl_abrupte_ontsnapping",
-    "hl_onderbreking",
 ]
 
 # Default tilt band if not supplied in config

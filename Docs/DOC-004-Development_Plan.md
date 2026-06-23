@@ -1102,3 +1102,27 @@ Updated after each session.
   A live/backtest divergence on hold-time (sub-1d fills = 1m-cadence mis-trigger, A1 routing suspect) or net $/trade (gross bps < 12 = fee-dominated, regime-gate or allocator suspect) must be investigated — not treated as noise.
 
 - **VPS deploy note (when ready):** `git pull` + `systemctl restart hl-trading-bot` (rides ~30s lock-TTL backoff). No docker rebuild for the engine. Allow ~1 day of warmup before expecting signals (range levels + V-window need 60+ bars; both strategies are silent until then — expected). Only restart `hl-dashboard-api` if API/replay surface changed.
+
+### [2026-06-23] — HTF re-basing Phase P — Prune live book
+
+**Gate in:** A2 verdicts used directly. A2 flagged `hl_abrupte_ontsnapping` as PRUNE and `hl_onderbreking` as NO-GO; `hl_trend_continuation` was already PAUSED (2026-06-20).
+
+**Multi-timeframe net-of-cost verdicts (12 bps round-trip):**
+
+| Setup | 1m | 15m | 1h | 1d | Verdict |
+|---|---|---|---|---|---|
+| `hl_abrupte_ontsnapping` | net-neg | net-neg | BTC +$60 / ETH +$25 (marginal, N~small) | N=1 (+$5) | **PRUNED** — net-negative after 12 bps at every interval; no fee-surviving interval |
+| `hl_onderbreking` | net-neg | net-neg | BTC +$659 / ETH +$2623 (bull-window-only, no 2022 bear reachable — provisional) | 1d ETH OOS −$61; BTC 2022 −$114; ETH 2022 −$56 | **PRUNED** — 1d fails OOS + bear; 1h provisional pending Track-A HL-archive replay |
+
+Phase P gate: a single fee-surviving interval disqualifies from pruning. `hl_abrupte_ontsnapping` has no such interval; `hl_onderbreking`'s 1h is provisional (730-day bull window, no bear) so it also fails the prune bar.
+
+**Changes:**
+- Removed `hl_abrupte_ontsnapping` and `hl_onderbreking` from `strategies_enabled` in `scripts/run_hl.py` (both PRUNED 2026-06-23).
+- Removed both from `allocator_regime_rules` in `src/risk/hl_default_risk_config.py` AND `scripts/run_hl.py` (both config homes in sync).
+- Removed both from `_ALL_KNOWN_SETUPS` in `src/allocator/deterministic.py` — allocator pool matches the pruned book.
+- Code retained in `src/strategy/plugins/abrupte_ontsnapping.py` and `src/strategy/plugins/onderbreking.py`; registry registration preserved. Re-enable = add to `strategies_enabled` + `allocator_regime_rules`.
+- Live book now: `hl_mean_reversion`, `hl_range_reversion` (1d), `hl_breakout`, `hl_v_reversal` (1d). `hl_trend_continuation` stays PAUSED.
+
+- Files modified: `src/risk/hl_default_risk_config.py`, `scripts/run_hl.py`, `src/allocator/deterministic.py`, `tests/unit/test_abrupte_ontsnapping.py`, `tests/unit/test_onderbreking.py`, `tests/unit/test_hl_ta_agent.py`
+- Tests added: `tests/unit/test_hl_htf_run_loop.py` Phase P section (9 new tests): pruned not in strategies_enabled, allocator pool excludes pruned, allocator regime rules clean in both homes, survivor unaffected (regression), code retained + registry preserved, re-enable is cheap, pruned not instantiated without enable.
+- `make test` 3514 passed / 1 skipped; `make lint` clean

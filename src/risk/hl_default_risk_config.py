@@ -216,21 +216,25 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     SAME change to keep the two gates coherent.
     #     "unknown" is the cold-start / missing-key fallback — all four live setups
     #     are permitted so the bot keeps running.
+    # ── Phase P — Prune live book (2026-06-23) ────────────────────────────────
+    # hl_abrupte_ontsnapping PRUNED: net-negative after 12 bps at every interval
+    #   (1m/15m/1h/1d). 1d N=1 (+$5); 1h BTC +$60/ETH +$25 marginal.
+    # hl_onderbreking PRUNED: NO-GO A2 — 1d fails OOS (ETH −$61) + both 2022 proxies
+    #   net-negative. 1h provisional (bull-window-only, no bear reachable).
+    # Both retained in code (re-enable = add to strategies_enabled + regime_rules).
+    # ──────────────────────────────────────────────────────────────────────────
     "allocator_regime_rules": {
-        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping PRUNED 2026-06-23; hl_onderbreking PRUNED 2026-06-23.
+        # hl_trend_continuation PAUSED 2026-06-20.
+        "TRENDING": ["hl_breakout", "hl_v_reversal"],
         # hl_range_reversion is a range-extreme fade — valid in RANGE; also added to "unknown"
         # for cold-start coverage alongside hl_mean_reversion (both in the "reversion" family,
         # sharing the allocator_max_family_heat_R cap).
         "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
         # VOLATILE stays [] on purpose: volatile_regime_mode="veto" hard-rejects ALL entries
         # in VOLATILE at the risk agent BEFORE this allocator gate is consulted.
-        # hl_abrupte_ontsnapping declares VOLATILE as a valid_regime on its meta (structural
-        # breaks fire in volatile tape), but listing it here while the veto is active would
-        # be dead config. COUPLING: when volatile_regime_mode is relaxed, add it here too.
-        # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
-        # hl_range_reversion is NOT added to VOLATILE (a range-extreme fade in volatile tape
-        # would be chasing a breakout; that is abrupte_ontsnapping's job).
         "VOLATILE": [],
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }

@@ -766,3 +766,189 @@ def test_go_strategies_not_in_htf_initialized_ts():
 
     # Should not raise even with the full production registry (range_reversion + v_reversal at 1d)
     agent.run_cycle()  # exercises the real 1d strategies from the registry
+
+
+# ---------------------------------------------------------------------------
+# Phase P — Prune live book
+# ---------------------------------------------------------------------------
+
+# P.1 — Pruned setups not in strategies_enabled
+def test_abrupte_ontsnapping_not_in_strategies_enabled():
+    """hl_abrupte_ontsnapping (PRUNE @ A2) must NOT appear in strategies_enabled."""
+    import importlib.util
+    import os as _os
+
+    script_path = _os.path.join(
+        _os.path.dirname(__file__), "..", "..", "scripts", "run_hl.py"
+    )
+    spec = importlib.util.spec_from_file_location("run_hl_p1a", script_path)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    orig_argv = sys.argv[:]
+    sys.argv = ["run_hl.py"]
+    try:
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    finally:
+        sys.argv = orig_argv
+
+    enabled = mod._DEFAULT_STRATEGY_CONFIG["strategies_enabled"]
+    assert "hl_abrupte_ontsnapping" not in enabled, (
+        "hl_abrupte_ontsnapping is PRUNE — must NOT be in strategies_enabled (run_hl.py)"
+    )
+
+
+def test_onderbreking_not_in_strategies_enabled():
+    """hl_onderbreking (NO-GO @ A2) must NOT appear in strategies_enabled."""
+    import importlib.util
+    import os as _os
+
+    script_path = _os.path.join(
+        _os.path.dirname(__file__), "..", "..", "scripts", "run_hl.py"
+    )
+    spec = importlib.util.spec_from_file_location("run_hl_p1b", script_path)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    orig_argv = sys.argv[:]
+    sys.argv = ["run_hl.py"]
+    try:
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    finally:
+        sys.argv = orig_argv
+
+    enabled = mod._DEFAULT_STRATEGY_CONFIG["strategies_enabled"]
+    assert "hl_onderbreking" not in enabled, (
+        "hl_onderbreking is NO-GO — must NOT be in strategies_enabled (run_hl.py)"
+    )
+
+
+# P.2 — Allocator pool excludes pruned setups
+def test_allocator_known_setups_excludes_pruned():
+    """_ALL_KNOWN_SETUPS must NOT contain hl_abrupte_ontsnapping or hl_onderbreking."""
+    from allocator.deterministic import _ALL_KNOWN_SETUPS
+
+    assert "hl_abrupte_ontsnapping" not in _ALL_KNOWN_SETUPS, (
+        "hl_abrupte_ontsnapping (PRUNE) must be removed from _ALL_KNOWN_SETUPS"
+    )
+    assert "hl_onderbreking" not in _ALL_KNOWN_SETUPS, (
+        "hl_onderbreking (NO-GO/prune) must be removed from _ALL_KNOWN_SETUPS"
+    )
+
+
+def test_allocator_known_setups_contains_survivors():
+    """Surviving fee-positive setups must still be in _ALL_KNOWN_SETUPS."""
+    from allocator.deterministic import _ALL_KNOWN_SETUPS
+
+    for setup_id in ("hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal"):
+        assert setup_id in _ALL_KNOWN_SETUPS, (
+            f"{setup_id} is a surviving setup and must remain in _ALL_KNOWN_SETUPS"
+        )
+
+
+# P.3 — Allocator regime rules exclude pruned setups
+def test_allocator_regime_rules_exclude_pruned_both_homes():
+    """allocator_regime_rules must not contain pruned setups in either config home."""
+    import importlib.util
+    import os as _os
+
+    from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
+
+    script_path = _os.path.join(
+        _os.path.dirname(__file__), "..", "..", "scripts", "run_hl.py"
+    )
+    spec = importlib.util.spec_from_file_location("run_hl_p3", script_path)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    orig_argv = sys.argv[:]
+    sys.argv = ["run_hl.py"]
+    try:
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    finally:
+        sys.argv = orig_argv
+
+    pruned = {"hl_abrupte_ontsnapping", "hl_onderbreking"}
+    for label, setups in DEFAULT_HL_RISK_CONFIG["allocator_regime_rules"].items():
+        overlap = pruned & set(setups)
+        assert not overlap, (
+            f"hl_default_risk_config allocator_regime_rules['{label}'] still contains "
+            f"pruned setups: {overlap}"
+        )
+
+    for label, setups in mod._DEFAULT_RISK_CONFIG["allocator_regime_rules"].items():
+        overlap = pruned & set(setups)
+        assert not overlap, (
+            f"run_hl.py allocator_regime_rules['{label}'] still contains "
+            f"pruned setups: {overlap}"
+        )
+
+
+# P.4 — Survivor is byte-identical in call count (regression)
+def test_survivor_1m_strategy_unaffected_after_prune():
+    """A surviving 1m strategy (hl_mean_reversion) still fires normally after the prune."""
+    from agents.hl_ta_agent import HLTAAgent
+    from redis_layer.keys import system_data_stale
+
+    global_cfg = load_config()
+    client, ops = _fake_redis_ops()
+    agent = HLTAAgent(global_cfg, _hl_config(["BTC"]), client, _strategy_config())
+    agent._initialize()
+
+    # Use a generic 1m mock — represents any surviving 1m strategy
+    mock_survivor = _FakeStrategy("1m")
+    agent._strategies["BTC"] = [mock_survivor]
+    ops.string_set(system_data_stale(), "0")
+
+    for ts in [1000, 2000, 3000]:
+        ops.string_set(
+            hl_features("BTC"),
+            json.dumps({"updated_ts_ms": ts, "mark_px": 50000.0}),
+        )
+        agent.run_cycle()
+
+    assert mock_survivor.on_bar_call_count == 3, (
+        "Surviving 1m strategy must still fire once per 1m snapshot update after prune"
+    )
+
+
+# P.5 — Re-enable is cheap: hl_abrupte_ontsnapping is registered (code kept)
+def test_pruned_strategy_code_retained_and_registered():
+    """hl_abrupte_ontsnapping and hl_onderbreking must still be REGISTERED (code not deleted).
+
+    Their code is dormant via strategies_enabled, not deleted.  A single config-list
+    addition is enough to re-enable them.
+    """
+    import strategy.plugins  # noqa: F401 — populate registry as side-effect
+    from strategy.registry import _REGISTRY  # type: ignore[attr-defined]
+
+    assert "hl_abrupte_ontsnapping" in _REGISTRY, (
+        "hl_abrupte_ontsnapping must remain registered (code kept, not deleted)"
+    )
+    assert "hl_onderbreking" in _REGISTRY, (
+        "hl_onderbreking must remain registered (code kept, not deleted)"
+    )
+
+
+def test_pruned_strategy_does_not_instantiate_without_enable():
+    """build_enabled must NOT instantiate pruned setups when they are absent from strategies_enabled."""
+    import strategy.plugins  # noqa: F401 — populate registry
+    from strategy.registry import build_enabled
+
+    cfg = _strategy_config()
+    cfg["strategies_enabled"] = ["hl_mean_reversion"]  # pruned setups deliberately absent
+    strategies = build_enabled(cfg)
+    setup_ids = [s.meta.setup_id for s in strategies]
+    assert "hl_abrupte_ontsnapping" not in setup_ids
+    assert "hl_onderbreking" not in setup_ids
+
+
+def test_pruned_strategy_instantiates_when_re_enabled():
+    """Flipping a pruned setup back into strategies_enabled must restore instantiation."""
+    import strategy.plugins  # noqa: F401 — populate registry
+    from strategy.registry import build_enabled
+
+    cfg = _strategy_config()
+    cfg["strategies_enabled"] = ["hl_abrupte_ontsnapping"]
+    strategies = build_enabled(cfg)
+    setup_ids = [s.meta.setup_id for s in strategies]
+    assert "hl_abrupte_ontsnapping" in setup_ids, (
+        "Re-enabling hl_abrupte_ontsnapping in strategies_enabled must restore it"
+    )

@@ -614,9 +614,16 @@ class TestRegistration:
 
 class TestAllocatorWiring:
     def test_in_all_known_setups(self):
-        """_ALL_KNOWN_SETUPS must include hl_onderbreking."""
+        """hl_onderbreking is PRUNED (Phase P 2026-06-23) — must NOT be in _ALL_KNOWN_SETUPS.
+
+        Original intent: ensure the allocator could mark it inactive (veto prevention).
+        After Phase P the setup is excluded from the known pool entirely.
+        """
         from allocator.deterministic import _ALL_KNOWN_SETUPS
-        assert SETUP_ID_EXPECTED in _ALL_KNOWN_SETUPS
+        assert SETUP_ID_EXPECTED not in _ALL_KNOWN_SETUPS, (
+            "hl_onderbreking was PRUNED in Phase P — it must NOT be in _ALL_KNOWN_SETUPS. "
+            "To re-enable, add it back here + to strategies_enabled + allocator_regime_rules."
+        )
 
     def test_in_default_families(self):
         """DEFAULT_FAMILIES must map hl_onderbreking to 'apa'."""
@@ -653,7 +660,16 @@ class TestAllocatorWiring:
         )
 
     def test_allocator_not_in_volatile_regime(self):
-        """hl_onderbreking must NOT be active in VOLATILE (trending-only strategy)."""
+        """hl_onderbreking must NOT appear in the active dict in VOLATILE (trending-only, now PRUNED).
+
+        Phase P 2026-06-23: onderbreking is removed from _ALL_KNOWN_SETUPS so it is absent
+        from AllocationConfig.active entirely.  AllocationConfig.is_active() defaults to
+        True for unknown IDs (safe-open), but the setup is never instantiated (removed from
+        strategies_enabled) so the safe-open default has no effect in practice.
+
+        This test verifies the pruned setup is absent from the allocation result rather than
+        explicitly marked inactive.
+        """
         from allocator.deterministic import compute_allocation
         config = {
             "allocator_regime_rules": {
@@ -675,7 +691,7 @@ class TestAllocatorWiring:
             config=config,
             ts_ms=1_700_000_000_000,
         )
-        # In VOLATILE with empty list: strategy is NOT active
-        assert not result.is_active(SETUP_ID_EXPECTED), (
-            f"{SETUP_ID_EXPECTED!r} must NOT be active in VOLATILE regime"
+        # Pruned setup is absent from the active dict (not explicitly inactive — not tracked at all).
+        assert SETUP_ID_EXPECTED not in result.active, (
+            f"{SETUP_ID_EXPECTED!r} is PRUNED and must not appear in allocation active dict"
         )

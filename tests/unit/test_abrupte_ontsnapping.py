@@ -671,9 +671,18 @@ class TestRegistration:
 
 class TestAllocatorWiring:
     def test_in_all_known_setups(self):
-        """_ALL_KNOWN_SETUPS must include hl_abrupte_ontsnapping (allocator veto prevention)."""
+        """hl_abrupte_ontsnapping is PRUNED (Phase P 2026-06-23) — must NOT be in _ALL_KNOWN_SETUPS.
+
+        The original intent of this test was "allocator veto prevention" — ensuring
+        the setup_id was registered so the allocator could mark it inactive rather than
+        ignoring it.  After Phase P the setup is explicitly excluded from the known pool
+        (dormant via strategies_enabled, not via unknown-id fall-through).
+        """
         from allocator.deterministic import _ALL_KNOWN_SETUPS
-        assert SETUP_ID_EXPECTED in _ALL_KNOWN_SETUPS
+        assert SETUP_ID_EXPECTED not in _ALL_KNOWN_SETUPS, (
+            "hl_abrupte_ontsnapping was PRUNED in Phase P — it must NOT be in _ALL_KNOWN_SETUPS. "
+            "To re-enable, add it back here + to strategies_enabled + allocator_regime_rules."
+        )
 
     def test_in_default_families(self):
         """DEFAULT_FAMILIES must map hl_abrupte_ontsnapping to 'apa'."""

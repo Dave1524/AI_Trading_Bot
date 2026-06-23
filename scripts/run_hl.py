@@ -132,15 +132,18 @@ _DEFAULT_RISK_CONFIG = {
     # hl_range_reversion is a range-extreme fade — added to "RANGE" and "unknown" (cold-start
     # fallback). NOT added to VOLATILE (a range fade in volatile tape chases a breakout).
     "allocator_regime_rules": {
-        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-negative at every interval).
+        # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
+        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
+        "TRENDING": ["hl_breakout", "hl_v_reversal"],
         # hl_range_reversion shares the "reversion" family with hl_mean_reversion; both are
         # range plays that contend for the same allocator_max_family_heat_R cap (2.0R).
         "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
         # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
-        # this gate). When that veto is relaxed, add "hl_abrupte_ontsnapping" here too.
-        # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
+        # this gate).
         "VOLATILE": [],
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }
 
@@ -148,14 +151,14 @@ _DEFAULT_STRATEGY_CONFIG = {
     # M1: enabled strategies list — registry-driven; append a setup_id here to add
     # a strategy without any kernel change. Matches the registered @register setup_ids.
     "strategies_enabled": [
-        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder; fires counter to
-        # the DoopieCash reversion setups). Re-add here + in allocator_regime_rules to resume.
+        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
+        # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-neg at every interval).
+        # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
+        # Re-add a setup_id here + in allocator_regime_rules to restore it.
         "hl_mean_reversion",
         "hl_range_reversion",
         "hl_breakout",
         "hl_v_reversal",
-        "hl_abrupte_ontsnapping",
-        "hl_onderbreking",
     ],
     "imbalance_min": 0.10,
     "confidence": 0.65,

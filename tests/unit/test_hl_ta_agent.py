@@ -864,11 +864,13 @@ class TestM1ZeroKernelProperty:
     """
 
     def test_all_four_strategies_enabled_by_default(self, global_config):
-        """The default run_hl config enables the live M1 strategies.
+        """The default run_hl config enables the live fee-surviving strategies.
 
-        hl_trend_continuation is PAUSED as of 2026-06-20 (net-negative bleeder;
-        fires counter to the DoopieCash reversion setups) — so the default set is
-        six, not seven. Re-add it here if trend_continuation is resumed.
+        Book state as of 2026-06-23 (Phase P prune):
+        - hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
+        - hl_abrupte_ontsnapping PRUNED 2026-06-23 (net-neg at every interval).
+        - hl_onderbreking PRUNED 2026-06-23 (NO-GO A2 — fails OOS + bear at 1d).
+        Default set is four fee-surviving setups.
         """
         import strategy.plugins  # noqa: F401 — ensures registry is populated
         from scripts.run_hl import _DEFAULT_STRATEGY_CONFIG  # type: ignore[import]
@@ -879,8 +881,6 @@ class TestM1ZeroKernelProperty:
             "hl_range_reversion",
             "hl_breakout",
             "hl_v_reversal",
-            "hl_abrupte_ontsnapping",
-            "hl_onderbreking",
         }
 
     def test_config_change_changes_initialized_strategies(self, global_config):
