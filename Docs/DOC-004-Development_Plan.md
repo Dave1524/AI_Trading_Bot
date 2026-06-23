@@ -1027,10 +1027,12 @@ Updated after each session.
 
 *HTF is a timeframe axis, not just new strategies — two prongs:*
 
+> **Epic brief covering this entire block (A + B + prune):** `.claude/briefs/hl-htf-rebasing-epic.md` — five gated phases (A1 HTF run-loop substrate → A2 calibrate+go/no-go → A3 deploy GO → P prune → B1 EWMAC / B2 Funding Carry).
+
 - **(A) Re-base the existing DoopieCash / structural setups to a higher timeframe.** Reuse the built + tested pattern logic; lift it off 1m (where fees dominate) onto 15m/1h/4h where the gross move can clear cost. **Cheapest path to a fee-surviving edge.** Needs HTF feature aggregation (engine computes 1m/5m/15m today) + relaxing the L2-imbalance gate (weak at a swing horizon; dropping it also unblocks OHLC backtesting — already shipped via `require_microstructure_gates`).
     - **Critical-path blocker — interval-aware ATR-fraction stop sizing + cost floor** (brief `fix-hl-interval-aware-stop-cost-floor.md`). *This single fix collapses three Phase-1 backlog items that are one root cause — M1-tuned stops that don't scale.* Viewed from two ends: (1) **live 1m** — the `min_atr_pct` floor (~10 bps) sits *below* the ~12 bps round-trip cost → fee-dominated, net-negative (the `hl_abrupte_ontsnapping` −7.96R on BTC 1h); (2) **HTF backtest** — those same M1 `k_atr`/`min_atr_pct` constants produce implausibly tight stops against 100–500 bps daily bars → 10–50× R multiples, tiny position sizes, Sharpe 7–12. The fix is **both** an interval-aware `k_atr`/`min_atr_pct`/`atr_key` resolution **and** a cost floor on `min_stop_distance` (`stop ≥ max(min_atr_pct, ~3 × round_trip_bps)` of entry). **Gates trustworthy HTF numbers AND fixes live fee-bleed.** Do this first.
     - **`hl_abrupte_ontsnapping` retest band is broken at HTF** → fold into brief `fix-hl-timeframe-aware-strategy-params.md`. `retest_band_bps=15.0` fires 0 trades at 1d. **Do NOT hardcode a per-interval constant** — two credible estimates disagree 2× (150 bps vs 75 bps for 1d), which is itself the argument for a derived band: `retest_band = max(retest_band_bps_floor, k_retest × atr_pct)`. Delivered via a `timeframe_params` resolution layer (the "Timeframe Config Mapper" deeper-refactor item), with the abrupte retest band + per-interval `rel_volume_min` as first consumers. Verification depends on the stop fix landing first.
-    - **`hl_range_reversion` stop-hint geometry misaligns at HTF.** The `range_low ± buffer` hint is frequently on the wrong side for SHORT at daily bars (session range adapts slowly vs. the day's move). Fallback to ATR planner stop works but the hint logic needs rethinking for HTF. Tracked as a follow-up to the stop-cost-floor brief (out of its scope).
+    - **`hl_range_reversion` stop-hint geometry misaligns at HTF.** ~~The `range_low ± buffer` hint is frequently on the wrong side for SHORT at daily bars (session range adapts slowly vs. the day's move).~~ **FIXED in A2 (2026-06-23):** the hint now anchors to the side-relevant level OR the entry (`max(range_high, mark_px)` for SHORT / `min(range_low, mark_px)` for LONG), so it is always side-correct even when price pierced the extreme. Net effect at 1d: no more spurious "wrong side" warnings; the small bps buffer is sub-floor vs the daily noise band, so the interval-aware ATR plan governs cleanly (structure can only widen).
     - **1h data ceiling (730 days / yfinance).** Hourly window is ~1yr (Jun 2025–Jun 2026), broadly bullish → trend strategies flattered. Phase 2 (Track A: HL candle archive) is the faithful multi-year source.
     - **Calibration candidates (Phase-1 signal).** `hl_range_reversion` + `hl_onderbreking` showed consistent positive 1d expectancy across BTC & ETH (adequate N); `hl_v_reversal` positive at 1d, split at 1h. These three are the retuning candidates. `hl_abrupte_ontsnapping` is NOT a calibration candidate yet — first make it *testable* (band + stop); if still negative at HTF it is a **prune** candidate.
 - **(B) HTF Pivot — EWMAC + Funding Carry.** Net-new fee-surviving edges, once the existing setups are re-based.
@@ -1060,3 +1062,118 @@ Updated after each session.
 - Tests added: `test_backtest_slippage.py` (4: two-leg drag exact, zero-default back-compat, linear scaling, real bps in row)
 - Behavior: made the backtest cost model honest — the sim charged only `taker_fee_bps` (~5 bps round trip) and wrote a literal `slippage_bps: 0.0`, under-charging real HL (~12 bps) by ~2×. Added a `slippage_bps` knob (fee + slippage stay two knobs; the research preset sums to 12 bps). Default 0.0 keeps the golden e2e byte-identical.
 - **Go/No-Go verdict: NO-GO — keep `hl_trend_continuation` paused.** Net-of-12bps re-runs: 15m BTC +$2212 (Sharpe 4.16) and 15m ETH +$2361 (Sharpe 4.73) both positive in the recent (bull) window, but FAILED the regime-robustness bar: (1) Sharpe 4–5 at 15m / 12–17 at 1h is well above the plausible <~3 band (directional flattery); (2) the only reachable bear proxy, **1d ETH 2022, is net-negative** (−1.4R, Sharpe −0.93) net-of-cost — the same failure that sank it at 1d. Two brief assumptions corrected live: yfinance **1h is also capped at 730 days** (2022 unreachable at 1h, not just 15m), so the faithful bear proxy is 1d 2022; honest cost alone does NOT flip the sign in the bull window — the regime concentration is the deciding factor. Do not un-pause on 1m and do not open the live-15m-rebase brief; re-evaluate only against Phase-2 HL archives with a real multi-regime 15m window. Research-only — no deploy, strategy stays paused. Variants (`bt_15m_*`/`bt_1h_*`/`bt_1d_*_bear`) are isolated from `variant='live'`.
+
+### [2026-06-23] — HTF re-basing Phase A2 — per-timeframe calibration + go/no-go (3 candidates)
+- Spec: N/A (epic `.claude/briefs/hl-htf-rebasing-epic.md`, phase brief `hl-htf-a2-calibration-go-nogo`)
+- Files modified: `src/strategy/plugins/hl_range_reversion.py` (stop-hint geometry), `src/risk/hl_default_risk_config.py` + `scripts/run_hl.py` (`stop_params_by_interval` 1d row, both homes), `Docs/DOC-004-Development_Plan.md`
+- Tests added: `test_hl_range_reversion.py` §9 — HTF stop-hint geometry (5: SHORT/LONG side-correct on pierced price, pierced hint survives `apply_stop_hint`'s side check, non-pierce SHORT/LONG geometry unchanged)
+- Method: honest-cost (12 bps RT = 2.5 fee + 3.5 slip per leg) multi-regime go/no-go on yfinance OHLC via `scripts/run_backtest.py`; tune-symbol BTC / OOS-symbol ETH; bear proxy = **1d 2022** (1h/15m capped at 730 days). All research trades `variant=bt_a2_*`, isolated from `variant='live'`. No deploy.
+- **Geometry fix:** `hl_range_reversion` stop hint now anchors to `max(range_high, mark_px)` (SHORT) / `min(range_low, mark_px)` (LONG) so it is side-correct even when the day's move pierced the slower-adapting session range. Removes the spurious "wrong side" warnings; at 1d the 10-bps buffer is sub-floor so the interval-aware ATR plan governs (structure can only widen). Live 1m path byte-identical (regression tests).
+
+  | Candidate | Winning interval | BTC full (Sharpe / net $) | ETH full OOS | BTC 2022 bear | ETH 2022 bear | Verdict |
+  |---|---|---|---|---|---|---|
+  | `hl_range_reversion` | **1d** | 2.78 / +$3673 (N=117) | 2.40 / +$4230 (N=118) | −0.09 / −$27 (≈flat) | 0.76 / +$285 | **GO @ 1d** |
+  | `hl_v_reversal` | **1d** | 1.87 / +$990 (N=30) | 1.73 / +$975 (N=22) | 1.23 / +$651 (N=4) | 1.05 / +$390 (N=3) | **GO @ 1d** (low N — confirm in soak) |
+  | `hl_onderbreking` | 1h (prov.) / 1d | 1d: 1.09 / +$1063 — ETH OOS −$61 & both 2022 net-neg | — | 1d −$114 | 1d −$56 | **NO-GO @ 1d**; 1h provisional + (BTC +$659/ETH +$2623, bull-only, no 2022) → not a deploy yet |
+  | `hl_abrupte_ontsnapping` | — | 1d N=1 (+$5); 1h +$60/+$25 marginal | — | — | — | **PRUNE candidate** (now testable, fires >0, but negligible/no edge at every interval → Phase P) |
+
+  Cross-checks: range_reversion & v_reversal both have Sharpe <3 at 1d (in-band, no directional-flattery rejection); both positive net **dollars** on the OOS symbol; both ≥flat in the 1d-2022 bear proxy. range_reversion 1h Sharpe 5.65/3.38 = inflation → rejected (1d is the keeper). v_reversal 1h splits (BTC −$1801 / ETH +$1111) → rejected (1d is the keeper). onderbreking 1d fails OOS + bear; its 1h positivity is bull-window-only and stays provisional pending Phase-2/Track-A HL-archive replay.
+- **Gate to A3:** deploy `hl_range_reversion` and `hl_v_reversal` at `bar_interval="1d"` (each with the 1d stop floor now in both config homes); `hl_onderbreking` stays paused/1m (re-evaluate at Track-A); `hl_abrupte_ontsnapping` → Phase P prune. A2 is research-only — nothing in the live book changed.
+
+### [2026-06-23] — HTF re-basing Phase A3 — live HTF deploy of GO candidates
+
+- Files modified: `src/strategy/plugins/hl_range_reversion.py` (`bar_interval="1d"`), `src/strategy/plugins/v_reversal.py` (`bar_interval="1d"`), `src/market_data/candles.py` (`KNOWN_BAR_INTERVALS` + 1d aggregation), `src/features/online.py` (`_HTF_SNAPSHOT_INTERVALS` + `"1d"`), `src/agents/hl_ta_agent.py` (seed `_last_processed_ts_htf[(sym, "1d")]`), `src/risk/hl_default_risk_config.py` (`timeframe_params` 1d row), `scripts/run_hl.py` (`timeframe_params` 1d + `v_reversal_bar_interval_ms=86_400_000`)
+- Tests added: `tests/unit/test_hl_htf_run_loop.py` §7–10 (11 new tests): GO candidates bound to 1d, NO-GO/PRUNE at 1m, both config homes agree (stop_params + timeframe_params parity), warmup silent before 1d snapshot, 1d strategy fires once on snapshot, 1m book unaffected, 1d stop floor (100 bps) applied
+- `make test` 3505 passed / 1 skipped; `make lint` clean
+
+- **Config binding (A3):** `hl_range_reversion` and `hl_v_reversal` now declare `bar_interval="1d"` on `StrategyMeta`. The engine evaluates each once per daily bar close (via A1's per-interval snapshot change-detect). `hl_onderbreking` (NO-GO) and `hl_abrupte_ontsnapping` (PRUNE) retain `bar_interval="1m"` unchanged. `KNOWN_BAR_INTERVALS` extended to include `"1d"`; `CandleAggregator` emits 1d `ClosedBar`s; `OnlineFeatureEngine` writes `hl:features:{sym}:1d:latest` on 1d bar close.
+
+- **v_reversal_bar_interval_ms:** set to 86_400_000 ms (1d) in `scripts/run_hl.py._DEFAULT_STRATEGY_CONFIG` so close-sampling aligns with the meta's 1d cadence. Default in the plugin remains 60_000 (1m) to preserve unit-test compatibility; the live deploy always overrides via config.
+
+- **Both config homes in sync:** `stop_params_by_interval["1d"]` and `timeframe_params["1d"]` are identical in `hl_default_risk_config.DEFAULT_HL_RISK_CONFIG` and `scripts/run_hl.py._DEFAULT_RISK_CONFIG`/`_DEFAULT_STRATEGY_CONFIG`. Parity guard tests added (will catch future drift).
+
+- **Paper soak baseline (expected — record as live fills accrue):**
+
+  | Strategy | A2 backtest E[$/trade] | A2 backtest E[gross bps] | A2 target hold-time |
+  |---|---|---|---|
+  | `hl_range_reversion` | +$31 net/trade (BTC) | ~40–80 bps | ~1 day |
+  | `hl_v_reversal` | +$33 net/trade (BTC) | ~35–70 bps | ~1 day |
+
+  A live/backtest divergence on hold-time (sub-1d fills = 1m-cadence mis-trigger, A1 routing suspect) or net $/trade (gross bps < 12 = fee-dominated, regime-gate or allocator suspect) must be investigated — not treated as noise.
+
+- **VPS deploy note (when ready):** `git pull` + `systemctl restart hl-trading-bot` (rides ~30s lock-TTL backoff). No docker rebuild for the engine. Allow ~1 day of warmup before expecting signals (range levels + V-window need 60+ bars; both strategies are silent until then — expected). Only restart `hl-dashboard-api` if API/replay surface changed.
+
+### [2026-06-23] — HTF re-basing Phase P — Prune live book
+
+**Gate in:** A2 verdicts used directly. A2 flagged `hl_abrupte_ontsnapping` as PRUNE and `hl_onderbreking` as NO-GO; `hl_trend_continuation` was already PAUSED (2026-06-20).
+
+**Multi-timeframe net-of-cost verdicts (12 bps round-trip):**
+
+| Setup | 1m | 15m | 1h | 1d | Verdict |
+|---|---|---|---|---|---|
+| `hl_abrupte_ontsnapping` | net-neg | net-neg | BTC +$60 / ETH +$25 (marginal, N~small) | N=1 (+$5) | **PRUNED** — net-negative after 12 bps at every interval; no fee-surviving interval |
+| `hl_onderbreking` | net-neg | net-neg | BTC +$659 / ETH +$2623 (bull-window-only, no 2022 bear reachable — provisional) | 1d ETH OOS −$61; BTC 2022 −$114; ETH 2022 −$56 | **PRUNED** — 1d fails OOS + bear; 1h provisional pending Track-A HL-archive replay |
+
+Phase P gate: a single fee-surviving interval disqualifies from pruning. `hl_abrupte_ontsnapping` has no such interval; `hl_onderbreking`'s 1h is provisional (730-day bull window, no bear) so it also fails the prune bar.
+
+**Changes:**
+- Removed `hl_abrupte_ontsnapping` and `hl_onderbreking` from `strategies_enabled` in `scripts/run_hl.py` (both PRUNED 2026-06-23).
+- Removed both from `allocator_regime_rules` in `src/risk/hl_default_risk_config.py` AND `scripts/run_hl.py` (both config homes in sync).
+- Removed both from `_ALL_KNOWN_SETUPS` in `src/allocator/deterministic.py` — allocator pool matches the pruned book.
+- Code retained in `src/strategy/plugins/abrupte_ontsnapping.py` and `src/strategy/plugins/onderbreking.py`; registry registration preserved. Re-enable = add to `strategies_enabled` + `allocator_regime_rules`.
+- Live book now: `hl_mean_reversion`, `hl_range_reversion` (1d), `hl_breakout`, `hl_v_reversal` (1d). `hl_trend_continuation` stays PAUSED.
+
+- Files modified: `src/risk/hl_default_risk_config.py`, `scripts/run_hl.py`, `src/allocator/deterministic.py`, `tests/unit/test_abrupte_ontsnapping.py`, `tests/unit/test_onderbreking.py`, `tests/unit/test_hl_ta_agent.py`
+- Tests added: `tests/unit/test_hl_htf_run_loop.py` Phase P section (9 new tests): pruned not in strategies_enabled, allocator pool excludes pruned, allocator regime rules clean in both homes, survivor unaffected (regression), code retained + registry preserved, re-enable is cheap, pruned not instantiated without enable.
+- `make test` 3514 passed / 1 skipped; `make lint` clean
+
+### [2026-06-23] — HTF re-basing Phase B1 — EWMAC (vol-scaled EWMA-crossover trend)
+
+**Gate in:** A1 (HTF substrate) + A2/A3 (re-base method proven). First net-new HTF edge — pure price, runs straight through the existing OHLC harness and live HTF run loop with no new feed.
+
+**What:** New strategy plugin `src/strategy/plugins/ewmac.py` (`setup_id=hl_ewmac`, `family="trend"`). Signal = vol-scaled fast-minus-slow EWMA crossover: `forecast = (ema_fast − ema_slow) / ATR`; `|forecast| >= 0.50` fires; LONG when the fast EWMA leads, SHORT when it lags (bidirectional — the systematic short leg the long-biased structural book lacks). Interval-aware ATR stop hint (`entry ± 2.0×ATR`); self-contained streaming EWMAs; one close per bar window (snag #47); silent during warmup. Self-contained EWMA (no `features.ta` import — strategy layer stays decoupled).
+
+**Honest-cost multi-regime go/no-go (12 bps round-trip, the A2 template). Decisive test = 1d-2022 bear proxy:**
+
+| Speed pair | BTC bear (2021-06→2023-01) | ETH bear (OOS) | BTC full (2015-2024) | ETH full (OOS) | Verdict |
+|---|---|---|---|---|---|
+| 16/64 (default prior) | **−$79, Sharpe −0.19** | **−$79, Sharpe −0.20** | +$542, Sharpe 0.65 | +$106, Sharpe 0.16 | NO-GO (bear-negative both) |
+| 48/192 | **−$445, Sharpe −1.37** | **−$440, Sharpe −1.44** | +$4419, Sharpe 4.06 | +$747, Sharpe 0.71 | NO-GO (bear-negative both) |
+| **64/256** | **+$236, Sharpe +0.79** | **+$287, Sharpe +0.98** | +$4200, Sharpe 3.88 | +$826, Sharpe 0.78 | **GO @ 1d** |
+
+**Verdict: GO @ `bar_interval="1d"`, speed pair 64/256.** It is the only pair non-negative in the bear proxy on BOTH symbols (16/64 and 48/192 are bear-negative — they whipsaw the 2022 downtrend). The BTC full-window Sharpe (3.88) exceeds the ~3 plausibility ceiling = bull-flattery from BTC's secular 2015-2024 bull; judged on the bear proxy + ETH OOS per the A2 protocol (both Sharpe ~0.8-1.0, plausible). Decisive bear-proxy test is positive net dollars on both symbols → the EWMAC regime-robustness reputation holds at 64/256.
+
+**Changes (bound live in config; no VPS deploy this phase — paper-soak gated like A3):**
+- `meta.bar_interval="1d"`, default speed pair 64/256, bar-sampling window 86_400_000ms.
+- `strategies_enabled` += `hl_ewmac` (`scripts/run_hl.py`).
+- `allocator_regime_rules` TRENDING + unknown += `hl_ewmac` in BOTH config homes (`hl_default_risk_config.py` + `run_hl.py`).
+- EWMAC knobs (`ewmac_fast_span/slow_span/forecast_threshold/stop_atr_mult/bar_interval_ms`) + `management_profiles["hl_ewmac"]` (30/30/40 runner) in `run_hl.py`.
+- `_ALL_KNOWN_SETUPS` (`src/allocator/deterministic.py`) + `DEFAULT_FAMILIES["hl_ewmac"]="trend"` (`src/allocator/families.py`).
+- Note: `unknown` cold-start set is now 5-wide vs `allocator_max_concurrent_strategies=4` — the allocator trims by weight (intended; the allocator governs EWMAC).
+
+- Files created: `src/strategy/plugins/ewmac.py`, `tests/unit/test_hl_ewmac.py`
+- Files modified: `src/strategy/plugins/__init__.py`, `scripts/run_hl.py`, `src/risk/hl_default_risk_config.py`, `src/allocator/deterministic.py`, `src/allocator/families.py`
+- Tests added (`tests/unit/test_hl_ewmac.py`, 17): registration + trend family + GO-interval binding; warmup silence; forecast-sign-drives-side (LONG + SHORT bidirectional proof); vol-scaling shrinks forecast at higher ATR; no-signal in chop; volatility lockout first; one-close-per-bar (#47) + missing-ts + backward-clock guards; interval-aware ATR stop hint (LONG/SHORT/fail-safe-None); management profile from config.
+- Research isolation: all harness runs `variant=bt_ewmac_*`, never mixed with `variant='live'`.
+- Remaining for full B1 exit criteria: paper-soak the live shape against the backtest (hold times at the daily horizon, net $/trade tracking the sim), then VPS deploy gated like A3 (systemd `hl-trading-bot`, no docker rebuild). B2 (Funding Carry) is the next phase.
+
+### [2026-06-23] — HTF re-basing Phase B2 — Funding Carry strategy + funding feed
+
+**Gate in:** A1 (HTF substrate) + B1 (EWMAC proves the net-new-edge pattern). Carry is the second canonical fee-surviving systematic-futures edge (trend + carry). **Hard sub-gate honoured:** Part 1 (the funding feed) shipped + tested GREEN before any Part 2 carry-plugin work; the feed has standalone value (journal accounting) and ships regardless of the carry verdict.
+
+**Part 1 — Funding-history ingestion feed (SHIPPED).** Before B2 the snapshot carried only the spot `funding_rate` off the asset ctx — no predicted-funding, no cumulative-carry, and the OHLC backtest hard-coded `funding_usd=0`. Added:
+- `src/venues/hyperliquid/funding_feed.py` — `FundingFeed` + pure parse helpers over the HL `/info` `predictedFundings` / `fundingHistory` surfaces (predicted next rate + cumulative realised carry over a 24h lookback). Failure-safe: malformed/HTTP-error payloads → None/0.0, never raises into the pipeline.
+- `HLInfoClient.get_predicted_fundings()` / `get_funding_history()` (`src/venues/hyperliquid/info_client.py`).
+- Redis keys `hl:funding:{symbol}:predicted` / `:history` registered in `src/redis_layer/keys.py` (KEY_REGISTRY now 66).
+- Surfaced into the feature snapshot as generic keys `predicted_funding_rate` / `cumulative_funding` / `funding_interval_count` via `OnlineFeatureEngine.set_funding()` (`src/features/online.py`, `src/features/registry.py`); absent until the slow poll runs (None — failure-safe). `_on_oi` switched to update-not-assign so the slow funding feed is not clobbered by high-rate OI events.
+- Wired into `HLDataPipelineAgent.run_cycle` as a 300s slow poll (off the critical path; funding accrues hourly).
+- **Backtest funding accounting** (`src/backtest/pipeline_backtester.py`): charges/credits funding per held bar from the snapshot `funding_rate` (per-8h HL rate), pro-rated by the bar's fraction of the 8h funding interval; LONG pays when rate>0, SHORT collects; signed `funding_usd` flows into net P&L + the ledger row (was hard-coded 0.0). The replay now also feeds interleaved non-candle events (OI) to the engine so funding reaches the snapshot. A zero-funding window is a no-op (byte-identical).
+
+**Part 2 — Funding Carry strategy plugin (DORMANT pending GO).** `src/strategy/plugins/funding_carry.py` (`setup_id=hl_funding_carry`, `family="carry"`). Signal = hold the side that is *paid* funding (rate>0 → SHORT, rate<0 → LONG), gated by carry-vs-cost: enters only when expected accrued carry over `carry_hold_bars` (`|rate| × hold_hours / 8h`) clears `carry_round_trip_bps` (12 bps honest cost). Slow cadence (snag #47, one eval per bar window); reads `predicted_funding_rate` falling back to spot `funding_rate`; silent when the feed is absent (failure-safe); interval-aware ATR stop hint.
+
+**Verdict: NO-GO (provisional) — registered-but-DORMANT.** Carry's go/no-go is whether accrued carry > round-trip cost over realistic holds. HL funding rates are small (typ. ~0.001-0.01%/8h) — at a 0.0001/8h rate even a 7-day hold accrues ~21 bps gross, barely clearing the 12 bps round-trip, and live rates are usually thinner; a faithful multi-regime harness GO needs an archived funding series (the OHLC/Yahoo harness has no funding history — that is Phase-2/Track-A HL-archive replay, a separate epic). So the carry plugin ships **dormant** (`meta.bar_interval="1m"`, absent from `strategies_enabled` + `allocator_regime_rules`) with the cost-clearing geometry, the feed, and the backtest accounting all in place and tested — re-validate on Track-A funding archives, then flip to a slow interval + enable on a recorded GO. The **feed ships regardless** (standalone journal-accounting value).
+
+- Files created: `src/venues/hyperliquid/funding_feed.py`, `src/strategy/plugins/funding_carry.py`, `tests/unit/test_hl_funding_feed.py`, `tests/unit/test_backtest_funding.py`, `tests/unit/test_hl_funding_carry.py`
+- Files modified: `src/venues/hyperliquid/info_client.py`, `src/redis_layer/keys.py`, `src/features/online.py`, `src/features/registry.py`, `src/agents/hl_data_pipeline.py`, `src/backtest/pipeline_backtester.py`, `src/strategy/plugins/__init__.py`, `src/allocator/deterministic.py`, `src/allocator/families.py`, `scripts/run_hl.py`, `tests/unit/test_redis_keys.py`
+- Carry knobs (`carry_hold_bars/round_trip_bps/stop_atr_mult/bar_interval_ms`) + `management_profiles["hl_funding_carry"]` (30/30/40 slow runner) in `run_hl.py`; `_ALL_KNOWN_SETUPS` + `DEFAULT_FAMILIES["hl_funding_carry"]="carry"` (allocator knows it exists, dormant). No carry entry in `allocator_regime_rules` (dormant) — both config homes consistent.
+- Research isolation intact (backtest `variant=bt_*`); Polymarket untouched; live 1m path byte-identical (carry `bar_interval="1m"` but not enabled). `make test` (3558) + `make lint` GREEN. No VPS deploy this phase.

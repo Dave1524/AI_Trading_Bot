@@ -140,6 +140,38 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # would: shadow_trail killed the +9.48R banger to +0.94R). Runner-trail exits are
     # journaled exit_reason="runner_trail_stop". Off → legacy ride-to-time_stop.
     "runner_trail_enabled": True,
+    # ── A1 HTF stop floor (Phase A1 — interval-aware stop params for live HTF) ─────
+    # Widens min_atr_pct for each HTF interval so the stop floor is calibrated to
+    # that bar's noise band, not the 1m 10-bps floor (which is absurdly tight on a
+    # 4h bar whose range is typically >100 bps). k_atr is NOT overridden — k × ATR
+    # already scales with interval because the snapshot's ATR is the bar's ATR.
+    # These values mirror _STOP_PARAMS_BY_INTERVAL in pipeline_backtester.py.
+    # Live 1m path: no bar_interval stamp → no overlay → byte-identical to pre-A1.
+    "stop_params_by_interval": {
+        "15m": {"min_atr_pct": 0.0020},   # 20 bps floor — 15m noise band
+        "1h":  {"min_atr_pct": 0.0050},   # 50 bps floor — hourly noise band
+        "4h":  {"min_atr_pct": 0.0100},   # 100 bps floor — 4h noise band
+        "1d":  {"min_atr_pct": 0.0100},   # 100 bps floor — daily noise band (A3 GO candidates run here)
+    },
+    # ── A3 Per-interval strategy params (Phase A3 — live HTF deploy of GO candidates) ──
+    # Mirrors _TIMEFRAME_PARAMS in pipeline_backtester.py (keep in sync).
+    # GO candidates at 1d: hl_range_reversion (Sharpe 2.78 BTC / 2.40 ETH OOS) and
+    # hl_v_reversal (Sharpe 1.87 BTC / 1.73 ETH OOS). NO-GO (hl_onderbreking) and
+    # PRUNE (hl_abrupte_ontsnapping) stay at bar_interval="1m" — no rows for them here.
+    #
+    # hl_range_reversion at 1d: no param overrides beyond the stop floor above;
+    #   the A2-validated defaults (long_max=0.20, short_min=0.80, imbalance_min=0.10,
+    #   stop_buffer_bps=10.0) work at daily granularity. The stop hint geometry fix
+    #   (A2) means the interval-aware ATR plan governs (100 bps floor > 10 bps buffer).
+    # hl_v_reversal at 1d: bar sampling window updated to 1d (86_400_000ms default);
+    #   confirmed via run_hl.py's v_reversal_bar_interval_ms knob.
+    # hl_abrupte_ontsnapping at 1d: NOT a GO — but the backtest-tested rel_volume_min
+    #   override is kept here for research consistency (mirrors backtest preset).
+    "timeframe_params": {
+        "1d": {
+            "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
+        },
+    },
     # ── M3 Deterministic allocator (North Star M3) ──────────────────────────────
     # allocator_enabled: False = floor-only rollout (all setups active, weight=1.0,
     #     family resolved from allocator_family_overrides or DEFAULT_FAMILIES).
@@ -184,21 +216,27 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     SAME change to keep the two gates coherent.
     #     "unknown" is the cold-start / missing-key fallback — all four live setups
     #     are permitted so the bot keeps running.
+    # ── Phase P — Prune live book (2026-06-23) ────────────────────────────────
+    # hl_abrupte_ontsnapping PRUNED: net-negative after 12 bps at every interval
+    #   (1m/15m/1h/1d). 1d N=1 (+$5); 1h BTC +$60/ETH +$25 marginal.
+    # hl_onderbreking PRUNED: NO-GO A2 — 1d fails OOS (ETH −$61) + both 2022 proxies
+    #   net-negative. 1h provisional (bull-window-only, no bear reachable).
+    # Both retained in code (re-enable = add to strategies_enabled + regime_rules).
+    # ──────────────────────────────────────────────────────────────────────────
     "allocator_regime_rules": {
-        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping PRUNED 2026-06-23; hl_onderbreking PRUNED 2026-06-23.
+        # hl_trend_continuation PAUSED 2026-06-20.
+        # hl_ewmac ADDED 2026-06-23 (B1 GO @ 1d, family "trend" — the systematic
+        # bidirectional trend sleeve; supplies the short leg the structural book lacks).
+        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_ewmac"],
         # hl_range_reversion is a range-extreme fade — valid in RANGE; also added to "unknown"
         # for cold-start coverage alongside hl_mean_reversion (both in the "reversion" family,
         # sharing the allocator_max_family_heat_R cap).
         "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
         # VOLATILE stays [] on purpose: volatile_regime_mode="veto" hard-rejects ALL entries
         # in VOLATILE at the risk agent BEFORE this allocator gate is consulted.
-        # hl_abrupte_ontsnapping declares VOLATILE as a valid_regime on its meta (structural
-        # breaks fire in volatile tape), but listing it here while the veto is active would
-        # be dead config. COUPLING: when volatile_regime_mode is relaxed, add it here too.
-        # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
-        # hl_range_reversion is NOT added to VOLATILE (a range-extreme fade in volatile tape
-        # would be chasing a breakout; that is abrupte_ontsnapping's job).
         "VOLATILE": [],
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }

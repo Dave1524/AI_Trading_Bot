@@ -64,6 +64,9 @@ _META = StrategyMeta(
     valid_regimes=(REGIME_RANGE,),
     capital_pct=0.30,
     management_profile_key=SETUP_ID,
+    # A3 — GO @ 1d (A2 verdict: Sharpe 2.78/BTC, 2.40/ETH OOS, flat in 2022 bear proxy).
+    # Evaluated once per daily bar close; 1m path byte-identical for remaining strategies.
+    bar_interval="1d",
 )
 
 
@@ -141,11 +144,24 @@ class RangeReversionStrategy(BaseStrategy):
 
         # 5. Build enriched Signal.
 
+        # Entry-anchored mark for the stop geometry (HTF side-correctness, A2).
+        # At daily bars the session range adapts slower than the day's move, so
+        # mark_px can sit BEYOND the recorded extreme (price pierced range_high
+        # for a SHORT / range_low for a LONG). Anchoring the stop to the extreme
+        # alone then lands it on the WRONG side of entry → apply_stop_hint rejects
+        # it (side-violation warning) and falls back to the ATR plan. We anchor to
+        # whichever of {structural extreme, entry} is further in the loss
+        # direction so the hint is always side-correct.
+        entry_px_raw = features.get("mark_px")
+        if entry_px_raw is None:
+            entry_px_raw = features.get("oracle_px")
+        entry_px = float(entry_px_raw) if entry_px_raw is not None else None
+
         # Stop: Level-2 beyond the extreme in the loss direction.
-        # LONG:  range_low  * (1 - buf/10000) — below support
-        # SHORT: range_high * (1 + buf/10000) — above resistance
+        # LONG:  min(range_low, entry)  * (1 - buf/10000) — below support/entry
+        # SHORT: max(range_high, entry) * (1 + buf/10000) — above resistance/entry
         # Mirrors _structure_stop_px in stop_engine.py and _stop_px in v_reversal.py.
-        stop_px = self._stop_px(side, range_low, range_high)
+        stop_px = self._stop_px(side, range_low, range_high, entry_px)
 
         # First target: range_mid — the reachable structural milestone.
         # The risk agent's apply_targets_hint validates it clears net_target floor.
@@ -207,16 +223,33 @@ class RangeReversionStrategy(BaseStrategy):
             entry_conditions=entry_conditions,
         )
 
-    def _stop_px(self, side: Side, range_low: float, range_high: float) -> float:
+    def _stop_px(
+        self,
+        side: Side,
+        range_low: float,
+        range_high: float,
+        entry_px: float | None = None,
+    ) -> float:
         """Level-2 stop: a stop_buffer_bps buffer beyond the range extreme.
+
+        Side-correct + interval-aware (A2): the anchor is the side-relevant
+        structural level OR the entry price, whichever is further in the loss
+        direction. At HTF the entry (mark_px) can pierce past the recorded
+        extreme; anchoring to the further point keeps the stop on the correct
+        side of entry so apply_stop_hint accepts it instead of falling back to
+        the ATR planner. With ``entry_px=None`` (no mark) it degrades to the
+        pre-A2 extreme-only geometry — the live 1m path where mark sits inside
+        the range is byte-identical.
 
         Mirrors _structure_stop_px(level, side, buffer_pct) in stop_engine.py and
         _stop_px(trough_px, side) in v_reversal.py.
 
-        LONG:  range_low  * (1 - buffer_bps / 10_000) — below support
-        SHORT: range_high * (1 + buffer_bps / 10_000) — above resistance
+        LONG:  min(range_low, entry)  * (1 - buffer_bps / 10_000) — below support/entry
+        SHORT: max(range_high, entry) * (1 + buffer_bps / 10_000) — above resistance/entry
         """
         buf = self._stop_buffer_bps / _BPS
         if side == Side.LONG:
-            return range_low * (1.0 - buf)
-        return range_high * (1.0 + buf)
+            anchor = range_low if entry_px is None else min(range_low, entry_px)
+            return anchor * (1.0 - buf)
+        anchor = range_high if entry_px is None else max(range_high, entry_px)
+        return anchor * (1.0 + buf)

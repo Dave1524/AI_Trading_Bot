@@ -245,6 +245,17 @@ def hl_features(symbol: str) -> str:
     return f"hl:features:{symbol}:latest"
 
 
+def hl_features_interval(symbol: str, interval: str) -> str:
+    """Per-interval feature snapshot (generic keys, no tf suffix) for HTF strategies.
+
+    Written by OnlineFeatureEngine on each interval's bar close.
+    Carries the same feature keys (adx, atr, range_*, ...) computed from that
+    timeframe's TA so HTF strategies read generic names and get interval-appropriate
+    values. The 1m snapshot at hl_features() is unchanged (suffixed keys).
+    """
+    return f"hl:features:{symbol}:{interval}:latest"
+
+
 def hl_bar_close(symbol: str) -> str:
     """Pub/sub channel for M1 bar close notifications."""
     return f"hl:bar_close:{symbol}"
@@ -406,6 +417,25 @@ def hl_allocator_config() -> str:
     return "hl:allocator:current_config"
 
 
+def hl_funding_predicted(symbol: str) -> str:
+    """String (JSON): predicted next funding rate for a symbol (HTF carry sleeve B2).
+
+    Value: {predicted_funding_rate: float|None, ts_ms: int}. Writer: FundingFeed
+    (data-pipeline slow poll). Readers: OnlineFeatureEngine (surfaces into the
+    feature snapshot) + the Funding Carry strategy.
+    """
+    return f"hl:funding:{symbol}:predicted"
+
+
+def hl_funding_history(symbol: str) -> str:
+    """String (JSON): cumulative realised funding over the lookback window (B2).
+
+    Value: {cumulative_funding: float, funding_interval_count: int, ts_ms: int}.
+    Writer: FundingFeed. Readers: the carry strategy + journal/backtest accounting.
+    """
+    return f"hl:funding:{symbol}:history"
+
+
 def hl_active_trades(symbol: str) -> str:
     """Hash: active-trade lifecycle state keyed by trade_id (SPEC-009 S1; Story 06).
 
@@ -483,4 +513,6 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:manual_intent_ack:{symbol}": "hash",
     "hl:executor:shadow_exits": "string",
     "hl:allocator:current_config": "string",
+    "hl:funding:{symbol}:predicted": "string",
+    "hl:funding:{symbol}:history": "string",
 }

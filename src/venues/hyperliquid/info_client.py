@@ -64,3 +64,23 @@ class HLInfoClient:
             }
         )
         return result if isinstance(result, list) else []
+
+    def get_predicted_fundings(self) -> list:
+        """Return raw ``{"type": "predictedFundings"}`` response.
+
+        Shape: ``[[coin, [[venue, {fundingRate, nextFundingTime}], ...]], ...]``.
+        Returns an empty list on a malformed (non-list) payload.
+        """
+        result = self._post({"type": "predictedFundings"})
+        return result if isinstance(result, list) else []
+
+    def get_funding_history(self, symbol: str, start_ms: int) -> list:
+        """Return realised funding rows for ``symbol`` since ``start_ms``.
+
+        Shape: ``[{coin, fundingRate, premium, time}, ...]``. Returns an empty
+        list on a malformed (non-list) payload.
+        """
+        result = self._post(
+            {"type": "fundingHistory", "coin": symbol, "startTime": start_ms}
+        )
+        return result if isinstance(result, list) else []

@@ -25,6 +25,7 @@ from redis_layer.keys import hl_bar_close, system_data_stale
 from storage.raw_writer import RawWriter
 from venues.hyperliquid.backfill import CandleBackfiller
 from venues.hyperliquid.config import HLConfig
+from venues.hyperliquid.funding_feed import FundingFeed
 from venues.hyperliquid.info_client import HLInfoClient
 from venues.hyperliquid.meta import HLMeta
 from venues.hyperliquid.stream_writer import StreamWriter
@@ -33,6 +34,10 @@ from venues.hyperliquid.ws_client import HLWebSocketClient
 logger = logging.getLogger("polyscalper.agents.hl_data_pipeline")
 
 _STALENESS_THRESHOLD_SEC = 30.0
+
+# Funding accrues hourly on HL — poll the funding-history feed on a slow cadence
+# (well off the critical path; the carry sleeve reads predicted/cumulative funding).
+_FUNDING_POLL_INTERVAL_SEC = 300.0
 
 # Exchange-skew halt threshold. The measured offset is (local_arrival - exchange_ts),
 # which includes normal WS transport latency (~1s for HL), not just clock skew — so the
@@ -62,6 +67,8 @@ class HLDataPipelineAgent(BaseAgent):
         self._clock: SystemClock | None = None
         self._info_client: HLInfoClient | None = None
         self._backfiller: CandleBackfiller | None = None
+        self._funding_feed: FundingFeed | None = None
+        self._last_funding_poll_ts: float = 0.0
         self._ws: HLWebSocketClient | None = None
         self._ws_thread: threading.Thread | None = None
         self._ws_stop = threading.Event()
@@ -110,6 +117,7 @@ class HLDataPipelineAgent(BaseAgent):
             self._clock = SystemClock(self.redis_ops)
             self._info_client = HLInfoClient(self._hl_config)
             self._backfiller = CandleBackfiller(self._info_client)
+            self._funding_feed = FundingFeed(self._info_client, self.redis_ops)
             self._backfill_features()
             self._last_event_ts = 0.0
             self._ws_stop.clear()
@@ -227,6 +235,32 @@ class HLDataPipelineAgent(BaseAgent):
         self._check_staleness()
         if self._raw_writer is not None:
             self._raw_writer.rotate_if_needed()
+        self._poll_funding()
+
+    def _poll_funding(self) -> None:
+        """Slow-cadence funding-history poll (B2 carry feed).
+
+        Off the critical path: funding accrues hourly so a 5-minute poll is
+        ample. Each refresh persists predicted + cumulative funding to Redis and
+        surfaces it into every symbol's feature snapshot. Failure-safe — a feed
+        error leaves funding keys absent and never halts the pipeline.
+        """
+        if self._funding_feed is None or self._feature_engine is None:
+            return
+        now = time.time()
+        if now - self._last_funding_poll_ts < _FUNDING_POLL_INTERVAL_SEC:
+            return
+        self._last_funding_poll_ts = now
+        for symbol in self._hl_config.symbols:
+            snap = self._funding_feed.refresh(symbol)
+            if snap is None:
+                continue
+            self._feature_engine.set_funding(
+                symbol,
+                predicted_funding_rate=snap.predicted_funding_rate,
+                cumulative_funding=snap.cumulative_funding,
+                funding_interval_count=snap.funding_interval_count,
+            )
 
     def _check_staleness(self) -> None:
         if self._last_event_ts == 0.0:

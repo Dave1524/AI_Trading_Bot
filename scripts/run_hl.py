@@ -100,6 +100,24 @@ _DEFAULT_RISK_CONFIG = {
     # of a ratchet ladder once priced rungs fill, instead of riding to time_stop.
     # Exits journal as "runner_trail_stop". 2026-06-15 REC 2.
     "runner_trail_enabled": True,
+    # A1 HTF stop floor — see hl_default_risk_config.py for full commentary.
+    # Widens min_atr_pct per interval so the stop floor is calibrated to that
+    # bar's noise band. Live 1m path is unchanged (no bar_interval stamp → no overlay).
+    "stop_params_by_interval": {
+        "15m": {"min_atr_pct": 0.0020},
+        "1h":  {"min_atr_pct": 0.0050},
+        "4h":  {"min_atr_pct": 0.0100},
+        "1d":  {"min_atr_pct": 0.0100},  # A3: 100 bps floor — daily noise band (GO candidates run here)
+    },
+    # A3 Per-interval strategy params — see hl_default_risk_config.py for full commentary.
+    # Mirrors _TIMEFRAME_PARAMS in pipeline_backtester.py. GO candidates: hl_range_reversion
+    # and hl_v_reversal at 1d. NO-GO (hl_onderbreking) and PRUNE (hl_abrupte_ontsnapping)
+    # stay at bar_interval="1m". Keep in sync with DEFAULT_HL_RISK_CONFIG.
+    "timeframe_params": {
+        "1d": {
+            "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
+        },
+    },
     # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
     # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).
     # Enabled 2026-06-15 (paper): allocator now governs the 4 live setups by regime.
@@ -114,15 +132,20 @@ _DEFAULT_RISK_CONFIG = {
     # hl_range_reversion is a range-extreme fade — added to "RANGE" and "unknown" (cold-start
     # fallback). NOT added to VOLATILE (a range fade in volatile tape chases a breakout).
     "allocator_regime_rules": {
-        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-negative at every interval).
+        # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
+        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
+        # hl_ewmac ADDED 2026-06-23 (B1 GO @ 1d, family "trend"). Keep in sync with
+        # hl_default_risk_config.DEFAULT_HL_RISK_CONFIG.
+        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_ewmac"],
         # hl_range_reversion shares the "reversion" family with hl_mean_reversion; both are
         # range plays that contend for the same allocator_max_family_heat_R cap (2.0R).
         "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
         # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
-        # this gate). When that veto is relaxed, add "hl_abrupte_ontsnapping" here too.
-        # hl_onderbreking is TRENDING-only (continuation) — NOT added to VOLATILE even if veto is relaxed.
+        # this gate).
         "VOLATILE": [],
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_abrupte_ontsnapping", "hl_onderbreking"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }
 
@@ -130,14 +153,17 @@ _DEFAULT_STRATEGY_CONFIG = {
     # M1: enabled strategies list — registry-driven; append a setup_id here to add
     # a strategy without any kernel change. Matches the registered @register setup_ids.
     "strategies_enabled": [
-        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder; fires counter to
-        # the DoopieCash reversion setups). Re-add here + in allocator_regime_rules to resume.
+        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
+        # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-neg at every interval).
+        # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
+        # Re-add a setup_id here + in allocator_regime_rules to restore it.
         "hl_mean_reversion",
         "hl_range_reversion",
         "hl_breakout",
         "hl_v_reversal",
-        "hl_abrupte_ontsnapping",
-        "hl_onderbreking",
+        # hl_ewmac ENABLED 2026-06-23 — B1 GO @ 1d (net-of-12bps, non-negative 1d-2022
+        # bear proxy on BOTH BTC and ETH at the 64/256 speed pair). See DOC-004.
+        "hl_ewmac",
     ],
     "imbalance_min": 0.10,
     "confidence": 0.65,
@@ -172,6 +198,10 @@ _DEFAULT_STRATEGY_CONFIG = {
     # buffer beyond it in the loss direction. apply_stop_hint still validates side +
     # min_atr_pct (a trough inside the floor is rejected, ATR plan stands).
     "v_reversal_stop_buffer_bps": 5.0,
+    # A3: V-Reversal bar-sampling window = 1d (matches meta.bar_interval="1d").
+    # One close is sampled per calendar day; sub-day ticks are collapsed (snag #47).
+    # Was 60_000 (1m) at 1m cadence; 86_400_000 = 24h in ms.
+    "v_reversal_bar_interval_ms": 86_400_000,
     # Abrupte Ontsnapping (APA) plugin knobs — only those that differ from strategy defaults.
     # Full default set: rel_volume_min=1.8, lookback_bars=10, retest_band_bps=15.0,
     # level_buffer_bps=10.0, imbalance_min=0.05, confidence=0.65, default_size=1.0.
@@ -196,6 +226,28 @@ _DEFAULT_STRATEGY_CONFIG = {
     "range_reversion_short_min": 0.80,
     "range_reversion_imbalance_min": 0.10,
     "range_reversion_stop_buffer_bps": 10.0,
+    # EWMAC (vol-scaled EWMA-crossover trend) plugin knobs — B1 GO @ 1d.
+    # The 64/256 speed pair is the only one non-negative in the 1d-2022 bear proxy on
+    # BOTH BTC and ETH (16/64 and 48/192 are bear-negative). Forecast = (ema_fast -
+    # ema_slow) / ATR; |forecast| >= 0.50 fires; stop = entry ± 2.0×ATR. Bar-sampling
+    # window = 1d (86_400_000ms) to match meta.bar_interval="1d" (snag #47 — one close
+    # per calendar day, sub-day ticks collapsed). Bidirectional: LONG when fast leads,
+    # SHORT when it lags (the systematic short leg). Defaults match EWMACStrategy.
+    "ewmac_fast_span": 64,
+    "ewmac_slow_span": 256,
+    "ewmac_forecast_threshold": 0.50,
+    "ewmac_stop_atr_mult": 2.0,
+    "ewmac_bar_interval_ms": 86_400_000,
+    # Funding Carry (B2) plugin knobs — DORMANT pending the harness GO/NO-GO verdict
+    # (NOT in strategies_enabled / allocator_regime_rules; meta.bar_interval="1m"). The
+    # carry sleeve holds the side paid funding, gated by carry-vs-cost: it enters only
+    # when expected accrued carry over carry_hold_bars clears carry_round_trip_bps (the
+    # 12 bps honest cost). Needs the B2 funding feed live (predicted_funding_rate). Flip
+    # carry_bar_interval_ms to a slow interval + enable only on a recorded GO. See DOC-004.
+    "carry_hold_bars": 7,
+    "carry_round_trip_bps": 12.0,
+    "carry_stop_atr_mult": 3.0,
+    "carry_bar_interval_ms": 86_400_000,
     # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
     # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
     # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
@@ -220,6 +272,19 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_abrupte_ontsnapping": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_onderbreking": {"stop_style": "ratchet", "tp_split": "30_30_40"},
+        # EWMAC rides a bigger runner (30/30/40) — a slow systematic trend wants the
+        # fat tail, not a fast scalp bank (mirrors trend_continuation's profile).
+        "hl_ewmac": {"stop_style": "ratchet", "tp_split": "30_30_40"},
+        # Funding Carry rides a slow runner (30/30/40) — carry P&L accrues over a long
+        # hold, so it banks the price leg slowly and lets funding compound. DORMANT (B2).
+        "hl_funding_carry": {"stop_style": "ratchet", "tp_split": "30_30_40"},
+    },
+    # A3 Per-interval strategy params — see _DEFAULT_RISK_CONFIG["timeframe_params"] for full
+    # commentary. Must mirror hl_default_risk_config.DEFAULT_HL_RISK_CONFIG["timeframe_params"].
+    "timeframe_params": {
+        "1d": {
+            "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
+        },
     },
 }
 

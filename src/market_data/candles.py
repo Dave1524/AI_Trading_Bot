@@ -1,9 +1,11 @@
-"""CandleAggregator: derive 5m, 15m and 1h bars from a stream of 1m candles.
+"""CandleAggregator: derive 5m, 15m, 1h, 4h and 1d bars from a stream of 1m candles.
 
 Wall-clock boundary logic:
   5m  bucket = exchange_ts_ms // 300_000 * 300_000
   15m bucket = exchange_ts_ms // 900_000 * 900_000
   1h  bucket = exchange_ts_ms // 3_600_000 * 3_600_000
+  4h  bucket = exchange_ts_ms // 14_400_000 * 14_400_000
+  1d  bucket = exchange_ts_ms // 86_400_000 * 86_400_000
 
 A bucket change on the incoming bar means the previous bucket is now closed.
 """
@@ -17,6 +19,12 @@ from domain.events import Candle
 _5M_MS = 300_000
 _15M_MS = 900_000
 _1H_MS = 3_600_000
+_4H_MS = 14_400_000
+_1D_MS = 86_400_000
+
+# All bar intervals known to the aggregator.  StrategyMeta.bar_interval is validated
+# against this set so there is a single source of truth for valid intervals.
+KNOWN_BAR_INTERVALS: frozenset[str] = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
 
 
 @dataclass
@@ -24,7 +32,7 @@ class ClosedBar:
     """Aggregated OHLCV bar emitted by CandleAggregator."""
 
     symbol: str
-    timeframe: str      # "1m", "5m", or "15m"
+    timeframe: str      # "1m", "5m", "15m", "1h", or "4h"
     open_ts_ms: int     # bucket start timestamp (ms epoch)
     open: float
     high: float
@@ -81,6 +89,12 @@ class CandleAggregator:
         # 1h state
         self._1h_bucket: int | None = None
         self._1h_bars: list[Candle] = []
+        # 4h state
+        self._4h_bucket: int | None = None
+        self._4h_bars: list[Candle] = []
+        # 1d state (A3: daily bar for GO strategies hl_range_reversion + hl_v_reversal)
+        self._1d_bucket: int | None = None
+        self._1d_bars: list[Candle] = []
 
     def on_1m_close(self, bar: Candle) -> list[ClosedBar]:
         """Process a closed 1m bar; return all ClosedBars produced.
@@ -110,6 +124,8 @@ class CandleAggregator:
         bucket_5m = ts // _5M_MS * _5M_MS
         bucket_15m = ts // _15M_MS * _15M_MS
         bucket_1h = ts // _1H_MS * _1H_MS
+        bucket_4h = ts // _4H_MS * _4H_MS
+        bucket_1d = ts // _1D_MS * _1D_MS
 
         # --- 5m aggregation ---
         if self._5m_bucket is None:
@@ -146,6 +162,28 @@ class CandleAggregator:
 
         _append_or_replace(self._1h_bars, bar)
 
+        # --- 4h aggregation ---
+        if self._4h_bucket is None:
+            self._4h_bucket = bucket_4h
+        elif bucket_4h > self._4h_bucket:
+            if self._4h_bars:
+                result.append(_aggregate_bars(self._4h_bars, "4h"))
+            self._4h_bars = []
+            self._4h_bucket = bucket_4h
+
+        _append_or_replace(self._4h_bars, bar)
+
+        # --- 1d aggregation (A3: daily bar for GO strategies) ---
+        if self._1d_bucket is None:
+            self._1d_bucket = bucket_1d
+        elif bucket_1d > self._1d_bucket:
+            if self._1d_bars:
+                result.append(_aggregate_bars(self._1d_bars, "1d"))
+            self._1d_bars = []
+            self._1d_bucket = bucket_1d
+
+        _append_or_replace(self._1d_bars, bar)
+
         return result
 
     def current_partial_bars(self) -> list[ClosedBar]:
@@ -164,4 +202,8 @@ class CandleAggregator:
             partials.append(_aggregate_bars(self._15m_bars, "15m"))
         if self._1h_bars:
             partials.append(_aggregate_bars(self._1h_bars, "1h"))
+        if self._4h_bars:
+            partials.append(_aggregate_bars(self._4h_bars, "4h"))
+        if self._1d_bars:
+            partials.append(_aggregate_bars(self._1d_bars, "1d"))
         return partials

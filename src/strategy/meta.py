@@ -23,8 +23,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from market_data.candles import KNOWN_BAR_INTERVALS
+
 # Sentinel for "valid on every symbol" — distinct from an empty set (= no symbol).
 ALL_SYMBOLS: object = object()
+
+# Re-export so callers can import from strategy.meta without knowing about market_data.
+__all__ = ["ALL_SYMBOLS", "KNOWN_BAR_INTERVALS", "StrategyMeta"]
 
 
 @dataclass(frozen=True)
@@ -50,6 +55,7 @@ class StrategyMeta:
     management_profile_key: str
     venues: frozenset[str] = field(default_factory=lambda: frozenset({"hyperliquid"}))
     symbols: object = ALL_SYMBOLS
+    bar_interval: str = "1m"
 
     def __post_init__(self) -> None:
         # Normalize iterables to frozensets so equality/hashing are order-independent
@@ -58,6 +64,10 @@ class StrategyMeta:
         object.__setattr__(self, "venues", frozenset(self.venues))
         if self.symbols is not ALL_SYMBOLS:
             object.__setattr__(self, "symbols", frozenset(self.symbols))  # type: ignore[arg-type]
+        if str(self.bar_interval) not in KNOWN_BAR_INTERVALS:
+            raise ValueError(
+                f"bar_interval {self.bar_interval!r} not in {sorted(KNOWN_BAR_INTERVALS)}"
+            )
 
     def matches(
         self, *, regime: str | None, venue: str, symbol: str
@@ -90,4 +100,5 @@ class StrategyMeta:
             "management_profile_key": self.management_profile_key,
             "venues": sorted(self.venues),
             "symbols": None if self.symbols is ALL_SYMBOLS else sorted(self.symbols),  # type: ignore[arg-type]
+            "bar_interval": self.bar_interval,
         }
