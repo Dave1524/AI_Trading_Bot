@@ -29,6 +29,9 @@ DEFAULT_FAMILIES: dict[str, str] = {
     # the "momentum" breakout/trend_continuation bucket and the counter-trend "apa"
     # bucket, so its open R is capped independently by allocator_max_family_heat_R.
     "hl_ewmac": "trend",
+    # Funding Carry (B2) is a near-orthogonal carry bet — its own "carry" family so
+    # its open R is capped independently by allocator_max_family_heat_R.
+    "hl_funding_carry": "carry",
 }
 
 

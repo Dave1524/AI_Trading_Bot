@@ -28,6 +28,7 @@ _ALL_KNOWN_SETUPS: list[str] = [
     "hl_range_reversion",
     "hl_v_reversal",
     "hl_ewmac",  # B1 — systematic EWMA-crossover trend (GO @ 1d, 2026-06-23)
+    "hl_funding_carry",  # B2 — carry sleeve, DORMANT pending harness GO (2026-06-23)
 ]
 
 # Default tilt band if not supplied in config

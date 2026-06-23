@@ -38,6 +38,10 @@ FEATURE_NAMES: list[str] = [
     "open_interest",
     "mark_px",
     "oracle_px",
+    # Funding-history feed (B2 carry sleeve)
+    "predicted_funding_rate",
+    "cumulative_funding",
+    "funding_interval_count",
     # Metadata
     "symbol",
     "updated_ts_ms",

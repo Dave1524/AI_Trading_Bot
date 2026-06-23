@@ -50,6 +50,22 @@ _DEFAULT_TAKER_FEE_BPS = 2.5  # per leg (≈ 5 bps round trip), mirrors PaperSim
 _DEFAULT_SLIPPAGE_BPS = 0.0  # per leg; 0 = back-compat (sim charged no slippage historically)
 _DEFAULT_CHANDELIER_PERIOD = 3
 
+# The snapshot ``funding_rate`` is the per-8h HL rate (domain/events.py, SPEC-009 S5.1).
+# Funding accrues continuously; the backtest charges/credits it per held bar pro-rated
+# by the bar's wall-clock fraction of the funding interval.
+_FUNDING_INTERVAL_HOURS = 8.0
+_SECONDS_PER_HOUR = 3600.0
+
+# Wall-clock seconds per bar interval — pro-rates funding accrual over the hold.
+_BAR_INTERVAL_SECONDS: dict[str, float] = {
+    "1m": 60.0,
+    "5m": 300.0,
+    "15m": 900.0,
+    "1h": 3600.0,
+    "4h": 14400.0,
+    "1d": 86400.0,
+}
+
 
 # Interval-appropriate stop floors (fix-hl-interval-aware-stop-cost-floor). The 10 bps
 # ``min_atr_pct`` floor is calibrated for 1m noise; on a daily bar (range often >100 bps)
@@ -130,6 +146,7 @@ class _OpenPosition:
     breakeven_done: bool = False
     mae_px: float = 0.0
     mfe_px: float = 0.0
+    funding_usd: float = 0.0  # accrued funding over the hold (B2: +cost / -credit)
 
 
 class PipelineBacktester:
@@ -150,6 +167,11 @@ class PipelineBacktester:
         self._slippage_frac = self._slippage_bps / _BPS
         self._chandelier_period = int(config.get("chandelier_period", _DEFAULT_CHANDELIER_PERIOD))
         self._time_stop_bars = int(config.get("time_stop_bars", 0))
+        # Funding accrual (B2): per-bar wall-clock fraction of the per-8h funding interval.
+        bar_interval = str(config.get("bar_interval", "1d"))
+        self._bar_seconds = float(
+            config.get("bar_seconds", _BAR_INTERVAL_SECONDS.get(bar_interval, 86400.0))
+        )
 
     def run(
         self,
@@ -163,6 +185,11 @@ class PipelineBacktester:
         for event in source.events():
             if isinstance(event, Candle):
                 self._on_candle(event)
+            else:
+                # Non-candle events (e.g. OI carrying funding_rate) feed the engine
+                # so the next candle's snapshot reflects the macro state. Funding-
+                # aware sources interleave OI events to drive carry accrual (B2).
+                self._engine.on_event(event)
         self._flush_open_position()
         return self._build_result()
 
@@ -343,12 +370,42 @@ class PipelineBacktester:
             self._close(bar_exit.exit_px, bar_exit.exit_reason, candle.exchange_ts)
             return
         pos.bars_held += 1
+        self._accrue_funding(pos, candle, snapshot)
         self._sample_excursion(pos, candle)
         if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
             self._close(float(candle.close), "time_stop", candle.exchange_ts)
             return
         self._advance_breakeven(pos)
         self._advance_trail(pos, candle, snapshot)
+
+    def _accrue_funding(
+        self, pos: _OpenPosition, candle: Candle, snapshot: dict[str, Any]
+    ) -> None:
+        """Charge/credit one bar's worth of funding over the hold (B2 carry).
+
+        The snapshot ``funding_rate`` is the per-8h HL rate. A position pays when
+        it is on the rate's losing side: LONG pays when the rate is positive
+        (longs pay shorts), SHORT pays when negative. ``funding_usd`` accumulates
+        as a SIGNED P&L (positive = a credit collected, negative = a cost paid),
+        pro-rated by the bar's fraction of the funding interval. Absent funding
+        (OHLC-only source) is a no-op (failure-safe — a zero-funding window costs
+        nothing and the carry sleeve is meaningless without a funding source).
+        """
+        rate = snapshot.get("funding_rate")
+        if rate is None:
+            return
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            return
+        if rate == 0.0:
+            return
+        notional = pos.entry_px * pos.size
+        interval_fraction = (self._bar_seconds / _SECONDS_PER_HOUR) / _FUNDING_INTERVAL_HOURS
+        accrual = notional * rate * interval_fraction
+        # SHORT collects when rate>0; LONG pays. signed P&L from the position's view.
+        side_sign = 1.0 if pos.side == Side.SHORT else -1.0
+        pos.funding_usd += side_sign * accrual
 
     def _sample_excursion(self, pos: _OpenPosition, candle: Candle) -> None:
         for mark in (float(candle.high), float(candle.low)):
@@ -387,13 +444,29 @@ class PipelineBacktester:
         gross = _excursion(pos.side, pos.entry_px, exit_px) * pos.size
         exit_fee = exit_px * pos.size * self._fee_frac
         exit_slippage = exit_px * pos.size * self._slippage_frac
-        self._realized_net += gross - exit_fee - exit_slippage
-        net = gross - pos.entry_fee - pos.entry_slippage - exit_fee - exit_slippage
+        # funding_usd is signed (positive = credit collected, negative = cost paid).
+        self._realized_net += gross - exit_fee - exit_slippage + pos.funding_usd
+        net = (
+            gross
+            - pos.entry_fee
+            - pos.entry_slippage
+            - exit_fee
+            - exit_slippage
+            + pos.funding_usd
+        )
         if pos.r_distance > 0:
             self._total_r += _excursion(pos.side, pos.entry_px, exit_px) / pos.r_distance
         self._closed_count += 1
         self._write_journal(pos, exit_px, exit_reason, exit_ts_ms)
-        self._record_row(exit_ts_ms, _closing_side(pos.side), pos.size, exit_px, exit_fee, net)
+        self._record_row(
+            exit_ts_ms,
+            _closing_side(pos.side),
+            pos.size,
+            exit_px,
+            exit_fee,
+            net,
+            funding_usd=pos.funding_usd,
+        )
         self._pos = None
 
     def _write_journal(
@@ -439,6 +512,8 @@ class PipelineBacktester:
         fill_px: float,
         fee_usd: float,
         realized_pnl_usd: float,
+        *,
+        funding_usd: float = 0.0,
     ) -> None:
         self._rows.append(
             {
@@ -449,7 +524,7 @@ class PipelineBacktester:
                 "filled": True,
                 "avg_fill_px": fill_px,
                 "fee_usd": fee_usd,
-                "funding_usd": 0.0,
+                "funding_usd": funding_usd,
                 "slippage_bps": self._slippage_bps,
                 "realized_pnl_usd": realized_pnl_usd,
                 "equity_after_usd": self._capital_usd + self._realized_net,

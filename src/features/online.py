@@ -118,6 +118,10 @@ class OnlineFeatureEngine:
             "open_interest": None,
             "mark_px": None,
             "oracle_px": None,
+            # Funding-history feed (B2 carry sleeve) — absent until the slow poll runs
+            "predicted_funding_rate": None,
+            "cumulative_funding": None,
+            "funding_interval_count": None,
             # Metadata
             "symbol": symbol,
             "updated_ts_ms": int(time.time() * 1000),
@@ -270,14 +274,44 @@ class OnlineFeatureEngine:
         self._write_snapshot(symbol)
 
     def _on_oi(self, event: OI) -> None:
-        """Update macro state from activeAssetCtx event and write snapshot."""
+        """Update macro state from activeAssetCtx event and write snapshot.
+
+        Uses update (not assignment) so the slow funding-history feed
+        (set_funding) is not clobbered by the high-rate OI events.
+        """
         symbol = event.market
-        self._macro[symbol] = {
-            "funding_rate": event.funding_rate,
-            "open_interest": event.open_interest,
-            "mark_px": event.mark_px,
-            "oracle_px": event.oracle_px,
-        }
+        self._macro.setdefault(symbol, {}).update(
+            {
+                "funding_rate": event.funding_rate,
+                "open_interest": event.open_interest,
+                "mark_px": event.mark_px,
+                "oracle_px": event.oracle_px,
+            }
+        )
+        self._write_snapshot(symbol)
+
+    def set_funding(
+        self,
+        symbol: str,
+        *,
+        predicted_funding_rate: float | None,
+        cumulative_funding: float | None,
+        funding_interval_count: int | None,
+    ) -> None:
+        """Surface the funding-history feed (B2) into the macro snapshot.
+
+        Called by the data pipeline's slow funding poll (FundingFeed). Updates
+        the per-symbol macro state and republishes the snapshot so strategies
+        read predicted/cumulative funding as generic feature keys. Failure-safe:
+        absent values stay None and no strategy errors.
+        """
+        self._macro.setdefault(symbol, {}).update(
+            {
+                "predicted_funding_rate": predicted_funding_rate,
+                "cumulative_funding": cumulative_funding,
+                "funding_interval_count": funding_interval_count,
+            }
+        )
         self._write_snapshot(symbol)
 
     # ------------------------------------------------------------------

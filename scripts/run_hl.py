@@ -238,6 +238,16 @@ _DEFAULT_STRATEGY_CONFIG = {
     "ewmac_forecast_threshold": 0.50,
     "ewmac_stop_atr_mult": 2.0,
     "ewmac_bar_interval_ms": 86_400_000,
+    # Funding Carry (B2) plugin knobs — DORMANT pending the harness GO/NO-GO verdict
+    # (NOT in strategies_enabled / allocator_regime_rules; meta.bar_interval="1m"). The
+    # carry sleeve holds the side paid funding, gated by carry-vs-cost: it enters only
+    # when expected accrued carry over carry_hold_bars clears carry_round_trip_bps (the
+    # 12 bps honest cost). Needs the B2 funding feed live (predicted_funding_rate). Flip
+    # carry_bar_interval_ms to a slow interval + enable only on a recorded GO. See DOC-004.
+    "carry_hold_bars": 7,
+    "carry_round_trip_bps": 12.0,
+    "carry_stop_atr_mult": 3.0,
+    "carry_bar_interval_ms": 86_400_000,
     # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
     # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
     # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
@@ -265,6 +275,9 @@ _DEFAULT_STRATEGY_CONFIG = {
         # EWMAC rides a bigger runner (30/30/40) — a slow systematic trend wants the
         # fat tail, not a fast scalp bank (mirrors trend_continuation's profile).
         "hl_ewmac": {"stop_style": "ratchet", "tp_split": "30_30_40"},
+        # Funding Carry rides a slow runner (30/30/40) — carry P&L accrues over a long
+        # hold, so it banks the price leg slowly and lets funding compound. DORMANT (B2).
+        "hl_funding_carry": {"stop_style": "ratchet", "tp_split": "30_30_40"},
     },
     # A3 Per-interval strategy params — see _DEFAULT_RISK_CONFIG["timeframe_params"] for full
     # commentary. Must mirror hl_default_risk_config.DEFAULT_HL_RISK_CONFIG["timeframe_params"].

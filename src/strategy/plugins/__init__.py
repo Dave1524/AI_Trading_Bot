@@ -23,6 +23,7 @@ from strategy.plugins import abrupte_ontsnapping  # noqa: F401
 from strategy.plugins import onderbreking  # noqa: F401
 from strategy.plugins import hl_range_reversion  # noqa: F401
 from strategy.plugins import ewmac  # noqa: F401
+from strategy.plugins import funding_carry  # noqa: F401
 from strategy import breakout  # noqa: F401
 from strategy import mean_reversion  # noqa: F401
 from strategy import trend  # noqa: F401
