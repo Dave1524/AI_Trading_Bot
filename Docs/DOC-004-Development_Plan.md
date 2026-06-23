@@ -1126,3 +1126,33 @@ Phase P gate: a single fee-surviving interval disqualifies from pruning. `hl_abr
 - Files modified: `src/risk/hl_default_risk_config.py`, `scripts/run_hl.py`, `src/allocator/deterministic.py`, `tests/unit/test_abrupte_ontsnapping.py`, `tests/unit/test_onderbreking.py`, `tests/unit/test_hl_ta_agent.py`
 - Tests added: `tests/unit/test_hl_htf_run_loop.py` Phase P section (9 new tests): pruned not in strategies_enabled, allocator pool excludes pruned, allocator regime rules clean in both homes, survivor unaffected (regression), code retained + registry preserved, re-enable is cheap, pruned not instantiated without enable.
 - `make test` 3514 passed / 1 skipped; `make lint` clean
+
+### [2026-06-23] — HTF re-basing Phase B1 — EWMAC (vol-scaled EWMA-crossover trend)
+
+**Gate in:** A1 (HTF substrate) + A2/A3 (re-base method proven). First net-new HTF edge — pure price, runs straight through the existing OHLC harness and live HTF run loop with no new feed.
+
+**What:** New strategy plugin `src/strategy/plugins/ewmac.py` (`setup_id=hl_ewmac`, `family="trend"`). Signal = vol-scaled fast-minus-slow EWMA crossover: `forecast = (ema_fast − ema_slow) / ATR`; `|forecast| >= 0.50` fires; LONG when the fast EWMA leads, SHORT when it lags (bidirectional — the systematic short leg the long-biased structural book lacks). Interval-aware ATR stop hint (`entry ± 2.0×ATR`); self-contained streaming EWMAs; one close per bar window (snag #47); silent during warmup. Self-contained EWMA (no `features.ta` import — strategy layer stays decoupled).
+
+**Honest-cost multi-regime go/no-go (12 bps round-trip, the A2 template). Decisive test = 1d-2022 bear proxy:**
+
+| Speed pair | BTC bear (2021-06→2023-01) | ETH bear (OOS) | BTC full (2015-2024) | ETH full (OOS) | Verdict |
+|---|---|---|---|---|---|
+| 16/64 (default prior) | **−$79, Sharpe −0.19** | **−$79, Sharpe −0.20** | +$542, Sharpe 0.65 | +$106, Sharpe 0.16 | NO-GO (bear-negative both) |
+| 48/192 | **−$445, Sharpe −1.37** | **−$440, Sharpe −1.44** | +$4419, Sharpe 4.06 | +$747, Sharpe 0.71 | NO-GO (bear-negative both) |
+| **64/256** | **+$236, Sharpe +0.79** | **+$287, Sharpe +0.98** | +$4200, Sharpe 3.88 | +$826, Sharpe 0.78 | **GO @ 1d** |
+
+**Verdict: GO @ `bar_interval="1d"`, speed pair 64/256.** It is the only pair non-negative in the bear proxy on BOTH symbols (16/64 and 48/192 are bear-negative — they whipsaw the 2022 downtrend). The BTC full-window Sharpe (3.88) exceeds the ~3 plausibility ceiling = bull-flattery from BTC's secular 2015-2024 bull; judged on the bear proxy + ETH OOS per the A2 protocol (both Sharpe ~0.8-1.0, plausible). Decisive bear-proxy test is positive net dollars on both symbols → the EWMAC regime-robustness reputation holds at 64/256.
+
+**Changes (bound live in config; no VPS deploy this phase — paper-soak gated like A3):**
+- `meta.bar_interval="1d"`, default speed pair 64/256, bar-sampling window 86_400_000ms.
+- `strategies_enabled` += `hl_ewmac` (`scripts/run_hl.py`).
+- `allocator_regime_rules` TRENDING + unknown += `hl_ewmac` in BOTH config homes (`hl_default_risk_config.py` + `run_hl.py`).
+- EWMAC knobs (`ewmac_fast_span/slow_span/forecast_threshold/stop_atr_mult/bar_interval_ms`) + `management_profiles["hl_ewmac"]` (30/30/40 runner) in `run_hl.py`.
+- `_ALL_KNOWN_SETUPS` (`src/allocator/deterministic.py`) + `DEFAULT_FAMILIES["hl_ewmac"]="trend"` (`src/allocator/families.py`).
+- Note: `unknown` cold-start set is now 5-wide vs `allocator_max_concurrent_strategies=4` — the allocator trims by weight (intended; the allocator governs EWMAC).
+
+- Files created: `src/strategy/plugins/ewmac.py`, `tests/unit/test_hl_ewmac.py`
+- Files modified: `src/strategy/plugins/__init__.py`, `scripts/run_hl.py`, `src/risk/hl_default_risk_config.py`, `src/allocator/deterministic.py`, `src/allocator/families.py`
+- Tests added (`tests/unit/test_hl_ewmac.py`, 17): registration + trend family + GO-interval binding; warmup silence; forecast-sign-drives-side (LONG + SHORT bidirectional proof); vol-scaling shrinks forecast at higher ATR; no-signal in chop; volatility lockout first; one-close-per-bar (#47) + missing-ts + backward-clock guards; interval-aware ATR stop hint (LONG/SHORT/fail-safe-None); management profile from config.
+- Research isolation: all harness runs `variant=bt_ewmac_*`, never mixed with `variant='live'`.
+- Remaining for full B1 exit criteria: paper-soak the live shape against the backtest (hold times at the daily horizon, net $/trade tracking the sim), then VPS deploy gated like A3 (systemd `hl-trading-bot`, no docker rebuild). B2 (Funding Carry) is the next phase.

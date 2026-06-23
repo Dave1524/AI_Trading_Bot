@@ -25,6 +25,10 @@ DEFAULT_FAMILIES: dict[str, str] = {
     "hl_v_reversal": "apa",
     "hl_abrupte_ontsnapping": "apa",
     "hl_onderbreking": "apa",
+    # EWMAC (B1) is a directional trend bet — its own "trend" family, distinct from
+    # the "momentum" breakout/trend_continuation bucket and the counter-trend "apa"
+    # bucket, so its open R is capped independently by allocator_max_family_heat_R.
+    "hl_ewmac": "trend",
 }
 
 

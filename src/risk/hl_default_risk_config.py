@@ -226,7 +226,9 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     "allocator_regime_rules": {
         # hl_abrupte_ontsnapping PRUNED 2026-06-23; hl_onderbreking PRUNED 2026-06-23.
         # hl_trend_continuation PAUSED 2026-06-20.
-        "TRENDING": ["hl_breakout", "hl_v_reversal"],
+        # hl_ewmac ADDED 2026-06-23 (B1 GO @ 1d, family "trend" — the systematic
+        # bidirectional trend sleeve; supplies the short leg the structural book lacks).
+        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_ewmac"],
         # hl_range_reversion is a range-extreme fade — valid in RANGE; also added to "unknown"
         # for cold-start coverage alongside hl_mean_reversion (both in the "reversion" family,
         # sharing the allocator_max_family_heat_R cap).
@@ -235,6 +237,6 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         # in VOLATILE at the risk agent BEFORE this allocator gate is consulted.
         "VOLATILE": [],
         # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal"],  # hl_trend_continuation PAUSED 2026-06-20
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }

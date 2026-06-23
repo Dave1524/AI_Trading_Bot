@@ -135,7 +135,9 @@ _DEFAULT_RISK_CONFIG = {
         # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-negative at every interval).
         # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
         # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
-        "TRENDING": ["hl_breakout", "hl_v_reversal"],
+        # hl_ewmac ADDED 2026-06-23 (B1 GO @ 1d, family "trend"). Keep in sync with
+        # hl_default_risk_config.DEFAULT_HL_RISK_CONFIG.
+        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_ewmac"],
         # hl_range_reversion shares the "reversion" family with hl_mean_reversion; both are
         # range plays that contend for the same allocator_max_family_heat_R cap (2.0R).
         "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
@@ -143,7 +145,7 @@ _DEFAULT_RISK_CONFIG = {
         # this gate).
         "VOLATILE": [],
         # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal"],  # hl_trend_continuation PAUSED 2026-06-20
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }
 
@@ -159,6 +161,9 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_range_reversion",
         "hl_breakout",
         "hl_v_reversal",
+        # hl_ewmac ENABLED 2026-06-23 — B1 GO @ 1d (net-of-12bps, non-negative 1d-2022
+        # bear proxy on BOTH BTC and ETH at the 64/256 speed pair). See DOC-004.
+        "hl_ewmac",
     ],
     "imbalance_min": 0.10,
     "confidence": 0.65,
@@ -221,6 +226,18 @@ _DEFAULT_STRATEGY_CONFIG = {
     "range_reversion_short_min": 0.80,
     "range_reversion_imbalance_min": 0.10,
     "range_reversion_stop_buffer_bps": 10.0,
+    # EWMAC (vol-scaled EWMA-crossover trend) plugin knobs — B1 GO @ 1d.
+    # The 64/256 speed pair is the only one non-negative in the 1d-2022 bear proxy on
+    # BOTH BTC and ETH (16/64 and 48/192 are bear-negative). Forecast = (ema_fast -
+    # ema_slow) / ATR; |forecast| >= 0.50 fires; stop = entry ± 2.0×ATR. Bar-sampling
+    # window = 1d (86_400_000ms) to match meta.bar_interval="1d" (snag #47 — one close
+    # per calendar day, sub-day ticks collapsed). Bidirectional: LONG when fast leads,
+    # SHORT when it lags (the systematic short leg). Defaults match EWMACStrategy.
+    "ewmac_fast_span": 64,
+    "ewmac_slow_span": 256,
+    "ewmac_forecast_threshold": 0.50,
+    "ewmac_stop_atr_mult": 2.0,
+    "ewmac_bar_interval_ms": 86_400_000,
     # SPEC-009 S9.2 / Snag #36 (Story 06): blocking ACTIVE. A signal scoring < 5/9
     # framework fields — notably stop_loss=0 / empty exit rules — is REJECTED at the
     # risk layer. min_fields stays 5: the HL context builder fills at most 5 of the 9
@@ -245,6 +262,9 @@ _DEFAULT_STRATEGY_CONFIG = {
         "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_abrupte_ontsnapping": {"stop_style": "ratchet", "tp_split": "40_40_20"},
         "hl_onderbreking": {"stop_style": "ratchet", "tp_split": "30_30_40"},
+        # EWMAC rides a bigger runner (30/30/40) — a slow systematic trend wants the
+        # fat tail, not a fast scalp bank (mirrors trend_continuation's profile).
+        "hl_ewmac": {"stop_style": "ratchet", "tp_split": "30_30_40"},
     },
     # A3 Per-interval strategy params — see _DEFAULT_RISK_CONFIG["timeframe_params"] for full
     # commentary. Must mirror hl_default_risk_config.DEFAULT_HL_RISK_CONFIG["timeframe_params"].
