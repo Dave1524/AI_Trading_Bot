@@ -19,6 +19,17 @@ _MIN_MS = 60_000
 # 6 h of 1m bars → >20 closed 15m bars, enough to warm the slowest indicator (ema20_15m).
 _DEFAULT_LOOKBACK_MIN = 360
 
+# Milliseconds per HTF interval — used to translate a bar `depth` into a REST lookback
+# window. Mirrors CandleAggregator's bucket sizes (single source of truth there).
+_INTERVAL_MS: dict[str, int] = {
+    "1m": 60_000,
+    "5m": 300_000,
+    "15m": 900_000,
+    "1h": 3_600_000,
+    "4h": 14_400_000,
+    "1d": 86_400_000,
+}
+
 
 class CandleBackfiller:
     """Fetches recent closed 1m candles for a symbol, oldest-first.
@@ -39,6 +50,34 @@ class CandleBackfiller:
         rows = self._info_client.get_candle_snapshot(symbol, _INTERVAL, start_ms, now_ms)
         candles = [
             candle_from_snapshot_row(row) for row in rows if self._is_closed(row, now_ms)
+        ]
+        candles.sort(key=lambda candle: candle.exchange_ts)
+        return candles
+
+    def fetch_interval(
+        self, symbol: str, interval: str, *, depth: int, now_ms: int
+    ) -> list[Candle]:
+        """Return up to ``depth`` closed HTF candles for ``symbol`` at ``interval``.
+
+        HTF (re-basing epic) startup warmup: the 1d strategies (hl_ewmac 64/256,
+        hl_v_reversal, hl_range_reversion) accrue only one daily bar/day from the
+        live stream, so a cold start would take months to warm. Seeding ``depth``
+        bars of HTF history from the same ``candleSnapshot`` REST path the 1m
+        backfill uses warms them in seconds.
+
+        Oldest-first, with the still-forming bar dropped (``_is_closed``) so the
+        live WS feed owns the current period — no duplicate/partial HTF bar.
+        Unknown intervals fall back to 1m granularity for the lookback window.
+        """
+        interval_ms = _INTERVAL_MS.get(interval, _MIN_MS)
+        start_ms = now_ms - depth * interval_ms
+        rows = self._info_client.get_candle_snapshot(
+            symbol, interval, start_ms, now_ms
+        )
+        candles = [
+            candle_from_snapshot_row(row)
+            for row in rows
+            if self._is_closed(row, now_ms)
         ]
         candles.sort(key=lambda candle: candle.exchange_ts)
         return candles

@@ -11,6 +11,11 @@ _INTERVAL_TO_TIMEFRAME: dict[str, Timeframe] = {
     "1m": Timeframe.M1,
     "5m": Timeframe.M5,
     "15m": Timeframe.M15,
+    # HTF intervals — used by the startup HTF candle backfill (candle_from_snapshot_row).
+    # The WS feed only subscribes to 1m; these never arrive on the live socket.
+    "1h": Timeframe.H1,
+    "4h": Timeframe.H4,
+    "1d": Timeframe.D1,
 }
 
 _HL_SIDE_MAP: dict[str, Side] = {
