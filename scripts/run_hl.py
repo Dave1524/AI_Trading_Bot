@@ -100,6 +100,14 @@ _DEFAULT_RISK_CONFIG = {
     # of a ratchet ladder once priced rungs fill, instead of riding to time_stop.
     # Exits journal as "runner_trail_stop". 2026-06-15 REC 2.
     "runner_trail_enabled": True,
+    # A1 HTF stop floor — see hl_default_risk_config.py for full commentary.
+    # Widens min_atr_pct per interval so the stop floor is calibrated to that
+    # bar's noise band. Live 1m path is unchanged (no bar_interval stamp → no overlay).
+    "stop_params_by_interval": {
+        "15m": {"min_atr_pct": 0.0020},
+        "1h":  {"min_atr_pct": 0.0050},
+        "4h":  {"min_atr_pct": 0.0100},
+    },
     # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
     # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).
     # Enabled 2026-06-15 (paper): allocator now governs the 4 live setups by regime.

@@ -140,6 +140,18 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # would: shadow_trail killed the +9.48R banger to +0.94R). Runner-trail exits are
     # journaled exit_reason="runner_trail_stop". Off → legacy ride-to-time_stop.
     "runner_trail_enabled": True,
+    # ── A1 HTF stop floor (Phase A1 — interval-aware stop params for live HTF) ─────
+    # Widens min_atr_pct for each HTF interval so the stop floor is calibrated to
+    # that bar's noise band, not the 1m 10-bps floor (which is absurdly tight on a
+    # 4h bar whose range is typically >100 bps). k_atr is NOT overridden — k × ATR
+    # already scales with interval because the snapshot's ATR is the bar's ATR.
+    # These values mirror _STOP_PARAMS_BY_INTERVAL in pipeline_backtester.py.
+    # Live 1m path: no bar_interval stamp → no overlay → byte-identical to pre-A1.
+    "stop_params_by_interval": {
+        "15m": {"min_atr_pct": 0.0020},   # 20 bps floor — 15m noise band
+        "1h":  {"min_atr_pct": 0.0050},   # 50 bps floor — hourly noise band
+        "4h":  {"min_atr_pct": 0.0100},   # 100 bps floor — 4h noise band
+    },
     # ── M3 Deterministic allocator (North Star M3) ──────────────────────────────
     # allocator_enabled: False = floor-only rollout (all setups active, weight=1.0,
     #     family resolved from allocator_family_overrides or DEFAULT_FAMILIES).

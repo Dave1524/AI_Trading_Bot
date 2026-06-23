@@ -245,6 +245,17 @@ def hl_features(symbol: str) -> str:
     return f"hl:features:{symbol}:latest"
 
 
+def hl_features_interval(symbol: str, interval: str) -> str:
+    """Per-interval feature snapshot (generic keys, no tf suffix) for HTF strategies.
+
+    Written by OnlineFeatureEngine on each interval's bar close.
+    Carries the same feature keys (adx, atr, range_*, ...) computed from that
+    timeframe's TA so HTF strategies read generic names and get interval-appropriate
+    values. The 1m snapshot at hl_features() is unchanged (suffixed keys).
+    """
+    return f"hl:features:{symbol}:{interval}:latest"
+
+
 def hl_bar_close(symbol: str) -> str:
     """Pub/sub channel for M1 bar close notifications."""
     return f"hl:bar_close:{symbol}"

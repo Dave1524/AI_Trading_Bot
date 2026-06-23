@@ -19,10 +19,14 @@ from features.range_levels import RANGE_MIN_BARS_DEFAULT, RANGE_WINDOW_BARS_DEFA
 from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingEMA, StreamingSMA, StreamingVWAP
 from market_data.candles import CandleAggregator, ClosedBar
 from market_data.orderbook import OrderBook
-from redis_layer.keys import hl_closed_candles, hl_features
+from redis_layer.keys import hl_closed_candles, hl_features, hl_features_interval
 from redis_layer.operations import RedisOperations
 
 _CLOSED_CANDLES_MAXLEN = 500
+
+# Intervals that receive a per-interval snapshot (generic-key) on bar close.
+# 5m is excluded: no HTF strategy targets 5m in the current roadmap.
+_HTF_SNAPSHOT_INTERVALS: frozenset[str] = frozenset({"15m", "1h", "4h"})
 
 
 class OnlineFeatureEngine:
@@ -209,6 +213,28 @@ class OnlineFeatureEngine:
                 vals["range_span_bps"] = levels.span_bps
                 vals["range_pct"] = levels.pct(bar.close)
 
+        elif tf in _HTF_SNAPSHOT_INTERVALS:
+            # Advance the full indicator set and publish a per-interval snapshot.
+            # These values use GENERIC keys (no tf suffix) so HTF strategies read
+            # the same key names regardless of which interval they are bound to.
+            vwap = ta["vwap"].update(bar.close, bar.volume)
+            adx = ta["adx"].update(bar.high, bar.low, prev_close)
+            bb = ta["bb"].update(bar.close)
+            sma = ta["vol_sma"].update(bar.volume)
+            levels = ta["range"].update(bar.high, bar.low)
+            self._write_htf_snapshot(
+                symbol, tf, bar,
+                atr=vals[f"atr_{tf}"],
+                ema9=vals[f"ema9_{tf}"],
+                ema20=vals[f"ema20_{tf}"],
+                ema21=vals[f"ema21_{tf}"],
+                vwap=vwap,
+                adx=adx,
+                bb=bb,
+                sma=sma,
+                levels=levels,
+            )
+
         self._prev_close[(symbol, tf)] = bar.close
 
         if symbol not in self._ta_vals:
@@ -258,7 +284,12 @@ class OnlineFeatureEngine:
     # ------------------------------------------------------------------
 
     def _get_ta(self, symbol: str, tf: str) -> dict:
-        """Return (creating if needed) the TA indicator dict for (symbol, tf)."""
+        """Return (creating if needed) the TA indicator dict for (symbol, tf).
+
+        1m and all HTF snapshot intervals get the full set (adx/bb/vwap/vol_sma/range)
+        so that per-interval snapshots carry the same feature keys as the 1m snapshot.
+        5m keeps the minimal set (atr + emas) — no 5m HTF strategies are planned.
+        """
         key = (symbol, tf)
         if key not in self._ta:
             indicators: dict = {
@@ -267,7 +298,7 @@ class OnlineFeatureEngine:
                 "ema20": StreamingEMA(20),
                 "ema21": StreamingEMA(21),
             }
-            if tf == "1m":
+            if tf == "1m" or tf in _HTF_SNAPSHOT_INTERVALS:
                 indicators["vwap"] = StreamingVWAP()
                 indicators["adx"] = StreamingADX(14)
                 indicators["bb"] = StreamingBBands(20)
@@ -275,6 +306,68 @@ class OnlineFeatureEngine:
                 indicators["range"] = RollingRangeLevels(self._range_window_bars, self._range_min_bars)
             self._ta[key] = indicators
         return self._ta[key]
+
+    def _write_htf_snapshot(
+        self,
+        symbol: str,
+        tf: str,
+        bar: ClosedBar,
+        *,
+        atr: float | None,
+        ema9: float | None,
+        ema20: float | None,
+        ema21: float | None,
+        vwap: float | None,
+        adx: float | None,
+        bb: tuple | None,
+        sma: float | None,
+        levels: object,
+    ) -> None:
+        """Publish a generic-key per-interval snapshot on an HTF bar close.
+
+        Key schema: hl:features:{symbol}:{interval}:latest (via hl_features_interval).
+        Uses generic names (adx, atr, range_*) so HTF strategies read the same keys
+        regardless of interval — symmetric with how a 1m strategy reads adx_1m.
+        The 1m snapshot at hl_features() is NOT written here; it remains unchanged.
+        """
+        snap: dict = {
+            "symbol": symbol,
+            "interval": tf,
+            "updated_ts_ms": bar.open_ts_ms,
+            "atr": atr,
+            "ema9": ema9,
+            "ema20": ema20,
+            "ema21": ema21,
+            "vwap": vwap,
+            "adx": adx,
+            "bb_upper": bb[0] if bb is not None else None,
+            "bb_mid": bb[1] if bb is not None else None,
+            "bb_lower": bb[2] if bb is not None else None,
+            "volume": bar.volume,
+            "rel_volume": (bar.volume / sma) if sma else None,
+            # Range levels (None during warmup)
+            "range_high": None,
+            "range_low": None,
+            "range_mid": None,
+            "range_key_upper": None,
+            "range_key_lower": None,
+            "range_span_bps": None,
+            "range_pct": None,
+        }
+        if levels is not None:
+            snap.update({
+                "range_high": levels.high,  # type: ignore[union-attr]
+                "range_low": levels.low,  # type: ignore[union-attr]
+                "range_mid": levels.mid,  # type: ignore[union-attr]
+                "range_key_upper": levels.key_upper,  # type: ignore[union-attr]
+                "range_key_lower": levels.key_lower,  # type: ignore[union-attr]
+                "range_span_bps": levels.span_bps,  # type: ignore[union-attr]
+                "range_pct": levels.pct(bar.close),  # type: ignore[union-attr]
+            })
+        # Merge current micro + macro so HTF strategies see the live order-book state
+        snap.update(self._micro.get(symbol, {}))
+        snap.update(self._macro.get(symbol, {}))
+        self._redis_ops.string_set(hl_features_interval(symbol, tf), json.dumps(snap))
 
     def _write_closed_candle(self, symbol: str, bar: ClosedBar) -> None:
         """Persist a bar to the per-timeframe sorted set (score = exchange_ts_ms).

@@ -48,6 +48,7 @@ from risk.hl_volatile_gate import volatile_regime_reason, volatile_regime_size_f
 from risk.hl_sizing import compute_size, compute_size_from_stop
 from strategy.base import Signal
 from strategy.feedback import FEEDBACK_TTL_SEC
+from strategy.registry import StrategyNotRegisteredError, get_meta
 from venues.hyperliquid.adapters import HLSignalSource
 from venues.hyperliquid.config import HLConfig
 
@@ -703,8 +704,29 @@ class HLRiskAgent(BaseAgent):
         # the planner enforces; a None plan stays None (hints never create one).
         return apply_targets_hint(plan, signal.targets, signal.price, signal.side.value)
 
+    def _stop_config_for_signal(self, signal: "UnifiedSignal") -> dict:
+        """Build the stop-engine config dict, merging bar_interval from the strategy meta.
+
+        For live 1m strategies (all current setups), setup_id.bar_interval == "1m" →
+        no overlay → stop_config byte-identical to pre-A1.  For future HTF strategies
+        (A3 deployment), the interval-specific stop floor is injected here so that
+        min_atr_pct scales with the bar's noise band rather than the 1m 10-bps floor.
+        """
+        stop_config = dict(self.config.hyperliquid.stop_engine_config())
+        try:
+            bar_interval = get_meta(signal.setup_id).bar_interval
+        except (StrategyNotRegisteredError, AttributeError):
+            bar_interval = "1m"
+        if bar_interval != "1m":
+            stop_config["bar_interval"] = bar_interval
+            stop_config.setdefault(
+                "stop_params_by_interval",
+                self._risk_config.get("stop_params_by_interval", {}),
+            )
+        return stop_config
+
     def _compute_stop_plan(
-        self, symbol: str, signal: Signal, features: dict
+        self, symbol: str, signal: "UnifiedSignal", features: dict
     ) -> StopPlan | None:
         """Protective StopPlan before sizing (SPEC-009 S3); None on warmup/error.
 
@@ -715,7 +737,7 @@ class HLRiskAgent(BaseAgent):
         planner stop only when it passes validation (correct side + min_atr_pct
         floor); a None plan stays None — a hint never creates a plan.
         """
-        stop_config = self.config.hyperliquid.stop_engine_config()
+        stop_config = self._stop_config_for_signal(signal)
         plan = compute_stop_plan(
             entry_px=signal.price,
             side=signal.side.value,

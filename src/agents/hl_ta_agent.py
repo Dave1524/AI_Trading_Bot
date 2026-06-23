@@ -17,7 +17,7 @@ from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
-from redis_layer.keys import hl_executor_positions, hl_features, hl_risk_feedback
+from redis_layer.keys import hl_executor_positions, hl_features, hl_features_interval, hl_risk_feedback
 import strategy.plugins  # noqa: F401 — registers all plugins as a side effect
 from strategy import Signal, publish_signal
 from strategy.feedback import FEEDBACK_WINDOW_SEC, compute_feedback_threshold
@@ -25,6 +25,22 @@ from strategy.registry import build_enabled
 from venues.hyperliquid.config import HLConfig
 
 logger = logging.getLogger("polyscalper.agents.hl_ta")
+
+
+def _strategy_interval(strategy: object) -> str:
+    """Return the bar_interval declared on a strategy's meta (default '1m').
+
+    Checks the instance attribute first (allows test mocks to set meta on the
+    instance without polluting the MagicMock class), then falls back to the class
+    attribute set by the @register decorator.  Validates that meta is a real
+    StrategyMeta so auto-created MagicMock attributes do not masquerade as metas.
+    """
+    from strategy.meta import StrategyMeta
+    # Instance attribute first (mocks), then class attribute (production @register)
+    meta = getattr(strategy, "meta", None)
+    if not isinstance(meta, StrategyMeta):
+        return "1m"
+    return meta.bar_interval or "1m"
 
 
 class HLTAAgent(BaseAgent):
@@ -52,8 +68,10 @@ class HLTAAgent(BaseAgent):
         # Per-symbol strategy instances (stateful — persist across cycles)
         self._strategies: dict[str, list] = {}
 
-        # Change detection: last-processed updated_ts_ms per symbol
+        # Change detection: last-processed updated_ts_ms per symbol (1m path)
         self._last_processed_ts: dict[str, int] = {}
+        # Change detection for HTF intervals: (symbol, interval) → ts
+        self._last_processed_ts_htf: dict[tuple[str, str], int] = {}
 
         # Metrics
         self._metrics: MetricsEmitter | None = None
@@ -102,6 +120,8 @@ class HLTAAgent(BaseAgent):
                 # Fresh instances per symbol — strategies are stateful (rolling windows).
                 self._strategies[symbol] = build_enabled(self._strategy_config)
                 self._last_processed_ts[symbol] = 0
+                self._last_processed_ts_htf[(symbol, "1h")] = 0
+                self._last_processed_ts_htf[(symbol, "4h")] = 0
             strategy_count = len(next(iter(self._strategies.values()), []))
             self._metrics = MetricsEmitter(self.redis_ops)
             logger.info(
@@ -120,26 +140,72 @@ class HLTAAgent(BaseAgent):
             logger.warning("[hl_ta] Data stale — skipping cycle")
             return
         for symbol in self._hl_config.symbols:
-            raw = self.redis_ops.string_get(hl_features(symbol))
+            self._run_symbol_1m(symbol)
+            self._run_symbol_htf(symbol)
+
+    def _run_symbol_1m(self, symbol: str) -> None:
+        """Evaluate 1m-bound strategies when the 1m snapshot is new (unchanged path)."""
+        raw = self.redis_ops.string_get(hl_features(symbol))
+        if not raw:
+            return
+
+        features = json.loads(raw)
+        updated_ts = features.get("updated_ts_ms", 0) or 0
+
+        # Change detection: skip if already processed this snapshot
+        if updated_ts <= self._last_processed_ts.get(symbol, 0):
+            return
+
+        self._last_processed_ts[symbol] = updated_ts
+
+        # Story 213 (AGT-03): read Risk → TA feedback at cycle start and derive
+        # the effective confidence threshold for this symbol this cycle.
+        threshold = self._read_feedback_threshold(symbol)
+        # Story 223 (AGT-06): read the open position side once per symbol per
+        # cycle so the per-candidate contrarian gate can be computed below.
+        open_side = self._read_open_position_side(symbol)
+
+        strats_1m = self._get_strategies_for_interval(symbol, "1m")
+        if strats_1m:
+            self._evaluate_strategies(symbol, features, threshold, open_side, strats_1m)
+
+    def _run_symbol_htf(self, symbol: str) -> None:
+        """Evaluate HTF strategies on their interval's snapshot when it is new."""
+        all_strats = self._strategies.get(symbol, [])
+        if not all_strats:
+            return
+
+        # Group non-1m strategies by bar_interval and evaluate each group
+        for interval, strats in self._group_htf_strategies(all_strats):
+            raw = self.redis_ops.string_get(hl_features_interval(symbol, interval))
             if not raw:
                 continue
-
             features = json.loads(raw)
             updated_ts = features.get("updated_ts_ms", 0) or 0
-
-            # Change detection: skip if already processed this snapshot
-            if updated_ts <= self._last_processed_ts.get(symbol, 0):
+            key = (symbol, interval)
+            if updated_ts <= self._last_processed_ts_htf.get(key, 0):
                 continue
-
-            self._last_processed_ts[symbol] = updated_ts
-
-            # Story 213 (AGT-03): read Risk → TA feedback at cycle start and derive
-            # the effective confidence threshold for this symbol this cycle.
+            self._last_processed_ts_htf[key] = updated_ts
             threshold = self._read_feedback_threshold(symbol)
-            # Story 223 (AGT-06): read the open position side once per symbol per
-            # cycle so the per-candidate contrarian gate can be computed below.
             open_side = self._read_open_position_side(symbol)
-            self._evaluate_strategies(symbol, features, threshold, open_side)
+            self._evaluate_strategies(symbol, features, threshold, open_side, strats)
+
+    def _get_strategies_for_interval(self, symbol: str, interval: str) -> list:
+        """Return strategies bound to the given interval for this symbol."""
+        return [
+            s for s in self._strategies.get(symbol, [])
+            if _strategy_interval(s) == interval
+        ]
+
+    @staticmethod
+    def _group_htf_strategies(strategies: list) -> list[tuple[str, list]]:
+        """Return (interval, strategies) pairs for non-1m strategies."""
+        groups: dict[str, list] = {}
+        for s in strategies:
+            iv = _strategy_interval(s)
+            if iv != "1m":
+                groups.setdefault(iv, []).append(s)
+        return list(groups.items())
 
     def _read_feedback_threshold(self, symbol: str) -> float:
         """Derive the effective confidence threshold from Risk → TA feedback.
@@ -192,17 +258,25 @@ class HLTAAgent(BaseAgent):
         return str(side).upper()
 
     def _evaluate_strategies(
-        self, symbol: str, features: dict, threshold: float, open_side: str | None
+        self,
+        symbol: str,
+        features: dict,
+        threshold: float,
+        open_side: str | None,
+        strategies: list | None = None,
     ) -> None:
-        """Run all strategies for a symbol; publish only the top-confidence signal.
+        """Run strategies for a symbol; publish only the top-confidence signal.
 
         When more than one strategy fires in a cycle, the signals are ranked and
         only the winner is published to hl:signals:{symbol}; each suppressed
         signal is logged at INFO with its setup_id, the winner's setup_id, and
         the confidence delta. This gives downstream Risk a single, unambiguous
         setup per symbol per cycle (Story 212 / AGT-02).
+
+        strategies: the subset to evaluate; defaults to all per-symbol strategies.
         """
-        strategies = self._strategies.get(symbol, [])
+        if strategies is None:
+            strategies = self._strategies.get(symbol, [])
         if not strategies:
             return
 
