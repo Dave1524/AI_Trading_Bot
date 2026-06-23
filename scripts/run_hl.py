@@ -107,6 +107,7 @@ _DEFAULT_RISK_CONFIG = {
         "15m": {"min_atr_pct": 0.0020},
         "1h":  {"min_atr_pct": 0.0050},
         "4h":  {"min_atr_pct": 0.0100},
+        "1d":  {"min_atr_pct": 0.0100},  # A2: 100 bps floor — daily noise band (matches backtest preset)
     },
     # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
     # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).

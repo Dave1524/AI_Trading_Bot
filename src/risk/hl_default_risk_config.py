@@ -151,6 +151,7 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         "15m": {"min_atr_pct": 0.0020},   # 20 bps floor — 15m noise band
         "1h":  {"min_atr_pct": 0.0050},   # 50 bps floor — hourly noise band
         "4h":  {"min_atr_pct": 0.0100},   # 100 bps floor — 4h noise band
+        "1d":  {"min_atr_pct": 0.0100},   # 100 bps floor — daily noise band (A2 GO candidates run here)
     },
     # ── M3 Deterministic allocator (North Star M3) ──────────────────────────────
     # allocator_enabled: False = floor-only rollout (all setups active, weight=1.0,

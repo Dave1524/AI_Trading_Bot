@@ -506,3 +506,90 @@ def test_signal_has_entry_conditions():
     # All conditions on a fired signal should be met=True
     for cond in sig.entry_conditions:
         assert cond.met is True
+
+
+# ---------------------------------------------------------------------------
+# 9. A2 — HTF stop-hint geometry (side-correct + entry-relative)
+#
+# At daily bars the session range adapts slower than the day's move, so the
+# *entry price* (mark_px) can sit BEYOND the recorded structural extreme:
+#   - SHORT near the top: range_pct >= 0.80 but mark_px has pierced ABOVE
+#     range_high → the old `range_high * (1 + buf)` hint lands BELOW entry =
+#     wrong side → side-violation warning + ATR-planner fallback.
+#   - LONG near the bottom: mark_px has pierced BELOW range_low → the old
+#     `range_low * (1 - buf)` hint lands ABOVE entry = wrong side.
+# The fix anchors the hint to the side-relevant level OR the entry, whichever
+# is further into the loss direction, so the hint is always on the correct
+# side of entry. The non-pierce path (the normal case) is unchanged.
+# ---------------------------------------------------------------------------
+
+def test_short_stop_hint_side_correct_when_price_pierced_above_high():
+    """SHORT at a daily bar where mark_px has pierced ABOVE range_high: the
+    emitted stop_px must sit ABOVE entry (loss direction), not below."""
+    s = RangeReversionStrategy(_config())
+    # range_pct >= short_min, but mark_px (112) > range_high (110): price pierced.
+    sig = _fire(s, range_pct=0.95, range_low=90.0, range_high=110.0,
+                mark_px=112.0, l2_imbalance=-0.20)
+    assert sig is not None
+    assert sig.side == Side.SHORT
+    assert sig.stop_px is not None
+    # Stop MUST be strictly above the entry price (correct loss side for a SHORT).
+    assert sig.stop_px > 112.0, (
+        f"SHORT stop_px {sig.stop_px} must be above pierced entry 112.0"
+    )
+
+
+def test_long_stop_hint_side_correct_when_price_pierced_below_low():
+    """LONG at a daily bar where mark_px has pierced BELOW range_low: the
+    emitted stop_px must sit BELOW entry (loss direction), not above."""
+    s = RangeReversionStrategy(_config())
+    # range_pct <= long_max, but mark_px (88) < range_low (90): price pierced.
+    sig = _fire(s, range_pct=0.05, range_low=90.0, range_high=110.0,
+                mark_px=88.0, l2_imbalance=0.20)
+    assert sig is not None
+    assert sig.side == Side.LONG
+    assert sig.stop_px is not None
+    assert sig.stop_px < 88.0, (
+        f"LONG stop_px {sig.stop_px} must be below pierced entry 88.0"
+    )
+
+
+def test_short_pierced_stop_hint_passes_apply_stop_hint_side_check():
+    """The pierced-price SHORT hint must SURVIVE apply_stop_hint's side check
+    (no fallback to the ATR planner) — the whole point of the A2 fix."""
+    s = RangeReversionStrategy(_config())
+    entry = 112.0
+    sig = _fire(s, range_pct=0.95, range_low=90.0, range_high=110.0,
+                mark_px=entry, l2_imbalance=-0.20)
+    assert sig is not None and sig.stop_px is not None
+    # ATR plan tighter than the structural stop; min_atr_pct floor is permissive.
+    atr_plan = StopPlan(
+        stop_px=entry + 0.5, stop_distance=0.5, k_used=2.0,
+        basis="atr", regime="RANGE", reduce_size_signal=False,
+    )
+    # min_atr_pct=0.0001 → floor 0.0112; the pierced hint distance (~0.112) clears
+    # it comfortably, so only the side check is under test here.
+    out = apply_stop_hint(atr_plan, sig.stop_px, entry, "SHORT", {"min_atr_pct": 0.0001})
+    assert out.basis == BASIS_STRATEGY_HINT, (
+        "pierced SHORT hint should be accepted, not fall back to the ATR plan"
+    )
+    assert out.stop_px == pytest.approx(sig.stop_px)
+
+
+def test_short_non_pierce_geometry_unchanged():
+    """Regression: when mark_px is INSIDE the range (the normal case), the SHORT
+    stop hint is still anchored to range_high (existing behaviour preserved)."""
+    s = RangeReversionStrategy(_config())
+    sig = _fire(s, range_pct=0.90, range_low=90.0, range_high=110.0,
+                mark_px=108.0, l2_imbalance=-0.20)
+    assert sig is not None
+    assert sig.stop_px == pytest.approx(110.0 * (1 + 10.0 / 10_000.0))
+
+
+def test_long_non_pierce_geometry_unchanged():
+    """Regression: LONG with mark_px inside the range still anchors to range_low."""
+    s = RangeReversionStrategy(_config())
+    sig = _fire(s, range_pct=0.10, range_low=90.0, range_high=110.0,
+                mark_px=92.0, l2_imbalance=0.20)
+    assert sig is not None
+    assert sig.stop_px == pytest.approx(90.0 * (1 - 10.0 / 10_000.0))
