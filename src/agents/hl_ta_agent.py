@@ -120,9 +120,17 @@ class HLTAAgent(BaseAgent):
                 # Fresh instances per symbol — strategies are stateful (rolling windows).
                 self._strategies[symbol] = build_enabled(self._strategy_config)
                 self._last_processed_ts[symbol] = 0
-                self._last_processed_ts_htf[(symbol, "1h")] = 0
-                self._last_processed_ts_htf[(symbol, "4h")] = 0
-                self._last_processed_ts_htf[(symbol, "1d")] = 0
+                for interval in ("1h", "4h", "1d"):
+                    # Seed the change-detect cursor from any HTF snapshot already in
+                    # Redis at init (the startup HTF backfill output). This is the A3
+                    # skip-backlog pattern: a snapshot present BEFORE the TA agent
+                    # initializes is replayed history, so we mark it processed and the
+                    # first live evaluation is the NEXT live close — no phantom signal
+                    # on the 256 backfilled bars. A snapshot that appears LATER (a live
+                    # bar close) has a strictly greater ts and fires normally.
+                    self._last_processed_ts_htf[(symbol, interval)] = (
+                        self._seed_htf_cursor(symbol, interval)
+                    )
             strategy_count = len(next(iter(self._strategies.values()), []))
             self._metrics = MetricsEmitter(self.redis_ops)
             logger.info(
@@ -134,6 +142,23 @@ class HLTAAgent(BaseAgent):
             self._safe_state.enter(f"init_failure: {e}")
             raise
         self._heartbeat.start()
+
+    def _seed_htf_cursor(self, symbol: str, interval: str) -> int:
+        """Return the updated_ts_ms of the HTF snapshot present at init, else 0.
+
+        A snapshot already in Redis when the TA agent initializes is the startup
+        backfill's replayed history (the data pipeline backfills synchronously in its
+        own _initialize, which starts first). Seeding the cursor to its ts prevents a
+        phantom signal on the backfilled bars. Fail-safe: a missing/malformed snapshot
+        returns 0 (cold start — the first live close fires, as before A3).
+        """
+        raw = self.redis_ops.string_get(hl_features_interval(symbol, interval))
+        if not raw:
+            return 0
+        try:
+            return int(json.loads(raw).get("updated_ts_ms", 0) or 0)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return 0
 
     def run_cycle(self) -> None:
         """Read feature snapshots; evaluate strategies on new data."""

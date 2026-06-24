@@ -35,6 +35,16 @@ logger = logging.getLogger("polyscalper.agents.hl_data_pipeline")
 
 _STALENESS_THRESHOLD_SEC = 30.0
 
+# HTF (re-basing epic) startup warmup. The live 1d strategies (hl_ewmac 64/256,
+# hl_v_reversal, hl_range_reversion) accrue only one daily bar/day from the live
+# stream, so a cold start would take ~8 months to warm EWMAC's 256-bar slow span.
+# Seed enough HTF history on startup that they can evaluate on the next live close.
+# Depth ≥ the EWMAC slow span (256) with generous headroom; the closed-candle
+# retention cap (_CLOSED_CANDLES_MAXLEN=500) holds it without trimming below need.
+# 4h is seeded to warm the substrate even though no 4h strategy is live yet.
+# {interval: bars to seed}. A static "≥ slowest HTF warmup" default — no knob.
+_HTF_BACKFILL_DEPTHS: dict[str, int] = {"1d": 400, "4h": 400}
+
 # Funding accrues hourly on HL — poll the funding-history feed on a slow cadence
 # (well off the critical path; the carry sleeve reads predicted/cumulative funding).
 _FUNDING_POLL_INTERVAL_SEC = 300.0
@@ -150,6 +160,7 @@ class HLDataPipelineAgent(BaseAgent):
         now_ms = int(time.time() * 1000)
         for symbol in self._hl_config.symbols:
             self._backfill_symbol(symbol, now_ms)
+            self._backfill_htf(symbol, now_ms)
 
     def _backfill_symbol(self, symbol: str, now_ms: int) -> None:
         assert self._backfiller is not None
@@ -170,6 +181,55 @@ class HLDataPipelineAgent(BaseAgent):
             len(candles),
             symbol,
         )
+
+    def _backfill_htf(self, symbol: str, now_ms: int) -> None:
+        """Seed HTF (4h/1d) closed-candle history + per-interval feature warmup.
+
+        Best-effort per interval: a fetch failure logs and degrades to cold warmup
+        rather than halting. Seeded HTF candles are replayed ONLY through the feature
+        engine's warmup path (warmup_htf_bar) — never the stream writer, raw writer,
+        clock-skew gate, bar-close pub/sub, or staleness flag — so they cannot emit
+        phantom signals, write to live streams, or trip the halt. The TA agent seeds
+        its per-interval change-detect cursor from the resulting snapshot at init, so
+        the first live evaluation is the next live HTF close, not the replayed bars.
+        """
+        from market_data.candles import ClosedBar
+
+        assert self._backfiller is not None
+        assert self._feature_engine is not None
+        for interval, depth in _HTF_BACKFILL_DEPTHS.items():
+            try:
+                candles = self._backfiller.fetch_interval(
+                    symbol, interval, depth=depth, now_ms=now_ms
+                )
+            except Exception:
+                logger.warning(
+                    "[hl_data_pipeline] HTF backfill failed for %s %s; cold warmup",
+                    symbol,
+                    interval,
+                    exc_info=True,
+                )
+                continue
+            for candle in candles:
+                bar = ClosedBar(
+                    symbol=symbol,
+                    timeframe=interval,
+                    open_ts_ms=candle.exchange_ts,
+                    open=candle.open,
+                    high=candle.high,
+                    low=candle.low,
+                    close=candle.close,
+                    volume=candle.volume,
+                    trades=candle.trades,
+                    bar_count=1,
+                )
+                self._feature_engine.warmup_htf_bar(symbol, bar)
+            logger.info(
+                "[hl_data_pipeline] HTF-backfilled %d %s candles for %s",
+                len(candles),
+                interval,
+                symbol,
+            )
 
     def _ws_thread_main(self) -> None:
         loop = asyncio.new_event_loop()

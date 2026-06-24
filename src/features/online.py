@@ -219,26 +219,7 @@ class OnlineFeatureEngine:
                 vals["range_pct"] = levels.pct(bar.close)
 
         elif tf in _HTF_SNAPSHOT_INTERVALS:
-            # Advance the full indicator set and publish a per-interval snapshot.
-            # These values use GENERIC keys (no tf suffix) so HTF strategies read
-            # the same key names regardless of which interval they are bound to.
-            vwap = ta["vwap"].update(bar.close, bar.volume)
-            adx = ta["adx"].update(bar.high, bar.low, prev_close)
-            bb = ta["bb"].update(bar.close)
-            sma = ta["vol_sma"].update(bar.volume)
-            levels = ta["range"].update(bar.high, bar.low)
-            self._write_htf_snapshot(
-                symbol, tf, bar,
-                atr=vals[f"atr_{tf}"],
-                ema9=vals[f"ema9_{tf}"],
-                ema20=vals[f"ema20_{tf}"],
-                ema21=vals[f"ema21_{tf}"],
-                vwap=vwap,
-                adx=adx,
-                bb=bb,
-                sma=sma,
-                levels=levels,
-            )
+            self._advance_htf_ta(symbol, tf, bar, ta, prev_close, vals)
 
         self._prev_close[(symbol, tf)] = bar.close
 
@@ -248,6 +229,63 @@ class OnlineFeatureEngine:
 
         self._write_closed_candle(symbol, bar)
         self._write_snapshot(symbol)
+
+    def _advance_htf_ta(
+        self, symbol: str, tf: str, bar: ClosedBar, ta: dict,
+        prev_close: float | None, vals: dict,
+    ) -> None:
+        """Advance the full HTF indicator set and publish a per-interval snapshot.
+
+        Values use GENERIC keys (no tf suffix) so HTF strategies read the same key
+        names regardless of which interval they are bound to. Shared by the live
+        bar-close path (_on_bar_close) and the startup warmup path (warmup_htf_bar).
+        """
+        vwap = ta["vwap"].update(bar.close, bar.volume)
+        adx = ta["adx"].update(bar.high, bar.low, prev_close)
+        bb = ta["bb"].update(bar.close)
+        sma = ta["vol_sma"].update(bar.volume)
+        levels = ta["range"].update(bar.high, bar.low)
+        self._write_htf_snapshot(
+            symbol, tf, bar,
+            atr=vals[f"atr_{tf}"],
+            ema9=vals[f"ema9_{tf}"],
+            ema20=vals[f"ema20_{tf}"],
+            ema21=vals[f"ema21_{tf}"],
+            vwap=vwap,
+            adx=adx,
+            bb=bb,
+            sma=sma,
+            levels=levels,
+        )
+
+    def warmup_htf_bar(self, symbol: str, bar: ClosedBar) -> None:
+        """Replay one ALREADY-CLOSED HTF bar through the per-interval warmup path.
+
+        Startup-only warmup seam (HTF re-basing epic): the bar is already an HTF
+        ClosedBar at its own interval, so it bypasses the 1m CandleAggregator and
+        feeds the per-interval TA + closed-candle + per-interval snapshot directly.
+
+        Crucially this does NOT write the 1m snapshot (hl:features:{sym}:latest),
+        publish bar-close pub/sub, drive the clock-skew gate, or touch the stream /
+        raw writers — those belong to the live feed. It only warms HTF TA and
+        persists the seeded history so the 1d strategies can compute on the next
+        LIVE close. Non-HTF intervals are ignored (no warmup target).
+        """
+        tf = bar.timeframe
+        if tf not in _HTF_SNAPSHOT_INTERVALS:
+            return
+        ta = self._get_ta(symbol, tf)
+        prev_close = self._prev_close.get((symbol, tf))
+
+        vals: dict = {}
+        vals[f"atr_{tf}"] = ta["atr"].update(bar.high, bar.low, prev_close)
+        vals[f"ema9_{tf}"] = ta["ema9"].update(bar.close)
+        vals[f"ema20_{tf}"] = ta["ema20"].update(bar.close)
+        vals[f"ema21_{tf}"] = ta["ema21"].update(bar.close)
+
+        self._advance_htf_ta(symbol, tf, bar, ta, prev_close, vals)
+        self._prev_close[(symbol, tf)] = bar.close
+        self._write_closed_candle(symbol, bar)
 
     def _on_l2book(self, event: L2Book) -> None:
         """Update order book and microstructure features, then write snapshot."""
@@ -369,6 +407,11 @@ class OnlineFeatureEngine:
             "symbol": symbol,
             "interval": tf,
             "updated_ts_ms": bar.open_ts_ms,
+            # The bar close is the natural HTF "mark" — strategies that accumulate one
+            # close per bar window (ewmac, v_reversal) read mark_px/oracle_px, so the
+            # snapshot must carry the bar close. Live macro mark_px (merged below) wins
+            # when present; during startup backfill macro is empty so bar.close seeds it.
+            "mark_px": bar.close,
             "atr": atr,
             "ema9": ema9,
             "ema20": ema20,

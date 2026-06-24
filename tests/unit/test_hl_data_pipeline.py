@@ -403,6 +403,46 @@ class TestHLDataPipelineBackfill:
 
         assert ops.string_get(hl_features("BTC")) is None
 
+    # ---- HTF (4h/1d) backfill -------------------------------------------
+
+    def _htf_backfiller(self, candles_1m, htf_map):
+        """A backfiller whose fetch() returns 1m candles and fetch_interval()
+        returns the candles for the requested HTF interval (from htf_map)."""
+        backfiller = MagicMock()
+        backfiller.fetch.return_value = candles_1m
+        backfiller.fetch_interval.side_effect = (
+            lambda symbol, interval, depth, now_ms: htf_map.get(interval, [])
+        )
+        return backfiller
+
+    def test_backfill_seeds_1d_closed_candles_and_snapshot(self):
+        """HTF backfill seeds hl:closed_candles:{sym}:1d and the 1d feature snapshot."""
+        from redis_layer.keys import hl_closed_candles, hl_features_interval
+        from tests.unit._helpers.hl_factories import make_candle
+
+        pipe, ops = self._pipe()
+        _1d = 86_400_000
+        daily = [make_candle("BTC", ts_ms=_1d * i, close=100.0 + i) for i in range(300)]
+        pipe._backfiller = self._htf_backfiller([], {"1d": daily, "4h": []})
+
+        pipe._backfill_features()
+
+        members = ops.sorted_set_range(hl_closed_candles("BTC", "1d"), "-inf", "+inf")
+        assert len(members) == 300
+        assert ops.string_get(hl_features_interval("BTC", "1d")) is not None
+
+    def test_htf_backfill_best_effort_on_fetch_failure(self):
+        """A fetch_interval failure degrades to cold warmup — never raises / halts."""
+        pipe, ops = self._pipe()
+        backfiller = MagicMock()
+        backfiller.fetch.return_value = []
+        backfiller.fetch_interval.side_effect = RuntimeError("info endpoint down")
+        pipe._backfiller = backfiller
+
+        pipe._backfill_features()  # must not raise
+
+        assert ops.string_get(system_data_stale()) != "1"
+
 
 def test_track_boundary_no_contracts_import():
     root = Path(__file__).resolve().parents[2] / "src"
