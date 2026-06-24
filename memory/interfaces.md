@@ -2076,3 +2076,20 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 
 ### scripts/run_backtest.py — cost-honest CLI knobs
 - New args `--taker-fee-bps` / `--slippage-bps` (both default None = use preset); overlay the preset config so a run is made cost-honest without editing code. Summary prints `<fee> fee + <slip> slip bps/leg → <round_trip> bps round trip`. Validation preset: `--taker-fee-bps 2.5 --slippage-bps 3.5` = 12 bps round trip (the live edge-vs-cost floor).
+
+---
+
+## HTF candle backfill — warm the 1d strategies on startup  [2026-06-24]
+
+### venues/hyperliquid/backfill.py — CandleBackfiller HTF support
+- `CandleBackfiller.fetch_interval(symbol: str, interval: str, *, depth: int, now_ms: int) -> list[Candle]` — fetch up to `depth` closed HTF candles for `symbol` at `interval`, oldest-first; the still-forming bar is dropped (`_is_closed`, mirrors the 1m path). One `get_candle_snapshot` REST call per (symbol, interval). REST failure → empty list so the caller degrades to cold warmup, never halts.
+
+### features/online.py — OnlineFeatureEngine HTF warmup seam
+- `OnlineFeatureEngine.warmup_htf_bar(symbol: str, bar: ClosedBar) -> None` — startup-only: replay ONE already-closed HTF bar through the per-interval TA + closed-candle (`hl:closed_candles:{sym}:{tf}`) + per-interval snapshot (`hl:features:{sym}:{tf}:latest`) path ONLY. Never the 1m snapshot/aggregator, stream/raw writers, clock-skew gate, or bar-close pub/sub. The HTF snapshot carries `mark_px=bar.close` (live macro `mark_px` still wins once streaming) so close-accumulating strategies (`hl_ewmac`, `hl_v_reversal`) warm off it.
+
+### domain/types.py — Timeframe HTF members
+- `Timeframe.H1 = "H1"`, `Timeframe.H4 = "H4"`, `Timeframe.D1 = "D1"` — additive; lets `candle_from_snapshot_row` (normalize) map HTF rows. WS only ever delivers 1m.
+
+### agent startup seams (private — listed for cross-ref)
+- `HLDataPipelineAgent._backfill_htf(symbol: str, now_ms: int) -> None` — seed 1d + 4h (depth 400 ≥ EWMAC slow span 256, retention cap 500). Best-effort per interval; a REST failure for one interval degrades to cold warmup, never halts the pipeline.
+- `HLTAAgent._seed_htf_cursor(symbol: str, interval: str) -> int` — at init, seed `_last_processed_ts_htf[(sym, interval)]` from any HTF snapshot already in Redis (the backfill output). A3 skip-backlog pattern: the replayed history is marked processed so the first live evaluation is the next live HTF close → zero phantom signals.
