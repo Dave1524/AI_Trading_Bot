@@ -20,8 +20,8 @@ re-reading specs or browsing the codebase.
 The user invoked this as: `/plan-feature $ARGUMENTS`
 
 The argument may be:
-- A **spec id** (`SPEC-001`–`SPEC-008`, `STRAT-001`–`STRAT-005`) → read the matching
-  file under `Docs/Architecture_Specs/` or `Docs/Strategy_Specs/`.
+- A **spec id** (`SPEC-001`–`SPEC-008`, `STRAT-001`–`STRAT-005`, `RESEARCH-NNN`) → read the
+  matching file under `Docs/Architecture_Specs/`, `Docs/Strategy_Specs/`, or `Docs/Research_Specs/`.
 - A **PR / sprint label** (e.g. `pr-unified-agents-04`, `hl-pr-11-timestamps-clock`)
   → use as slug verbatim; read the matching design doc under `Docs/` if present.
 - A **freeform feature description** → use as the goal; do a minimal, targeted code read.
@@ -45,6 +45,7 @@ stop, not the codebase.**
 |---|---|
 | `SPEC-NNN` | `Docs/Architecture_Specs/SPEC-NNN-<name>.md` |
 | `STRAT-NNN` | `Docs/Strategy_Specs/STRAT-NNN-<name>.md` |
+| `RESEARCH-NNN` | `Docs/Research_Specs/RESEARCH-NNN-<name>.md` (current direction — meta-labeling factory) |
 | `pr-unified-agents-NN` | `Docs/PR-Unified-Agents-NN-<name>.md` if present |
 | `hl-pr-NN-...` | `Docs/Hyperliquid/` if present, plus `Docs/HL-Architecture.md` |
 | Freeform description | Skip — use as goal |
@@ -86,13 +87,14 @@ Before writing the new brief:
 - If `.claude/briefs/current.md` exists and the new slug does **not** match the active
   brief's slug, **move** (not copy) the old `current.md` to the right archive directory.
 
-**Archive directory by track** — detect from the brief slug or heading:
+**Archive directory by track** — **HL is the default** (active track). A brief is Polymarket
+only if it explicitly declares `Track: Polymarket` or its slug/heading names Polymarket.
 
-- HL brief (slug starts with `hl-`):
+- HL brief (default — slug starts with `hl-` / `research-`, or any brief not declared Polymarket):
   ```
   mv .claude/briefs/current.md .claude/briefs/Hyperliquid/briefs/Archive/YYYY-MM-DD-<derived-name>.md
   ```
-- Polymarket brief (all others):
+- Polymarket brief (explicit only):
   ```
   mv .claude/briefs/current.md .claude/briefs/Polymarket/archive/YYYY-MM-DD-<derived-name>.md
   ```
@@ -206,7 +208,7 @@ in the brief.
 
 ```markdown
 # Brief: [Feature name]
-**Spec:** [SPEC-XXX, PR id, or "N/A"]  **Track:** [Polymarket | HL]  **Date:** [YYYY-MM-DD]
+**Spec:** [SPEC-XXX, RESEARCH-NNN, PR id, or "N/A"]  **Track:** [HL | Polymarket]  **Date:** [YYYY-MM-DD]
 **Notion:** [task/feature page URL from step 4.5, or "N/A"]
 
 ## Acceptance criteria
@@ -251,9 +253,13 @@ class HLSignalSource(Protocol):
 step independently testable.]
 
 ## Test plan
-- unit: `make test-unit` (or `make test-hl` for HL briefs) — scope (mock SDK, assert
-  fields populated)
+- unit: `make test-hl` (HL is the default track; Polymarket briefs use `make test-unit`) —
+  scope (mock SDK, assert fields populated)
 - integration: `make test-integration` — verify end-to-end flow with fakeredis
+- harness (strategy/edge briefs only): `python scripts/run_backtest.py --strategy <id> --source yahoo|archive`
+  — prove net-of-fee edge on the backtest harness, not just live paper; state the expected
+  net-R / promotion-gate result (DSR>1 · PF≥1.3 net of 12bps · ruin≤1%) as an acceptance
+  criterion. Code-only briefs omit this.
 - e2e: only if the brief touches the full pipeline; document the exact target
 
 ## Documentation updates

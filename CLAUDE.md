@@ -4,12 +4,16 @@ Universal coding principles live in the jbuitenhuis `shared` plugin (auto-inject
 
 ## Project Overview
 
-Autonomous multi-agent trading system. Two tracks:
+Autonomous multi-agent trading system. **Active focus: Hyperliquid.** Polymarket is **PARKED** — revisit only if HL proves a net edge (see the Roadmap under Documentation below).
 
-- **Polymarket** — 5-min binary scalping (Wyckoff / price action). 7 agents: Data Pipeline, TA, Risk, Executor, Narrative, Meta-Learner, Monitor. Sync critical path Data→TA→Risk→Executor <500ms.
-- **Hyperliquid** — perps adapter. Pipeline → TA → Risk → Executor, 1s cadence. See `Docs/HL-Architecture.md`.
+- **Hyperliquid (ACTIVE)** — perps adapter. Pipeline → TA → Risk → Executor, 1s cadence. See `Docs/HL-Architecture.md`. All new development lives here.
+- **Polymarket (PARKED)** — 5-min binary scalping (Wyckoff / price action). 7 agents: Data Pipeline, TA, Risk, Executor, Narrative, Meta-Learner, Monitor. Sync critical path Data→TA→Risk→Executor <500ms. Code stays and tests stay green, but no new work until HL edge is proven.
 
 Shared only: `src/domain/`, `src/redis_layer/`, `src/config/`, `system:data_stale`.
+
+### The one priority (keystone)
+
+**Does any strategy have net-positive edge after Hyperliquid fees (~12 bps honest round trip)?** Everything is sequenced behind *"can we measure edge?"* — strategies are no longer trusted on thesis + unit tests + noisy live paper alone; they must clear the **backtest harness** (`src/backtest/`, run via `scripts/run_backtest.py`) **net of fees** first. ~88% of the live book's loss is fees, and the live 1m signal (~+1–2 bps gross) cannot clear the floor. The two pushes that follow from this: (1) re-base setups off 1m onto HTF (15m/1h/4h) where the gross move clears cost, and (2) the **RESEARCH-001 meta-labeling factory** to SKIP trades that can't clear the fee floor. North Star allocator (M4/M5) work waits until an edge is proven.
 
 ## Track Boundary Rules (HARD — never cross)
 
@@ -18,11 +22,24 @@ Shared only: `src/domain/`, `src/redis_layer/`, `src/config/`, `system:data_stal
 - Shared packages may be imported by both tracks, but changes must not break the other track's tests.
 - Quick check: `from contracts import …` → Polymarket file; `from venues.hyperliquid …` or `from domain import …` → HL file.
 
-## Critical Parameters (SPEC-000 defaults — never hardcode, read from config)
+## Research Factory Boundary (HARD — RESEARCH-001, never cross)
 
+The meta-labeling research stack (`Docs/Research_Specs/RESEARCH-001-meta-labeling-research-factory.md`) is **research-only** and isolated from the live bot. These rules come into force as RESEARCH-001 Phase 0 lands `src/research/`:
+
+- **`src/research/` must NEVER be imported by live code** — not `src/agents/`, not `src/executor/`, not `scripts/run_hl.py`. Enforced by an isolation test.
+- **Research deps live in `requirements-research.txt`**, never the live `requirements.txt`. Research/backtest artifacts under `data/research/`; the canonical `data/hl_trading.db` is untouched.
+- **Shared feature library = parity contract.** The live `OnlineFeatureEngine` and the research feature builder both call the same pure `src/features/*` fns — train-serve skew is the #1 prod risk. Any divergence is a failure, not a tolerance to widen.
+- **Promotion gate — the only path out of `bt_*`:** a config reaches the live book ONLY after it clears all three — **DSR-implied Sharpe >1 @95% conf** AND **Profit Factor ≥1.3 (net of 12 bps)** AND **MC trade-shuffle ruin ≤1%** (of breaching the 5% DD circuit breaker). Until then it stays research-only.
+
+## Critical Parameters (never hardcode, read from config)
+
+**Risk / SPEC-000 defaults (Polymarket-origin; shared where applicable):**
 `max_position_pct`: 0.3% | `daily_loss_cap_pct`: 3% | `drawdown_circuit_breaker`: 5%
 `min_confidence_threshold`: 0.58 | `min_market_liquidity`: $5k | `max_slippage_pct`: 1%
 `llm_daily_spend_caps`: $1.00 per feature {narrative, regime_bias, attribution, filter, default} | `learning_update_interval`: 50 trades | `learning_max_weight_delta`: 0.05
+
+**HL edge gate (the new direction's first-class numbers):**
+`hl_fee_floor`: ~12 bps honest round trip — the bar every strategy's net edge must clear. **Promotion gate** (RESEARCH-001): DSR-implied Sharpe >1 @95% · Profit Factor ≥1.3 net of 12 bps · MC ruin ≤1%.
 
 ## Redis Key Schema
 
@@ -134,8 +151,9 @@ Deterministic "done = green" gate for this repo. Shared format across my repos
 (`~/.claude/verification-contract.md`); the generic `/implement` + `/finish` read it, and this
 repo's own `.claude/commands/` already enforce it. Targets are listed under `## Testing` above.
 
-- verify:      `make test`        # default gate (unit + integration); HL briefs use `make test-hl`
+- verify:      `make test-hl`     # default gate for HL work (active track); Polymarket briefs use `make test`
 - extra-gates: `make lint`        # fast syntax/import check (~1s)
+- harness:     `python scripts/run_backtest.py --strategy <id> --source yahoo|archive`  # STRATEGY/EDGE briefs only — prove net-of-fee edge on the backtest harness, not just live paper (Roadmap cadence). Self-inserts src/ on path; no make wrapper. Code-only briefs skip this.
 - pre-merge:   `make test-slow`   # Polymarket e2e — before merge, not every loop
 - smoke:       none               # live health is manual (`/e2e`, `/monitor`)
 - retries:     0                  # trading capital — stop on first red, never auto-retry
@@ -184,6 +202,10 @@ HL brief naming: `hl-pr-NN-short-name.md`.
 
 ## Documentation (start here, then drill in)
 
+**Priority / "what's next" lives in Notion, not the repo.** The [AI Trading Bot — Roadmap (Now/Next/Later/Parked)](https://app.notion.com/p/3878d7681ede81b7aa79dec7bc34765b) is the single ranked view *above* the epics, re-ranked weekly (`/weekly-review`). `.claude/briefs/` = per-task detail. **Stop using docs/memory as a tracker.**
+
+- `Docs/Research_Specs/RESEARCH-001-meta-labeling-research-factory.md` — **the ratified current direction** (meta-labeling factory, parity contract, promotion gate, phase roadmap)
+- `src/backtest/` + `scripts/run_backtest.py` — the edge-validation harness (the keystone tool)
 - `Docs/DOC-000-PRD-Index.md` — master index of all docs
 - `Docs/Architecture_Specs/SPEC-000…008` — architecture (source of truth for WHAT)
 - `Docs/Strategy_Specs/STRAT-001…005` — strategy specs

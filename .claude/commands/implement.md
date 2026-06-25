@@ -135,6 +135,10 @@ before proceeding:
 □ Does this file mix Polymarket and Hyperliquid concerns?
   → If yes: STOP. They share only src/domain/, src/redis_layer/, and the
     system:data_stale key. Split immediately.
+
+□ Does live code (src/agents, src/executor, scripts/run_hl.py) import src/research/?
+  → If yes: STOP. The RESEARCH-001 research stack is research-only and must never be
+    imported by the live bot. Move the logic or invert the dependency.
 ```
 
 These are not optional. **If a checkpoint fails, fix the architecture before writing
@@ -142,15 +146,16 @@ more code.** It is cheaper to fix now than after 5 more files depend on the wron
 
 ## Tests
 
-**Choose the test command based on the brief's track:**
+**Choose the test command based on the brief's track. HL is the default (active track):**
 
-- **HL brief** (brief filename starts with `hl-` or brief declares track: HL):
+- **HL brief** (default — filename starts with `hl-` / `research-`, or any brief not
+  declared Polymarket):
   ```bash
   make test-hl
   ```
   Runs only `tests/unit/test_hl_*.py`. Fast; skips the Polymarket suite.
 
-- **Polymarket brief** (all other briefs):
+- **Polymarket brief** (explicit only — brief declares `Track: Polymarket`):
   ```bash
   make test
   ```
