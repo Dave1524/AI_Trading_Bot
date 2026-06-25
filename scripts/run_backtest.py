@@ -1,14 +1,25 @@
 #!/usr/bin/env python
-"""Strategy backtest CLI (Phase 1 — Yahoo/OHLC pattern research).
+"""Strategy backtest CLI — Yahoo/OHLC research (Track B) or HL-archive replay (Track A).
 
 Loads a registered strategy by ``setup_id``, replays it through the full HL
-pipeline over real OHLC from yfinance, writes R-tagged trades to
-``hl_trade_journal`` (``variant=bt_yahoo``), and prints a metrics summary.
+pipeline, writes R-tagged trades to ``hl_trade_journal`` (research variant), and
+prints a metrics summary.
 
-Example:
+  --source yahoo   (default) — real OHLC from yfinance, microstructure gates OFF
+                   (no order book). Phase-1 pattern research. variant=bt_yahoo.
+  --source archive — the recorded HL event archive (trade/l2book/candle/oi under
+                   --data-dir), microstructure gates ON with real L2 imbalance +
+                   funding. Phase-2 Track-A fidelity. variant=bt_trackA.
+
+Running the SAME archive window under each source quantifies the approximation
+error of the gates-OFF OHLC proxy vs the as-deployed gated path.
+
+Examples:
     python scripts/run_backtest.py --strategy hl_v_reversal --source yahoo \\
-        --symbols BTC-USD --start 2018-01-01 --end 2024-12-31 \\
-        --interval 1d --capital 10000
+        --symbols BTC-USD --start 2018-01-01 --end 2024-12-31 --interval 1d
+
+    python scripts/run_backtest.py --strategy hl_v_reversal --source archive \\
+        --symbols BTC --start 2026-03-22 --end 2026-03-22 --data-dir data/raw
 """
 
 from __future__ import annotations
@@ -16,26 +27,39 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from backtest import reports
-from backtest.pipeline_backtester import PipelineBacktester, default_backtest_config
+from backtest.archive_source import ArchiveDataSource
+from backtest.pipeline_backtester import (
+    PipelineBacktester,
+    default_archive_config,
+    default_backtest_config,
+)
 from backtest.yahoo_source import YahooDataSource
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
 
 _DEFAULT_DB = "data/hl_trading.db"
+# Archive candles are 1m (as-deployed cadence); yfinance research defaults daily.
+_DEFAULT_INTERVAL = {"yahoo": "1d", "archive": "1m"}
+_DEFAULT_VARIANT = {"yahoo": "bt_yahoo", "archive": "bt_trackA"}
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="PolyScalper HL strategy backtest (Phase 1).")
+    parser = argparse.ArgumentParser(description="PolyScalper HL strategy backtest.")
     parser.add_argument("--strategy", required=True, help="registered setup_id (e.g. hl_v_reversal)")
-    parser.add_argument("--source", default="yahoo", choices=["yahoo"], help="data source")
-    parser.add_argument("--symbols", required=True, help="yfinance ticker (e.g. BTC-USD)")
-    parser.add_argument("--start", required=True, help="ISO start date (e.g. 2018-01-01)")
-    parser.add_argument("--end", required=True, help="ISO end date (e.g. 2024-12-31)")
-    parser.add_argument("--interval", default="1d", help="yfinance interval (1d / 1h / ...)")
+    parser.add_argument("--source", default="yahoo", choices=["yahoo", "archive"], help="data source")
+    parser.add_argument("--symbols", required=True,
+                        help="yahoo: ticker (BTC-USD); archive: HL symbol, single recommended (BTC)")
+    parser.add_argument("--start", required=True, help="ISO start date (e.g. 2026-03-22)")
+    parser.add_argument("--end", required=True, help="ISO end date (e.g. 2026-03-22)")
+    parser.add_argument("--interval", default=None,
+                        help="bar interval (default: yahoo=1d, archive=1m)")
+    parser.add_argument("--data-dir", default="data/raw",
+                        help="archive root: {data_dir}/{stream}/{symbol}/{date}.jsonl.gz")
     parser.add_argument("--capital", type=float, default=10_000.0, help="starting capital USD")
     parser.add_argument(
         "--taker-fee-bps", type=float, default=None,
@@ -43,10 +67,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--slippage-bps", type=float, default=None,
-        help="per-leg slippage in bps (default: preset 0.0; ~3.5/leg → ~12 bps round trip "
-             "with the 2.5 fee, the live cost floor)",
+        help="per-leg slippage in bps (default: yahoo 0.0, archive 3.5/leg → 12 bps "
+             "round trip with the 2.5 fee, the live cost floor)",
     )
-    parser.add_argument("--variant", default="bt_yahoo", help="journal variant tag")
+    parser.add_argument("--variant", default=None,
+                        help="journal variant tag (default: yahoo=bt_yahoo, archive=bt_trackA)")
+    parser.add_argument("--gates-off", action="store_true",
+                        help="force require_microstructure_gates=False (the gates-OFF/OHLC-only "
+                             "proxy for the Track-A approximation-error comparison)")
     parser.add_argument("--db", default=_DEFAULT_DB, help="SQLite path for the trade journal")
     parser.add_argument("--report", action="store_true", help="print the equity-curve report")
     return parser.parse_args(argv)
@@ -54,44 +82,67 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    source = YahooDataSource(
-        symbol=args.symbols, start=args.start, end=args.end, interval=args.interval
-    )
+    interval = args.interval or _DEFAULT_INTERVAL[args.source]
+    variant = args.variant or _DEFAULT_VARIANT[args.source]
     db = DatabaseManager(args.db)
     hl_fills_repo.initialize_journal(db)
     backtester = PipelineBacktester(
-        config=_build_config(args),
+        config=_build_config(args, interval),
         capital_usd=args.capital,
-        variant=args.variant,
+        variant=variant,
     )
-    result = backtester.run(args.strategy, source, db=db)
-    _print_summary(args, backtester, result)
+    result = backtester.run(args.strategy, _build_source(args, interval), db=db)
+    _print_summary(args, interval, variant, backtester, result)
     if args.report:
         print(reports.render_report(reports.compute_metrics(result)))
     return 0
 
 
-def _build_config(args: argparse.Namespace) -> dict:
-    """Preset overlaid with any explicit cost knobs (cost-honest research runs)."""
-    config = default_backtest_config(bar_interval=args.interval)
+def _build_source(args: argparse.Namespace, interval: str):
+    """The event feed for the chosen source."""
+    if args.source == "archive":
+        symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+        return ArchiveDataSource(
+            data_dir=args.data_dir,
+            symbols=symbols,
+            start_date=date.fromisoformat(args.start),
+            end_date=date.fromisoformat(args.end),
+        )
+    return YahooDataSource(
+        symbol=args.symbols, start=args.start, end=args.end, interval=interval
+    )
+
+
+def _build_config(args: argparse.Namespace, interval: str) -> dict:
+    """Source preset overlaid with any explicit cost knobs (cost-honest runs)."""
+    if args.source == "archive":
+        config = default_archive_config(bar_interval=interval)
+    else:
+        config = default_backtest_config(bar_interval=interval)
     if args.taker_fee_bps is not None:
         config["taker_fee_bps"] = args.taker_fee_bps
     if args.slippage_bps is not None:
         config["slippage_bps"] = args.slippage_bps
+    if args.gates_off:
+        config["require_microstructure_gates"] = False
     return config
 
 
-def _print_summary(args: argparse.Namespace, backtester: PipelineBacktester, result) -> None:
+def _print_summary(
+    args: argparse.Namespace, interval: str, variant: str,
+    backtester: PipelineBacktester, result,
+) -> None:
     metrics = reports.compute_metrics(result)
     final_equity = float(result.equity_curve.iloc[-1])
     net_pnl = final_equity - args.capital
-    config = _build_config(args)
+    config = _build_config(args, interval)
     fee_bps = float(config["taker_fee_bps"])
     slippage_bps = float(config["slippage_bps"])
     round_trip_bps = 2.0 * (fee_bps + slippage_bps)
+    gates = "ON" if config.get("require_microstructure_gates") else "OFF"
     print(
-        f"Backtest {args.strategy} on {args.symbols} {args.interval} "
-        f"[{args.start} → {args.end}] variant={args.variant}\n"
+        f"Backtest {args.strategy} on {args.symbols} {interval} ({args.source}, "
+        f"gates {gates}) [{args.start} → {args.end}] variant={variant}\n"
         f"  cost:        {fee_bps:.2f} fee + {slippage_bps:.2f} slip bps/leg "
         f"→ {round_trip_bps:.1f} bps round trip\n"
         f"  trades:      {backtester.closed_trades}\n"

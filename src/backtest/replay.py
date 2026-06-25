@@ -13,20 +13,26 @@ from domain import Trade, L2Book, Candle, OI
 
 log = logging.getLogger(__name__)
 
+# Stream dir names are the on-disk archive ground truth: the RawWriter writes
+# under ``type(event).__name__.lower()`` (src/agents/hl_data_pipeline.py), so the
+# directories are ``trade`` / ``l2book`` / ``candle`` / ``oi`` — NOT the exchange
+# WS channel names (``trades`` / ``l2Book`` / ``activeAssetCtx``). Priority orders
+# same-``exchange_ts`` ties: feature-informing books precede the candle that reads
+# them; OI (macro) stays last, matching the original ordering. ``bbo`` is never
+# archived (no domain type — normalize maps it to None), so it is intentionally
+# absent rather than warned-on for every replayed day.
 STREAM_PRIORITY: dict[str, int] = {
-    "trades": 0,
-    "l2Book": 1,
-    "bbo": 2,
-    "candle": 3,
-    "activeAssetCtx": 4,
+    "trade": 0,
+    "l2book": 1,
+    "candle": 2,
+    "oi": 3,
 }
 
 STREAM_EVENT_CLASS: dict[str, type] = {
-    "trades": Trade,
-    "l2Book": L2Book,
+    "trade": Trade,
+    "l2book": L2Book,
     "candle": Candle,
-    "activeAssetCtx": OI,
-    # "bbo" intentionally absent — no domain type; skip during emission
+    "oi": OI,
 }
 
 DomainEvent = Union[Trade, L2Book, Candle, OI]
@@ -42,8 +48,9 @@ class ReplayRunner:
 
     def __init__(self, data_dir: str) -> None:
         """
-        data_dir: path to the per-stream root (e.g. data/raw/hyperliquid/).
+        data_dir: path to the per-stream root (e.g. data/raw/).
         Files expected at: {data_dir}/{stream}/{symbol}/{YYYY-MM-DD}.jsonl.gz
+        where {stream} ∈ trade / l2book / candle / oi.
         """
         self.data_dir = data_dir
 
@@ -57,8 +64,8 @@ class ReplayRunner:
         Merge all streams for each symbol across the date range and emit
         canonical domain events to on_event_cb in strict exchange_ts order.
 
-        Tie-breaking: trades(0) < l2Book(1) < bbo(2) < candle(3) < activeAssetCtx(4).
-        Missing files are skipped with a WARNING log. bbo has no domain type and is skipped.
+        Tie-breaking: trade(0) < l2book(1) < candle(2) < oi(3).
+        Missing files are skipped with a WARNING log.
         """
         heap: list[tuple] = []
         seq = 0

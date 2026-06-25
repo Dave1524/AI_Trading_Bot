@@ -74,11 +74,11 @@ class TestStrictOrdering:
     def test_events_emitted_in_ascending_exchange_ts_order(self, tmp_path):
         # 50 trades written in REVERSE order — runner must sort them
         trades = [trade_dict(ts=(i + 1) * 1000, idx=i) for i in range(50)]
-        write_gz(tmp_path / "trades" / "BTC" / "2026-01-01.jsonl.gz", list(reversed(trades)))
+        write_gz(tmp_path / "trade" / "BTC" / "2026-01-01.jsonl.gz", list(reversed(trades)))
 
         # 50 l2book events interleaved at .5k offsets (1500, 2500, ...)
         books = [l2book_dict(ts=1500 + i * 1000) for i in range(50)]
-        write_gz(tmp_path / "l2Book" / "BTC" / "2026-01-01.jsonl.gz", books)
+        write_gz(tmp_path / "l2book" / "BTC" / "2026-01-01.jsonl.gz", books)
 
         emitted = []
         ReplayRunner(str(tmp_path)).replay(
@@ -99,8 +99,8 @@ class TestStrictOrdering:
 class TestTieBreaking:
     def test_same_timestamp_ordered_by_stream_priority(self, tmp_path):
         ts = 5000
-        write_gz(tmp_path / "trades" / "BTC" / "2026-01-01.jsonl.gz", [trade_dict(ts)])
-        write_gz(tmp_path / "l2Book" / "BTC" / "2026-01-01.jsonl.gz", [l2book_dict(ts)])
+        write_gz(tmp_path / "trade" / "BTC" / "2026-01-01.jsonl.gz", [trade_dict(ts)])
+        write_gz(tmp_path / "l2book" / "BTC" / "2026-01-01.jsonl.gz", [l2book_dict(ts)])
         write_gz(tmp_path / "candle" / "BTC" / "2026-01-01.jsonl.gz", [candle_dict(ts)])
 
         from domain import Trade, L2Book, Candle
@@ -125,8 +125,8 @@ class TestTieBreaking:
 class TestMissingFileSkipped:
     def test_missing_stream_file_warns_and_continues(self, tmp_path, caplog):
         trades = [trade_dict(ts=(i + 1) * 1000, idx=i) for i in range(50)]
-        write_gz(tmp_path / "trades" / "BTC" / "2026-01-01.jsonl.gz", trades)
-        # l2Book file intentionally absent
+        write_gz(tmp_path / "trade" / "BTC" / "2026-01-01.jsonl.gz", trades)
+        # l2book file intentionally absent
 
         emitted = []
         with caplog.at_level(logging.WARNING, logger="backtest.replay"):
@@ -140,9 +140,9 @@ class TestMissingFileSkipped:
 
         l2book_warnings = [
             r for r in caplog.records
-            if r.levelno == logging.WARNING and "l2Book" in r.getMessage()
+            if r.levelno == logging.WARNING and "l2book" in r.getMessage()
         ]
-        assert len(l2book_warnings) >= 1, "expected at least one WARNING mentioning l2Book"
+        assert len(l2book_warnings) >= 1, "expected at least one WARNING mentioning l2book"
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +155,7 @@ class TestGoldenRunDeterminism:
         golden = fixtures_dir / "golden_replay_btc_2026-01-01.jsonl.gz"
         assert golden.exists(), f"Golden fixture not found at {golden}"
 
-        dest = tmp_path / "trades" / "BTC" / "2026-01-01.jsonl.gz"
+        dest = tmp_path / "trade" / "BTC" / "2026-01-01.jsonl.gz"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(golden.read_bytes())
 
@@ -180,7 +180,7 @@ class TestGoldenRunDeterminism:
 class TestThroughput:
     def test_10k_events_processed_under_1_second(self, tmp_path):
         events = [trade_dict(ts=i, idx=i) for i in range(10_000)]
-        write_gz(tmp_path / "trades" / "BTC" / "2026-01-01.jsonl.gz", events)
+        write_gz(tmp_path / "trade" / "BTC" / "2026-01-01.jsonl.gz", events)
 
         emitted = []
         t0 = time.perf_counter()

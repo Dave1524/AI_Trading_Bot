@@ -48,6 +48,10 @@ from strategy.regime_classifier import RegimeClassifier
 _BPS = 10_000.0
 _DEFAULT_TAKER_FEE_BPS = 2.5  # per leg (≈ 5 bps round trip), mirrors PaperSim
 _DEFAULT_SLIPPAGE_BPS = 0.0  # per leg; 0 = back-compat (sim charged no slippage historically)
+# Track-A honest cost: 2.5 fee + 3.5 slip per leg = 12 bps round trip — the live
+# cost floor the as-deployed path pays (brief AC6). The archive preset charges it
+# by default; OHLC (Track B) keeps 0 slip for back-compat unless overridden.
+_DEFAULT_ARCHIVE_SLIPPAGE_BPS = 3.5
 _DEFAULT_CHANDELIER_PERIOD = 3
 
 # The snapshot ``funding_rate`` is the per-8h HL rate (domain/events.py, SPEC-009 S5.1).
@@ -118,6 +122,32 @@ def default_backtest_config(bar_interval: str = "1d") -> dict[str, Any]:
         "edge_vs_cost_round_trip_bps": 12.0,
         "timeframe_params": _TIMEFRAME_PARAMS,
     }
+
+
+def default_archive_config(bar_interval: str = "1m") -> dict[str, Any]:
+    """Track-A preset: the as-deployed microstructure-gated pipeline over the archive.
+
+    Identical to the OHLC research preset (``default_backtest_config``) EXCEPT:
+
+    - **microstructure gates ON** (``require_microstructure_gates=True``) — the
+      recorded L2 book feeds ``l2_imbalance`` and the real OI stream feeds
+      ``funding_rate``, so the entry confirmation runs exactly as live. This is
+      the one fidelity question the archive can answer: does feeding the gated
+      pipeline real L2 + funding change which trades fire vs Track B's gates-OFF
+      OHLC approximation, and by how much.
+    - **honest live cost** — 2.5 fee + 3.5 slip per leg (12 bps round trip), the
+      cost floor the live path pays. Track B leaves slip at 0 for back-compat.
+
+    The recorded candle stream is 1m, so ``bar_interval`` defaults to ``"1m"`` —
+    the as-deployed live cadence (no HTF stop-floor overlay; the live 1m floor
+    governs). The optional-veto gates (edge-vs-cost, no-trade-zone, volatile)
+    stay OFF as in Track B so the ON/OFF divergence is attributable to the
+    microstructure gate alone.
+    """
+    config = default_backtest_config(bar_interval=bar_interval)
+    config["require_microstructure_gates"] = True
+    config["slippage_bps"] = _DEFAULT_ARCHIVE_SLIPPAGE_BPS
+    return config
 
 
 @dataclass
