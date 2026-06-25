@@ -277,3 +277,82 @@ def test_signal_carries_management_profile_from_config():
     assert sig is not None
     assert sig.management_profile is not None
     assert sig.management_profile.stop_style == "ratchet"
+
+
+# ---------------------------------------------------------------------------
+# seed_rolling_state — HTF backfill warmup (A3 gap fix)
+# ---------------------------------------------------------------------------
+
+_DAY_MS = 86_400_000
+_BASE_TS = 1_700_000_000_000
+
+
+def _daily_config(**overrides) -> dict:
+    """Config bound to 1d bar windows (matches the live EWMAC deployment)."""
+    base = _config(
+        ewmac_fast_span=2,
+        ewmac_slow_span=4,
+        ewmac_bar_interval_ms=_DAY_MS,
+    )
+    base.update(overrides)
+    return base
+
+
+def _seed_bars(strat: EWMACStrategy, n: int, start_px: float = 100.0, step: float = 2.0):
+    """Seed ``n`` daily bars oldest-first into ``strat`` via seed_rolling_state."""
+    bars = [(_BASE_TS + i * _DAY_MS, start_px + i * step) for i in range(n)]
+    strat.seed_rolling_state(bars)
+
+
+def test_seed_rolling_state_lifts_warmup_guard():
+    """Seeding slow_span bars lets the next on_bar emit a signal (not blocked by warmup)."""
+    strat = EWMACStrategy(_daily_config())
+    _seed_bars(strat, n=4)  # 4 = slow_span
+    assert strat._bars_seen == 4
+
+    # First live bar (next day bucket, same uptrend)
+    feats = make_features(
+        mark_px=108.0, oracle_px=108.0, symbol="BTC",
+        updated_ts_ms=_BASE_TS + 4 * _DAY_MS + 1000,
+        spread_bps=2.0, atr_1m=1.0,
+    )
+    result = strat.on_bar(feats)
+    assert result is not None
+    assert result.side == Side.LONG
+
+
+def test_seed_rolling_state_deduplicates_same_bucket():
+    """Multiple bars that fall in the same day bucket count as one."""
+    strat = EWMACStrategy(_daily_config())
+    # 4 bars all within the same day (different ms offsets, same bucket)
+    bars = [(_BASE_TS + i * 1000, 100.0 + i) for i in range(4)]
+    strat.seed_rolling_state(bars)
+    assert strat._bars_seen == 1
+
+
+def test_seed_rolling_state_blocks_same_bucket_on_bar():
+    """After seeding, on_bar with the same bucket as the last seeded bar returns None."""
+    strat = EWMACStrategy(_daily_config())
+    _seed_bars(strat, n=4)
+    last_seeded_ts = _BASE_TS + 3 * _DAY_MS
+    # Same bucket — should be deduped before signal evaluation
+    feats = make_features(
+        mark_px=106.0, oracle_px=106.0, symbol="BTC",
+        updated_ts_ms=last_seeded_ts + 500,  # still in the same day bucket
+        spread_bps=2.0, atr_1m=1.0,
+    )
+    assert strat.on_bar(feats) is None
+
+
+def test_seed_rolling_state_noop_on_base_strategy():
+    """BaseStrategy.seed_rolling_state is a no-op (no AttributeError on other strategies)."""
+    from strategy.mean_reversion import MeanReversionStrategy
+    config = {
+        "long_max": 0.2, "short_min": 0.8, "imbalance_min": 0.1,
+        "stop_buffer_bps": 10.0, "confidence": 0.65, "default_size": 1.0,
+        "spread_bps_lockout": 20.0, "vol_lockout_atr_bps": 100.0,
+        "management_profiles": {},
+    }
+    strat = MeanReversionStrategy(config)
+    bars = [(_BASE_TS + i * _DAY_MS, 100.0 + i) for i in range(4)]
+    strat.seed_rolling_state(bars)  # must not raise

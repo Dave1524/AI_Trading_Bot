@@ -17,7 +17,7 @@ from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
-from redis_layer.keys import hl_executor_positions, hl_features, hl_features_interval, hl_risk_feedback
+from redis_layer.keys import hl_closed_candles, hl_executor_positions, hl_features, hl_features_interval, hl_risk_feedback
 import strategy.plugins  # noqa: F401 — registers all plugins as a side effect
 from strategy import Signal, publish_signal
 from strategy.feedback import FEEDBACK_WINDOW_SEC, compute_feedback_threshold
@@ -131,6 +131,20 @@ class HLTAAgent(BaseAgent):
                     self._last_processed_ts_htf[(symbol, interval)] = (
                         self._seed_htf_cursor(symbol, interval)
                     )
+                # Warm stateful strategies (e.g. EWMAC's 256-bar slow EWMA) from the
+                # closed-candle sorted set the data pipeline already populated. This
+                # lifts the warmup guard on startup so the first live 1d bar can emit
+                # a signal instead of waiting ~256 live trading days.
+                warmup_bars = self._read_htf_warmup_bars(symbol, "1d")
+                if warmup_bars:
+                    for strat in self._strategies[symbol]:
+                        strat.seed_rolling_state(warmup_bars)
+                    logger.info(
+                        "[hl_ta] seeded %d 1d warmup bars into %d strategies for %s",
+                        len(warmup_bars),
+                        len(self._strategies[symbol]),
+                        symbol,
+                    )
             strategy_count = len(next(iter(self._strategies.values()), []))
             self._metrics = MetricsEmitter(self.redis_ops)
             logger.info(
@@ -142,6 +156,34 @@ class HLTAAgent(BaseAgent):
             self._safe_state.enter(f"init_failure: {e}")
             raise
         self._heartbeat.start()
+
+    def _read_htf_warmup_bars(self, symbol: str, interval: str) -> list[tuple[int, float]]:
+        """Return (open_ts_ms, close) pairs from the backfill sorted set, oldest-first.
+
+        The data pipeline's _backfill_htf() populates hl:closed_candles:{symbol}:{interval}
+        before the TA agent initializes. Reading it here lets seed_rolling_state() warm
+        stateful strategies (e.g. EWMAC's 256-bar slow EWMA) without waiting months for
+        live bars to accumulate. Best-effort: any failure returns [] (cold start).
+        """
+        try:
+            raw_pairs = self.redis_ops.sorted_set_range(
+                hl_closed_candles(symbol, interval), "-inf", "+inf"
+            )
+            if not raw_pairs:
+                return []
+            result = []
+            for member, score in raw_pairs:
+                try:
+                    candle = json.loads(member)
+                    result.append((int(score), float(candle["close"])))
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                    continue
+            return result
+        except Exception:
+            logger.warning(
+                "[hl_ta] warmup bars read failed for %s %s; cold start", symbol, interval
+            )
+            return []
 
     def _seed_htf_cursor(self, symbol: str, interval: str) -> int:
         """Return the updated_ts_ms of the HTF snapshot present at init, else 0.

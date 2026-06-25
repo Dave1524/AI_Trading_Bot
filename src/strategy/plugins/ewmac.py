@@ -134,6 +134,22 @@ class EWMACStrategy(BaseStrategy):
         # Count sampled bars so warmup is silent until the slow EWMA is meaningful.
         self._bars_seen: int = 0
 
+    def seed_rolling_state(self, bars: list[tuple[int, float]]) -> None:
+        """Warm EWMA state from historical bar closes (A3 startup warmup).
+
+        Replays (open_ts_ms, close) pairs through the same snag-#47 bucket
+        dedup used by on_bar so the EWMA cursor and _bars_seen are correct
+        when the first live bar arrives. No signal is emitted.
+        """
+        for open_ts_ms, close in sorted(bars):
+            bucket = open_ts_ms // self._bar_interval_ms
+            if self._last_bar_bucket is not None and bucket <= self._last_bar_bucket:
+                continue
+            self._last_bar_bucket = bucket
+            self._ema_fast.update(close)
+            self._ema_slow.update(close)
+            self._bars_seen += 1
+
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate one snapshot; return a LONG/SHORT EWMAC signal or None.
 

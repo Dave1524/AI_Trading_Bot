@@ -126,6 +126,20 @@ class BaseStrategy(ABC):
         ``management_profiles`` dict; None = legacy engine default."""
         return resolve_management_profile(self.config, setup_id)
 
+    def seed_rolling_state(self, bars: list[tuple[int, float]]) -> None:
+        """Warm a strategy's rolling state from historical bar closes.
+
+        Called by the TA agent at init with HTF backfill data so stateful
+        strategies (e.g. EWMAC) reach their warmup bar count immediately rather
+        than accruing bars live over months. No signal is emitted here.
+
+        Default is a no-op; stateful subclasses override.
+
+        Args:
+            bars: (open_ts_ms, close) pairs from the closed-candle sorted set,
+                  in any order (implementations sort internally).
+        """
+
     @abstractmethod
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate a feature snapshot and return a Signal or None.

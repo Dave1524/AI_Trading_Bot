@@ -128,6 +128,19 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 - Frontend tests are co-located (plugin default) — run via `npm run test:ui` from repo root.
 - Fixtures: `fakeredis` for Redis, `tmp_path` for SQLite, stubbed HTTP/WS clients for venues.
 
+## Verification (gate contract)
+
+Deterministic "done = green" gate for this repo. Shared format across my repos
+(`~/.claude/verification-contract.md`); the generic `/implement` + `/finish` read it, and this
+repo's own `.claude/commands/` already enforce it. Targets are listed under `## Testing` above.
+
+- verify:      `make test`        # default gate (unit + integration); HL briefs use `make test-hl`
+- extra-gates: `make lint`        # fast syntax/import check (~1s)
+- pre-merge:   `make test-slow`   # Polymarket e2e — before merge, not every loop
+- smoke:       none               # live health is manual (`/e2e`, `/monitor`)
+- retries:     0                  # trading capital — stop on first red, never auto-retry
+- escalate:    stop and report    # failing command + diagnostic tail to Dave; never commit on red
+
 ## Hyperliquid Stack Operator Notes
 
 - `python scripts/run_hl.py` (no flags) is the decomposed HL stack: `HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent` as daemon threads. There is no other mode; the legacy monolith was retired (Audit #14).
