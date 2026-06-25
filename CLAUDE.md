@@ -11,9 +11,13 @@ Autonomous multi-agent trading system. **Active focus: Hyperliquid.** Polymarket
 
 Shared only: `src/domain/`, `src/redis_layer/`, `src/config/`, `system:data_stale`.
 
+### North Star (the destination — the "why" behind everything)
+
+The horizon everything steers toward is a **"fund-in-a-box"**: a strategy-agnostic execution substrate + a plugin registry of interchangeable strategies + an **AI allocator** (the portfolio manager) deciding which strategies are live and how much capital each gets, under hard risk bounds, with a learning loop that earns the allocator **staged autonomy (manual → advisory → AI-led)**. M0–M3 are shipped and the deterministic allocator is **live** (`src/allocator/`, `hl:allocator:current_config`). Full vision: `Docs/Vision/North-Star-Strategy-Substrate-and-AI-Allocator.md` · [Notion epic](https://app.notion.com/p/37b8d7681ede811ba824ea11bb9088d8). This is the destination, **not** the current build priority — see the keystone below for what gates it.
+
 ### The one priority (keystone)
 
-**Does any strategy have net-positive edge after Hyperliquid fees (~12 bps honest round trip)?** Everything is sequenced behind *"can we measure edge?"* — strategies are no longer trusted on thesis + unit tests + noisy live paper alone; they must clear the **backtest harness** (`src/backtest/`, run via `scripts/run_backtest.py`) **net of fees** first. ~88% of the live book's loss is fees, and the live 1m signal (~+1–2 bps gross) cannot clear the floor. The two pushes that follow from this: (1) re-base setups off 1m onto HTF (15m/1h/4h) where the gross move clears cost, and (2) the **RESEARCH-001 meta-labeling factory** to SKIP trades that can't clear the fee floor. North Star allocator (M4/M5) work waits until an edge is proven.
+**Does any strategy have net-positive edge after Hyperliquid fees (~12 bps honest round trip)?** Everything is sequenced behind *"can we measure edge?"* — strategies are no longer trusted on thesis + unit tests + noisy live paper alone; they must clear the **backtest harness** (`src/backtest/`, run via `scripts/run_backtest.py`) **net of fees** first. ~88% of the live book's loss is fees, and the live 1m signal (~+1–2 bps gross) cannot clear the floor. The two pushes that follow from this: (1) re-base setups off 1m onto HTF (15m/1h/4h) where the gross move clears cost, and (2) the **RESEARCH-001 meta-labeling factory** to SKIP trades that can't clear the fee floor. Edge validation is the **gate that unlocks the next North Star milestones** (M4 AI-advisory allocator → M5 champion/challenger) — we don't hand the allocator a net-negative book. The Now/Next/Later ordering lives in the Notion Roadmap, not here.
 
 ## Track Boundary Rules (HARD — never cross)
 
