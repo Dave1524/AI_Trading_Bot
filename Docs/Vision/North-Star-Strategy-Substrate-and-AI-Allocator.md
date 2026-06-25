@@ -8,6 +8,8 @@
 - [DoopieCash-Method](../Reference/DoopieCash-Method.md) — the first fully-specified strategy plugins (and the first instance of the "management profile" part of the strategy contract).
 - Notion **[Epic] Strategy-Agnostic Substrate + AI Allocator (North Star)** — this doc's **feature planning**: milestones M0–M6 broken out as Features. https://app.notion.com/p/37b8d7681ede811ba824ea11bb9088d8
 - **FinceptTerminal** (reference implementation) — prior art mined for adoptable patterns (§12). Its `alpha_arena` is the reference design for M5 + the autonomy gate.
+- **[RESEARCH-001 — Meta-Labeling Research Factory](../Research_Specs/RESEARCH-001-meta-labeling-research-factory.md)** — a **parallel, gated research track** (NOT an M-milestone) that fixes the signal-quality / edge-vs-cost floor *beneath* the allocator. Its promotion gate (DSR-implied Sharpe>1 @95% / Profit Factor≥1.3 / Monte-Carlo ruin≤1%) is the concrete out-of-sample threshold M5's champion/challenger inherits; its meta-labeler raises the signal quality M4 allocates over. Stays in `variant=bt_*` (research-only) until it clears that gate.
+- **Harmonized sprint backlog (Notion)** — the single EPIC→FEATURE→STORY plan + a tagged Issues/Tech-Debt lane lives in the Notion **Task Inbox** (`Project = AI Trading Bot`), sequenced as sprints **DEV-A…DEV-F** (Foundation → Meta-Labelling → Position Sizing → Robustness → Shadow Live → Completion) with `Execution Gate` / `Track` / `Blocked By` properties. This doc is the *vision*; that backlog is the *execution order*.
 
 ---
 
@@ -126,13 +128,17 @@ Autonomy advances only as the evidence layer beneath it lands. Aligned to the Gu
 | **M1** | **Strategy contract + registry** — formalize the plugin seam; migrate the existing strategies onto it; add one book plugin (V-Vorm) | "Add a strategy = register a plugin" becomes true | — |
 | **M2** | **Attribution + scorecard** — wire HL per-setup expectancy into the 4-pillar scorecard + dashboard | The allocator gets something to reason *from*; you can see per-strategy edge | Gulli AGT-09 (MetaLearner regime) |
 | **M3** | **Deterministic allocator** — regime/metrics → active set + capital weights, rules-first; **portfolio risk** (total heat, correlation) | A real portfolio, safely, with no AI yet | Gulli **AGT-07** (done right) |
-| **M4** | **AI-advisory allocator** — LLM proposes allocation changes off-path; you approve; rationale logged; champion/challenger infra | Autonomy step 2; track record begins | Gulli AGT-08 (Narrative RAG), Sprint 5 off-path AI |
-| **M5** | **Champion/challenger automation** — challengers at min size; promotion on out-of-sample edge | "Did it help?" becomes falsifiable and automatic | Gulli Sprint 4 (champion/challenger) |
-| **M6** | **AI-led allocation (gated)** — allocator runs autonomously within hard bounds; human override always present | Autonomy step 3; the North Star operating mode | — |
+| **M4** ⚠ | **AI-advisory allocator** — LLM proposes allocation changes off-path; you approve; rationale logged; champion/challenger infra | Autonomy step 2; track record begins | Gulli AGT-08 (Narrative RAG), Sprint 5 off-path AI |
+| **M5** ⚠ | **Champion/challenger automation** — challengers at min size; promotion on out-of-sample edge (**inherits the RESEARCH-001 gate**) | "Did it help?" becomes falsifiable and automatic | Gulli Sprint 4 (champion/challenger) |
+| **M6** ⚠ | **AI-led allocation (gated)** — allocator runs autonomously within hard bounds; human override always present | Autonomy step 3; the North Star operating mode | — |
+
+⚠ **M4–M6 are not yet decomposed** — `needs-quant` (see the §9 status note + the quant-lead prompt). They are *Parked* in the Notion backlog until their acceptance criteria are set.
 
 Cross-cutting, in parallel as prioritized: **venue unification** (Unified-Agents-Roadmap) and **cloud deploy / live-learning readiness** (Gulli Sprint 4).
 
-**Recommended immediate step: M0** — it's the highest ROI, smallest blast radius, benefits the strategies you already run, and its hooks are already stubbed in the executor.
+> **Status (2026-06-25): M0–M3 are SHIPPED** (exit mechanics, strategy registry, attribution scorecard, deterministic allocator — all live on the VPS). **M4–M6 are intentionally NOT yet decomposed into stories** — they are flagged *needs-quant* in the backlog: the HITL approval-queue schema, what the advisory LLM emits (allocation-config schema), the champion/challenger promotion thresholds, and the AI-led hard bounds are open questions for the quant lead before they become real Features.
+>
+> **Current focus is the parallel `RESEARCH-001` research factory** — with M0–M3 shipped, the binding constraint is signal edge vs. cost, attacked off the live path in `bt_*`. Sprints **DEV-A…DEV-F** in the Notion backlog sequence it; **M4/M5 do not start until the research factory has produced a gate-passing config** (M5 inherits its DSR/PF/ruin gate, M4 allocates over its meta-labeled signal).
 
 **Reference designs & adopted patterns** (from the FinceptTerminal review, 2026-06-10 — see §12): much of the off-critical-path half of this roadmap already has a worked reference implementation to adapt rather than invent.
 
