@@ -1,0 +1,18 @@
+# RESEARCH-001 — research-only dependencies (HARD boundary, spec §9).
+#
+# These are the ML / columnar-store toolchain for the meta-labeling research factory.
+# They are deliberately SEPARATE from the live runtime:
+#   - NOT listed in requirements.txt and NOT installed into the live bot/engine image.
+#   - off the low-latency execution path — used only by src/research/ and its tests.
+#
+# Phase 0 (S0 conditioning + the feature/parity contract) imports NONE of these — it runs
+# on stdlib + domain + features under the existing test env. They are forward-declared here
+# as the package's declared home for the upcoming phases:
+#   - Spike / S3 (meta-labeler):           scikit-learn, lightgbm
+#   - Phase 1 / S1 (dollar+imbalance bars): pandas, pyarrow (parquet/feather bar store)
+#
+# Install (research workstation only):  pip install -r requirements-research.txt
+pandas>=2.0
+pyarrow>=15.0
+scikit-learn>=1.4
+lightgbm>=4.0
