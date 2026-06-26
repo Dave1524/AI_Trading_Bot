@@ -33,7 +33,7 @@ The meta-labeling research stack (`Docs/Research_Specs/RESEARCH-001-meta-labelin
 - **`src/research/` must NEVER be imported by live code** — not `src/agents/`, not `src/executor/`, not `scripts/run_hl.py`. Enforced by an isolation test.
 - **Research deps live in `requirements-research.txt`**, never the live `requirements.txt`. Research/backtest artifacts under `data/research/`; the canonical `data/hl_trading.db` is untouched.
 - **Shared feature library = parity contract.** The live `OnlineFeatureEngine` and the research feature builder both call the same pure `src/features/*` fns — train-serve skew is the #1 prod risk. Any divergence is a failure, not a tolerance to widen.
-- **Promotion gate — the only path out of `bt_*`:** a config reaches the live book ONLY after it clears all three — **DSR-implied Sharpe >1 @95% conf** AND **Profit Factor ≥1.3 (net of 12 bps)** AND **MC trade-shuffle ruin ≤1%** (of breaching the 5% DD circuit breaker). Until then it stays research-only.
+- **Promotion gate — the only path out of `bt_*`:** a config reaches the live book ONLY after it clears all three — **DSR-implied Sharpe >1 @95% conf** AND **Profit Factor ≥1.5 (net of 12 bps)** AND **MC trade-shuffle ruin ≤1%** (of breaching the 5% DD circuit breaker). Until then it stays research-only.
 
 ## Critical Parameters (never hardcode, read from config)
 
@@ -43,7 +43,7 @@ The meta-labeling research stack (`Docs/Research_Specs/RESEARCH-001-meta-labelin
 `llm_daily_spend_caps`: $1.00 per feature {narrative, regime_bias, attribution, filter, default} | `learning_update_interval`: 50 trades | `learning_max_weight_delta`: 0.05
 
 **HL edge gate (the new direction's first-class numbers):**
-`hl_fee_floor`: ~12 bps honest round trip — the bar every strategy's net edge must clear. **Promotion gate** (RESEARCH-001): DSR-implied Sharpe >1 @95% · Profit Factor ≥1.3 net of 12 bps · MC ruin ≤1%.
+`hl_fee_floor`: ~12 bps honest round trip — the bar every strategy's net edge must clear. **Promotion gate** (RESEARCH-001): DSR-implied Sharpe >1 @95% · Profit Factor ≥1.5 net of 12 bps · MC ruin ≤1%.
 
 ## Redis Key Schema
 

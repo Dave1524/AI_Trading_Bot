@@ -106,7 +106,9 @@ CPCV folds + the synthetic ensemble:
 
 1. **DSR-implied Sharpe > 1 at 95% confidence** — Deflated Sharpe Ratio accounting for the
    trial count `N` and the variance of trial Sharpes (Bailey & López de Prado).
-2. **Profit Factor ≥ 1.3** (gross profit / gross loss), net of the 12 bps cost.
+2. **Profit Factor ≥ 1.5** (gross profit / gross loss), net of the 12 bps cost. (Raised from
+   1.3 on 2026-06-26 — Dave-ratified; thin-sample HTF Sharpe variance demands a higher PF to
+   keep DSR honest. The 12 bps cost itself is under separate review — see the SME cost-floor note.)
 3. **Risk of ruin ≤ ε = 1%** — probability of breaching the 5% drawdown circuit breaker,
    estimated by Monte-Carlo trade-shuffling of the OOS trade sequence (and confirmed against
    the GARCH ensemble). Literal 0% is unattainable for a leveraged book; 1% is the bar.
@@ -166,7 +168,7 @@ it is logged here. This is the programmatic form of "record every parameter choi
 | Live net_R reject gate | `k` | reject live if rolling **Paper Net-R < 2.0 × cost** over the last **500 trades** | DEV-E |
 | Min training/promotion sample | — | **3,000 trades** (archive + replay); challenger ≤ **10% notional** | spike / M5 |
 | DSR confidence | — | 95% | fixed |
-| Profit Factor floor | — | 1.3 | fixed |
+| Profit Factor floor | — | **1.5** (raised from 1.3, 2026-06-26) | fixed |
 | Ruin threshold | `ε` | 1% (of breaching 5% DD), verified by MC trade-shuffle | fixed |
 | M6 hard bounds | — | max **5×** leverage (account-wide); max daily turnover **3.0×** notional; kill-switch flatten at **5% DD** | M6 |
 
@@ -200,7 +202,7 @@ it is logged here. This is the programmatic form of "record every parameter choi
 | **1 · Sampling** | S1 dollar + imbalance bars; H1 comparison vs time bars | info-bar model beats time-bar model under CPCV |
 | **2 · Sizing + registry** | S4 bet sizing; S7 experiment registry; DSR wired into reports | DSR computable with real `N` |
 | **3 · Robustness** | S5 GARCH ensemble + MC ruin + VPIN gate | full §5 gate evaluable |
-| **4 · Promotion** | first config through the §5 gate → shadow live | DSR>1@95% + PF≥1.3 + ruin≤1% |
+| **4 · Promotion** | first config through the §5 gate → shadow live | DSR>1@95% + PF≥1.5 + ruin≤1% |
 
 ---
 
