@@ -2093,3 +2093,17 @@ Never flips `paper_mode`, never places an order. Refuses unless Story 243 promot
 ### agent startup seams (private — listed for cross-ref)
 - `HLDataPipelineAgent._backfill_htf(symbol: str, now_ms: int) -> None` — seed 1d + 4h (depth 400 ≥ EWMAC slow span 256, retention cap 500). Best-effort per interval; a REST failure for one interval degrades to cold warmup, never halts the pipeline.
 - `HLTAAgent._seed_htf_cursor(symbol: str, interval: str) -> int` — at init, seed `_last_processed_ts_htf[(sym, interval)]` from any HTF snapshot already in Redis (the backfill output). A3 skip-backlog pattern: the replayed history is marked processed so the first live evaluation is the next live HTF close → zero phantom signals.
+
+---
+
+## research/ — RESEARCH-001 Phase 0 (research-only; NEVER imported by live)  [2026-06-26]
+
+HARD boundary (RESEARCH-001 §9): the live tree (`src/` minus `src/research/`, plus `scripts/`) must never import `research`; `src/research/` must not import `contracts`. Enforced by `tests/unit/test_hl_research_isolation.py` (AST walk). Deps live in `requirements-research.txt` (NOT in `requirements.txt`; Phase 0 imports none of them).
+
+### research/clean_candle_source.py — S0 conditioning
+- `condition_events(events: Iterable[Candle|L2Book|OI|Trade]) -> Iterator[...]` — collapse same-`exchange_ts` candle records per `(market, timeframe)` to **last-wins** (the WS in-progress flood); `Trade`/`L2Book`/`OI` pass through untouched; ascending-ts order preserved. Pure; stdlib + `domain` only. Collapses **consecutive** same-key candle runs (contiguity holds for `ReplayRunner` output).
+- `CleanCandleSource(source)` — `.events() -> Iterator` = `condition_events(source.events())`; a drop-in `BacktestDataSource`-shaped adapter (wrap `ArchiveDataSource` for `PipelineBacktester`).
+
+### research/feature_builder.py — feature/parity contract
+- `PARITY_FEATURE_KEYS: tuple[str, ...]` — the 27 shared keys the builder computes AND the live engine publishes for a 1m bar (1m TA + microstructure + macro). HTF (5m/15m+) keys out of Phase-0 scope.
+- `ResearchFeatureBuilder(*, range_window_bars=1440, range_min_bars=60, volume_sma_window=20)` — `.build(events: Iterable) -> list[dict]` returns one snapshot per **1m bar close**, in order, computed via the same `features.ta`/`features.microstructure`/`features.range_levels` primitives the live `OnlineFeatureEngine` uses (NOT by driving the engine — so it generalizes to S1 dollar/imbalance bars). Microstructure (L2Book) + macro (OI) events update per-symbol state, reflected in the next bar-close snapshot. No Redis. Proven **bit-identical** (exact `==`) to `OnlineFeatureEngine.get_snapshot` over `PARITY_FEATURE_KEYS` by `tests/unit/test_hl_research_feature_parity.py`. Assumes a deduped stream — compose `condition_events(...)` upstream.

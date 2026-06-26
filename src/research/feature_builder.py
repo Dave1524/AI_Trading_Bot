@@ -1,0 +1,185 @@
+"""Research feature builder — RESEARCH-001 Phase 0 parity contract.
+
+Research-only (§9). Computes per-1m-bar feature snapshots by calling the SAME pure
+primitives the live ``OnlineFeatureEngine`` uses (``features.ta`` /
+``features.microstructure`` / ``features.range_levels``), so a feature matrix built here
+is serve-identical to what the live engine publishes — the train-serve-skew guard proven
+by ``tests/unit/test_hl_research_feature_parity.py``.
+
+Why a separate builder instead of driving the live engine: later phases (S1) run this
+same builder on dollar / trade-imbalance bars, which the 1m-hardwired engine cannot
+consume. Phase 0 is the 1m time-bar baseline; HTF (5m/15m+) aggregation parity is a
+Phase-1 follow-up. Input is assumed deduped — compose ``condition_events(...)`` upstream.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from domain.events import OI, Candle, L2Book
+from domain.types import Timeframe
+from features.microstructure import depth_at_bps, l2_imbalance, ofi, spread_bps
+from features.range_levels import (
+    RANGE_MIN_BARS_DEFAULT,
+    RANGE_WINDOW_BARS_DEFAULT,
+    RangeLevels,
+    RollingRangeLevels,
+)
+from features.ta import (
+    StreamingADX,
+    StreamingATR,
+    StreamingBBands,
+    StreamingEMA,
+    StreamingSMA,
+    StreamingVWAP,
+)
+from market_data.orderbook import OrderBook
+
+# The feature set the builder computes AND the live engine publishes for a 1m bar — the
+# parity contract's shared keys (1m TA + microstructure + macro). HTF (5m/15m+) keys are
+# out of Phase-0 scope.
+PARITY_FEATURE_KEYS: tuple[str, ...] = (
+    "atr_1m", "ema9_1m", "ema20_1m", "ema21_1m", "vwap_1m", "adx_1m",
+    "bb_upper_1m", "bb_mid_1m", "bb_lower_1m",
+    "volume_1m", "rel_volume_1m",
+    "range_high", "range_low", "range_mid", "range_key_upper", "range_key_lower",
+    "range_span_bps", "range_pct",
+    "spread_bps", "l2_imbalance", "ofi", "depth_bid_50bps", "depth_ask_50bps",
+    "funding_rate", "open_interest", "mark_px", "oracle_px",
+)
+
+
+class ResearchFeatureBuilder:
+    """Batch feature builder mirroring the live engine's 1m bar-close path (no Redis).
+
+    ``build`` returns one snapshot per 1m bar close, in order. Microstructure (L2Book) and
+    macro (OI) events update per-symbol state and are reflected in the next bar-close
+    snapshot — identical to ``OnlineFeatureEngine.get_snapshot`` over the shared keys.
+    """
+
+    def __init__(
+        self,
+        *,
+        range_window_bars: int = RANGE_WINDOW_BARS_DEFAULT,
+        range_min_bars: int = RANGE_MIN_BARS_DEFAULT,
+        volume_sma_window: int = 20,
+    ) -> None:
+        self._range_window_bars = range_window_bars
+        self._range_min_bars = range_min_bars
+        self._volume_sma_window = volume_sma_window
+        self._ta: dict[str, dict] = {}
+        self._book: dict[str, OrderBook] = {}
+        self._prev_close: dict[str, float] = {}
+        self._ta_vals: dict[str, dict] = {}
+        self._micro: dict[str, dict] = {}
+        self._macro: dict[str, dict] = {}
+
+    def build(self, events: Iterable[object]) -> list[dict]:
+        """Process a CLEAN (deduped) event stream; return per-1m-bar-close snapshots."""
+        snapshots: list[dict] = []
+        for event in events:
+            if isinstance(event, Candle):
+                snapshot = self._on_candle(event)
+                if snapshot is not None:
+                    snapshots.append(snapshot)
+            elif isinstance(event, L2Book):
+                self._on_l2book(event)
+            elif isinstance(event, OI):
+                self._on_oi(event)
+        return snapshots
+
+    def _on_candle(self, event: Candle) -> dict | None:
+        if event.timeframe != Timeframe.M1:
+            return None
+        symbol = event.market
+        ta = self._get_ta(symbol)
+        vals = self._compute_ta_vals(ta, event, self._prev_close.get(symbol))
+        self._prev_close[symbol] = event.close
+        self._ta_vals.setdefault(symbol, {}).update(vals)
+        return self._snapshot(symbol)
+
+    def _compute_ta_vals(self, ta: dict, event: Candle, prev_close: float | None) -> dict:
+        """One value per 1m feature — each indicator advanced exactly once (engine parity)."""
+        bb = ta["bb"].update(event.close)
+        sma = ta["vol_sma"].update(event.volume)
+        vals: dict = {
+            "atr_1m": ta["atr"].update(event.high, event.low, prev_close),
+            "ema9_1m": ta["ema9"].update(event.close),
+            "ema20_1m": ta["ema20"].update(event.close),
+            "ema21_1m": ta["ema21"].update(event.close),
+            "vwap_1m": ta["vwap"].update(event.close, event.volume),
+            "adx_1m": ta["adx"].update(event.high, event.low, prev_close),
+            "bb_upper_1m": bb[0] if bb is not None else None,
+            "bb_mid_1m": bb[1] if bb is not None else None,
+            "bb_lower_1m": bb[2] if bb is not None else None,
+            "volume_1m": event.volume,
+            "rel_volume_1m": (event.volume / sma) if sma else None,
+        }
+        vals.update(self._range_vals(ta["range"].update(event.high, event.low), event.close))
+        return vals
+
+    @staticmethod
+    def _range_vals(levels: RangeLevels | None, close: float) -> dict:
+        if levels is None:
+            return {}
+        return {
+            "range_high": levels.high,
+            "range_low": levels.low,
+            "range_mid": levels.mid,
+            "range_key_upper": levels.key_upper,
+            "range_key_lower": levels.key_lower,
+            "range_span_bps": levels.span_bps,
+            "range_pct": levels.pct(close),
+        }
+
+    def _on_l2book(self, event: L2Book) -> None:
+        symbol = event.market
+        book = self._book.setdefault(symbol, OrderBook())
+        book.update(event)
+        bid = book.best_bid()
+        ask = book.best_ask()
+        if bid is None or ask is None:
+            return
+        mid = (bid + ask) / 2.0
+        self._micro[symbol] = {
+            "spread_bps": spread_bps(bid, ask),
+            "l2_imbalance": l2_imbalance(book.bids, book.asks),
+            "ofi": ofi(book.prev_bids, book.prev_asks, book.bids, book.asks),
+            "depth_bid_50bps": depth_at_bps(book.bids, mid, 50.0),
+            "depth_ask_50bps": depth_at_bps(book.asks, mid, 50.0),
+        }
+
+    def _on_oi(self, event: OI) -> None:
+        self._macro.setdefault(event.market, {}).update(
+            {
+                "funding_rate": event.funding_rate,
+                "open_interest": event.open_interest,
+                "mark_px": event.mark_px,
+                "oracle_px": event.oracle_px,
+            }
+        )
+
+    def _get_ta(self, symbol: str) -> dict:
+        """The 1m indicator set — identical to ``OnlineFeatureEngine._get_ta`` for 1m."""
+        if symbol not in self._ta:
+            self._ta[symbol] = {
+                "atr": StreamingATR(14),
+                "ema9": StreamingEMA(9),
+                "ema20": StreamingEMA(20),
+                "ema21": StreamingEMA(21),
+                "vwap": StreamingVWAP(),
+                "adx": StreamingADX(14),
+                "bb": StreamingBBands(20),
+                "vol_sma": StreamingSMA(self._volume_sma_window),
+                "range": RollingRangeLevels(self._range_window_bars, self._range_min_bars),
+            }
+        return self._ta[symbol]
+
+    def _snapshot(self, symbol: str) -> dict:
+        """Merge TA + micro + macro over a None base — mirrors engine ``get_snapshot``."""
+        snapshot: dict = dict.fromkeys(PARITY_FEATURE_KEYS)
+        snapshot["symbol"] = symbol
+        snapshot.update(self._ta_vals.get(symbol, {}))
+        snapshot.update(self._micro.get(symbol, {}))
+        snapshot.update(self._macro.get(symbol, {}))
+        return snapshot
