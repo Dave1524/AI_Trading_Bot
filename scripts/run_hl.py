@@ -358,7 +358,7 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     from agents.hl_executor_agent import HLExecutorAgent
     from agents.hl_risk_agent import HLRiskAgent
     from agents.hl_ta_agent import HLTAAgent
-    from agents.regime_classifier_agent import RegimeClassifierAgent
+    from agents.hl_regime_classifier_agent import RegimeClassifierAgent
 
     global_cfg = load_config()
 

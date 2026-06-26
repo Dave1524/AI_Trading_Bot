@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
-from agents.regime_classifier_agent import RegimeClassifierAgent
+from agents.hl_regime_classifier_agent import RegimeClassifierAgent
 from config.loader import load_config
 from config.schema import RedisConfig
 from redis_layer.client import RedisClient
@@ -194,7 +194,7 @@ def test_track_boundary_no_contracts_import():
         Path(__file__).resolve().parents[2]
         / "src"
         / "agents"
-        / "regime_classifier_agent.py"
+        / "hl_regime_classifier_agent.py"
     )
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
