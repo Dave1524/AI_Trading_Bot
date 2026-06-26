@@ -1,32 +1,32 @@
 # PM Roadmap State
-**Updated:** 2026-06-26T00:00 (first seed — pm-handoff dry-run)  **By:** pm-handoff (/ship)
-**Last shipped:** pm-loop-phase1-handoff (tooling, this run) · trading HEAD at `e821086`
-**Keystone check:** yes — the ranked Next (RESEARCH-001 Phase 0 + HTF calibration) directly advances the edge-validation gate. At-risk: Notion still files the harness epic as "M5.2, last" though the NOW section corrects it — the underlying epic ordering may lag the page.
+**Updated:** 2026-06-26T10:00 (post-/ship RESEARCH-001 Phase 0)  **By:** pm-handoff (/ship)
+**Last shipped:** research-factory-phase0-data-conditioning-parity — **commit PENDING** (uncommitted in worktree `cranky-mayer-4c0aa3`; `/ship` leaves the commit to Dave) · trading master HEAD still at `97961f9`
+**Keystone check:** yes — Phase 0 lands the parity-proven feature foundation (train-serve skew = #1 prod risk); the ranked Next (DEV-B: net-of-fee labels → meta-labeler) is the **direct H2 test** of whether meta-labeling lifts net-of-fee expectancy. This IS the edge gate, not a detour.
 
 ## Now (active — at most 1–2)
-- **RESEARCH-001 — meta-labeling research factory** — *ratification just landed; no story mid-implementation*
-  - source: [Roadmap NOW](https://app.notion.com/p/3878d7681ede81b7aa79dec7bc34765b) · `Docs/Research_Specs/RESEARCH-001-meta-labeling-research-factory.md` · status: spec ratified, Phase 0 not started
-  - rationale: spec + PF≥1.5 promotion bar + K-trial pre-registration all committed (`7291846`, `e821086`); Track-A data unlock shipped (`1c8792d`). The next concrete build is Phase 0.
+- **RESEARCH-001 — DEV-B Meta-Labelling** — *Phase 0 (DEV-A Foundation) just shipped; DEV-B is the active batch*
+  - source: [Roadmap NOW→NEXT](https://app.notion.com/p/3878d7681ede81b7aa79dec7bc34765b) · [RESEARCH-001 epic](https://app.notion.com/p/38a8d7681ede81b3b491e8a245b5f16e) · `Docs/Research_Specs/RESEARCH-001-meta-labeling-research-factory.md` §10 (Spike row)
+  - rationale: Phase 0 gives clean S0 events + bit-identical research features. DEV-B generates the net-of-fee labeled dataset and trains the price-feature meta-labeler under CPCV → tests H2.
 
 ## Next (ranked queue)
 | # | spec / slug | title | priority | depends-on | blocks | edge-gate? | one-line rationale |
 |---|-------------|-------|----------|------------|--------|-----------|--------------------|
-| 1 | RESEARCH-001 Phase 0 | Scaffold `src/research/` + shared-feature parity contract + isolation test | NOW (ratified direction) | — (spec ratified, Track-A data shipped) | all later RESEARCH-001 phases (spike → labeling → promotion) | n-a (infra *for* the gate) | Foundation of the factory; the CLAUDE.md research-isolation boundary only comes into force once this lands. Clean, unblocked next step. |
-| 2 | hl-htf-calibration | Interval-aware threshold calibration so HTF results are trustworthy | NEXT (A) | partial — interval-aware stop/cost-floor already landed (`2026-06-22-fix-hl-interval-aware-stop-cost-floor`) | trustworthy HTF re-base numbers | needs-backtest | Notion flags as "blocker for trustworthy results"; reconcile what already shipped before treating as fully blocking |
-| 3 | hl-htf-rebase-setups | Lift structural setups off 1m onto 15m/1h/4h | NEXT (A) | #2 calibration | fee-surviving edge candidates | needs-backtest | cheapest path to a fee-surviving edge (gross move clears 12 bps) |
-| 4 | hl-funding-carry-go | Re-validate dormant Funding Carry on Track-A funding archive | NEXT (B) | Track-A Phase B funding archive | enable the dormant carry plugin | needs-backtest | plugin ships dormant with cost geometry; flip on a recorded GO |
-| 5 | hl-prune-live-book | Retire setups that don't survive fees at any timeframe | NEXT | edge verdicts from #2/#3 | cleaner net book | needs-backtest | depends on harness verdicts existing |
+| 1 | research-001-track-a-label-generation | S2 net-of-fee triple-barrier labels on `hl_trend_continuation` via Track-A replay → ≥3–5k labeled trades | NEXT (DEV-B) | Phase 0 (**pending commit**) + Track-A replay (`1c8792d` ✓) | the meta-labeler spike (#2) | n-a (data infra *for* the gate) | Build-logic-first half of DEV-B: the meta-labeler can't train without the labeled matrix. Smallest concrete next build; reuses S0 + parity features. |
+| 2 | research-001-spike-meta-label-veto | Price-feature meta-labeler under CPCV; net-of-fee veto on `hl_trend_continuation` | NEXT (DEV-B) | #1 labeled dataset | DEV-C sizing/registry | needs-CPCV (the H2 test itself) | The keystone test — does the veto lift cost-aware expectancy OOS? Reject H2 if not. |
+| 3 | research-001-dev-c-sizing-registry | S4 López de Prado bet sizing + experiment registry + DSR wired into reports | LATER | DEV-B | DEV-D robustness; real DSR `N` | needs-backtest | DSR's `N` is a guess without the append-only trial ledger. |
+| 4 | research-001-dev-d-robustness | GARCH(1,1) ensemble + MC trade-shuffle ruin + VPIN toxicity gate | LATER | DEV-C | the full §5 promotion gate | needs-backtest | Makes the DSR>1 / PF≥1.5 / ruin≤1% gate evaluable end-to-end. |
+| 5 | research-001-dev-e-shadow-live | First config through the §5 gate → shadow live | LATER | DEV-D + a config that clears the gate | North Star M4 advisory allocator | gate-gated | The only path out of `bt_*`; nothing promotes until DSR>1@95% · PF≥1.5 net · ruin≤1%. |
 
 ## Recently shipped (last 5)
 | date | slug | commit | outcome | unblocked |
 |------|------|--------|---------|-----------|
-| 2026-06-25 | research-001-spec + PF bar + K-trial | `7291846` / `e821086` | ratified meta-labeling direction + PF≥1.5 promotion bar + K-trial pre-reg stub | RESEARCH-001 Phase 0 |
-| 2026-06-25 | track-A archive replay | `1c8792d` | ArchiveDataSource + microstructure-gated preset | gates-ON fidelity measurement; Track-A funding archive path |
-| 2026-06-24 | HTF candle backfill | `9f69901` | warm 1d/4h strategies on startup (403 bars, deployed) | HTF strategies can emit signals |
-| 2026-06-23 | funding feed + carry (dormant) | n/a | funding accounting in pipeline + backtest; dormant carry plugin | carry ready to validate on Track-A |
-| 2026-06-22 | backtest harness Phase 1 | n/a | Yahoo/OHLC validation suite (5 strats × 2 sym × 1d+1h) | the edge-measurement tool itself |
+| 2026-06-26 | research-factory-phase0-data-conditioning-parity | PENDING (worktree) | S0 dedup conditioning + `ResearchFeatureBuilder` bit-identical (`==`) to live engine + isolation guard; 13 tests, 0 live-file edits | DEV-B label generation + meta-labeler spike |
+| 2026-06-26 | pm-loop-phase1-handoff | `97961f9` | shared roadmap state + `pm-handoff` baton skill | a reconciled next-step recommendation each ship |
+| 2026-06-25 | research-001-spec + PF bar + K-trial | `7291846` / `e821086` | ratified meta-labeling direction + PF≥1.5 promotion bar + K-trial pre-reg | RESEARCH-001 Phase 0 |
+| 2026-06-25 | track-A archive replay | `1c8792d` | ArchiveDataSource + microstructure-gated preset | gates-ON fidelity; the label-generation data source |
+| 2026-06-25 | HTF re-basing epic (A1–A2–A3–P–B1–B2) | `69f2530` merge | interval-aware stops + per-tf calibration; GO @1d; EWMAC GO@1d; prune | closes the entire NEXT (A) prong + its calibration backlog |
 
 ## Drift / off-track flags
-- **Notion stale since 2026-06-22.** Track-A replay + RESEARCH-001 spec/PF-bar/K-trial shipped after the last weekly review — the roadmap's "Recently shipped" doesn't list them. Recommend a `/weekly-review` to re-rank Now/Next.
-- **#2 calibration may be partly done.** HTF re-base (A) names "per-timeframe threshold calibration" as a blocker, but `fix-hl-interval-aware-stop-cost-floor` + `fix-hl-timeframe-aware-strategy-params` archived 2026-06-22. Reconcile remaining calibration scope before treating #2 as fully blocking #3.
-- (Both are weekly-review items, not build blockers for #1.)
+- **Phase 0 is uncommitted (build-logic blocker for DEV-B).** `src/research/` lives only in worktree `cranky-mayer-4c0aa3`; trading master HEAD is still `97961f9`. DEV-B #1 imports `src/research/` (S0 + features), so **commit + merge Phase 0 before starting DEV-B** — otherwise the next build starts on a base that lacks the package. Recommend Dave review + commit this ship first.
+- **Prior two drift flags RESOLVED:** Notion re-reviewed 2026-06-26 (no longer stale); the HTF per-timeframe calibration backlog is explicitly CLOSED on the roadmap (epic done 06-25) — no longer a blocker for anything.
+- No keystone drift: DEV-B is the edge gate, correctly ranked into Now.
