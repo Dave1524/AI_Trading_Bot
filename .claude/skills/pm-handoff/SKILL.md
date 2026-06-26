@@ -1,14 +1,15 @@
 ---
 name: pm-handoff
 description: Run at the end of a build chain (after /ship or /finish), or standalone as /pm-handoff.
-  Records what just shipped, re-ranks remaining work by build-logic dependencies, keystone (edge-gate)
-  alignment, and Notion priority, then emits a paste-ready baton for the next piece of work.
+  Records what just shipped, closes the matching Notion Task Inbox tasks, re-ranks remaining work by
+  build-logic dependencies, keystone (edge-gate) alignment, and Notion priority, then emits a
+  paste-ready baton for the next piece of work.
   ADVISORY ONLY — it never starts the next build. The pause where the human picks up the baton is the feature.
 ---
 
 # pm-handoff — the product-manager baton skill
 
-This skill is the **persistence + discovery + handoff** moves of one loop turn (Loop Engineering, 2026).
+This skill is the **discovery + persistence + task-closing + handoff** moves of one loop turn (Loop Engineering, 2026).
 It does NOT verify the code that just shipped — that lives in `/ship`'s gates and the RESEARCH-001 promotion
 gate. Its only "say no" is a **drift flag**: warning when the next-recommended work jumps an unshipped
 dependency or ranks an unvalidated strategy ahead of the work that would edge-validate it.
@@ -37,6 +38,7 @@ Read, in one parallel batch:
 - Last 30 lines of `Docs/DOC-004-Development_Plan.md`.
 - The just-finished brief's **Product Owner Summary → Recommended next action**, if present (in the named brief or `.claude/briefs/current.md`).
 - The Notion roadmap ("AI Trading Bot — Roadmap (Now/Next/Later/Parked)") via Notion MCP `notion-fetch` / `notion-search`. **If the connector is unavailable, note "Notion offline — ranked from local sources only" and proceed. Do NOT fail.**
+- The **Task Inbox** tasks matching the shipped slug — `notion-search` the slug (tasks carry it in their `Notes`, e.g. "Brief: <slug>"). This is the granular feature/sub-task tracking that Step 2.5 closes; it lives in a *different* Notion object (the "Task Inbox" database) than the Roadmap page, which is why early runs left it stale. Connector down → skip; Step 2.5 is failure-safe.
 - The existing `.claude/state/roadmap.md`.
 
 ## Step 2 — PERSISTENCE (rewrite the state file)
@@ -53,6 +55,35 @@ Rewrite `.claude/state/roadmap.md` from the template:
    **below** the harness / research work that would validate it. Never rank an unvalidated strategy into **Now**.
 3. **Notion priority.** Within what is unblocked and keystone-consistent, follow the Notion Now/Next/Later order.
 4. **Tie-break:** smallest scope first (earn the next baton fastest).
+
+## Step 2.5 — CLOSE SHIPPED TASKS (Notion Task Inbox — the loop-closer)
+The Roadmap *page* (Step 1) is prose priority; the granular feature/sub-task tracking lives in a
+**separate Task Inbox database** (the "Task Inbox" data source under "Vantage Point — Operating
+System"). The original skill only *created* forward tasks (Step 3) and never *closed* finished ones —
+that asymmetry is exactly what let completed work pile up as "Planned." Close the loop:
+
+1. `notion-search` the Task Inbox for the shipped brief **slug** — tasks carry it in their `Notes`
+   (e.g. "Brief: research-factory-phase0-data-conditioning-parity") and/or the feature title.
+2. For the matched **Feature** and each of its **Sub-item** tasks (Project = "AI Trading Bot"), set
+   `Status = "Done"` via `notion-update-page` (`command: update_properties`, `{"Status": "Done"}`).
+3. Bump the parent **Epic** to `Status = "In progress"` if it is still "Planned" — **never** mark an
+   Epic "Done" from a single phase; later DEV-sprints remain.
+4. Valid `Status` values (confirm against the data-source schema first): `Planned · Inbox ·
+   In progress · Blocked · Done · Parked`.
+5. **Verify the write landed:** re-`notion-fetch` one updated task and confirm `Status` actually
+   flipped before reporting it closed — writes have appeared to succeed without changing anything.
+
+**Tooling note (do not relearn the hard way):** use `notion-search` + `notion-update-page` only.
+`notion-query-data-sources` (SQL) requires a Notion Business plan and returns HTTP 400 on this
+workspace.
+
+**Failure-safe — never block the handoff over board sync:**
+- Connector down, or no task matches the slug → note `Task Inbox: no match for <slug> — closed nothing`
+  and proceed to Step 3.
+- An ambiguous slug matching **multiple** features → list them, close **none**, flag for the human.
+  Never guess which feature the ship satisfied.
+- This step only ever advances tasks for the slug that just shipped (Feature/Sub-items → Done, Epic →
+  In progress). It never edits unrelated tasks and never deletes anything.
 
 ## Step 3 — HANDOFF (emit the baton)
 For the **#1 ranked Next** item:
@@ -75,6 +106,7 @@ the default stays **propose, don't start.**
 PM handoff — <shipped slug> done (<commit>)
 
 Roadmap state: .claude/state/roadmap.md updated
+Notion Task Inbox: <N> closed for <slug> (feature + sub-items → Done; epic → In progress)  | no match — nothing closed
 
 Recommended next: <spec/slug> — <one-line why>
   Baton:  .claude/briefs/<next-slug>.md (stub)
