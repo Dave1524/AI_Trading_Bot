@@ -426,3 +426,14 @@ internal infrastructure, say why it mattered to ship now.]
 [One line: merge after review / open follow-up brief for X / wait on external
 dependency Y / schedule paper smoke test / promote testnet to mainnet / etc.]
 ```
+
+## 8. Handoff baton (non-blocking)
+
+After the Product Owner Summary, invoke the **`pm-handoff` skill**
+(`.claude/skills/pm-handoff/SKILL.md`). It turns the one-line "Recommended next action" above into a
+durable baton: it records this ship in `.claude/state/roadmap.md`, re-ranks the remaining work
+(build-logic → keystone → Notion priority), and prints a paste-ready `/ship <next>` prompt.
+
+**Advisory and non-blocking:** it never starts the next build — it stops at a recommendation you pick up
+(usually in a fresh session). If the skill errors or the Notion connector is offline, note it and finish
+anyway; the commit is already the source of truth.

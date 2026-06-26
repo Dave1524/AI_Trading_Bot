@@ -420,3 +420,16 @@ Ready for review. To commit: review changes, then ask me to commit.
 Note: /ship does NOT auto-commit. The user should review all changes first and
 explicitly request a commit. This is a safety measure — the pipeline may have made
 many changes across many files.
+
+---
+
+## Phase 4: Handoff (non-blocking)
+
+After the ship report (and regardless of whether the user has committed yet), invoke the
+**`pm-handoff` skill** (`.claude/skills/pm-handoff/SKILL.md`). It records what just shipped to
+`.claude/state/roadmap.md`, re-ranks the remaining work (build-logic → keystone → Notion priority),
+and prints a paste-ready baton for the next piece.
+
+This step is **non-blocking and advisory**: it never gates the ship and it **never starts the next
+build** — it stops at a recommendation you choose to pick up (usually in a fresh session). If the skill
+errors or Notion is offline, note it and finish anyway; the ship is already complete.

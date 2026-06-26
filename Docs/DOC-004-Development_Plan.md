@@ -1221,3 +1221,15 @@ Fix: on startup, seed 4h + 1d history (depth 400, ≥ EWMAC slow span + headroom
 - New interfaces: `CandleBackfiller.fetch_interval`, `OnlineFeatureEngine.warmup_htf_bar`, `Timeframe.{H1,H4,D1}` (see `memory/interfaces.md` 2026-06-24)
 - Tests added (`tests/unit/test_hl_htf_backfill.py`): HTF backfill seeds daily history (oldest-first, in-progress bar dropped); EWMAC warm after backfill; zero phantom signals on replay (cursor seeded); failure-safe (REST error/empty → cold warmup, no `system:data_stale`); lower-TF + live-1m path byte-identical (regression). `make test` (3567) + `make lint` GREEN.
 - **Shipped + DEPLOYED to VPS** (commit `9f69901`, merge `ac5e737`; systemd `hl-trading-bot` git pull + restart, no docker rebuild — the standard engine path). Live-verified: `hl:closed_candles:{BTC,ETH}:{1d,4h}` = 403 bars each, `hl:features:{BTC,ETH}:1d:latest` present, `Seeded signal/risk_approved cursor … (skip backlog)` in logs (zero phantom signals), no errors beyond the expected ~30s lock-TTL restart handoff. The HTF epic strategies are now warm — they can emit on the next live 1d/4h close.
+
+### [2026-06-26] — PM Loop Phase 1 (shared roadmap state + `pm-handoff` baton)
+
+Loop-engineering tooling (no `src/` trading code). Builds the **persistence + discovery + handoff** moves of a product-manager loop so a finished build hands off the next priority instead of evaporating. Design basis: *Loop Engineering* (Osmani/Steinberger/Cherny, 2026).
+
+- Spec: N/A (tooling) · Track: Unified
+- Files created: `.claude/state/roadmap.md` (the loop's persistent memory — a reconciliation view above Notion priority + DOC-004 log), `.claude/skills/pm-handoff/SKILL.md` (discovery → persistence → handoff → STOP)
+- Files modified: `.claude/commands/ship.md` (Phase 4 handoff, non-blocking), `.claude/commands/finish.md` (§8 handoff, non-blocking)
+- Ranking rule encoded in the skill: **build-logic (never jump an unshipped dependency) → keystone (an unvalidated strategy ranks below the work that would edge-validate it) → Notion priority → smallest scope.**
+- **Advisory by hard contract:** the skill stops at a recommendation + paste-ready `/ship` prompt; it never starts the next build (Step 4 STOP = the "open door"). Phases 2 (nightly cron, same skill) + 3 (clarify gate) are out of scope by design.
+- Verification: docs/config-only → no test suite (TDD exempt); `make lint` GREEN ×2; real dry-run seeded `roadmap.md` from live git + DOC-004 + Notion (last reviewed 2026-06-22) and recommended **RESEARCH-001 Phase 0** as #1, surfacing two genuine drift flags (Notion stale since 06-22; HTF calibration partly already shipped). `/review` verdict PASS (8/8 ACs).
+- Not committed by `/ship` (presented for review); no VPS deploy (tooling, not engine).
