@@ -54,6 +54,12 @@ the trades that cannot clear the hurdle**.
 A strategy config that cannot reject the null on H2 **and** clear the §5 gate is not
 promotable, regardless of raw backtest P&L.
 
+> **Baseline to beat:** the raw, unfiltered net-of-fee expectancy of each primary strategy
+> (what the H2 veto must lift above 0) is tracked, dated, in
+> [`RESEARCH-001-Track-B-Baselines.md`](RESEARCH-001-Track-B-Baselines.md). BL-0 (2026-06-27):
+> every firing strategy is net-negative per trade after 12 bps; `range_reversion` /
+> `mean_reversion` are the least-negative (most headroom).
+
 ---
 
 ## 3. Architecture — the Research Factory (assembly line)
