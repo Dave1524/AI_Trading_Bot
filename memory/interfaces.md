@@ -2143,3 +2143,27 @@ Research-only (§9); never imported by live. The harness that turns the Track-A 
 
 ### research/generate_labels.py — CLI (NOT in scripts/, per isolation test)
 - `main(argv=None) -> int` — `PYTHONPATH=src python -m research.generate_labels --symbols BTC --start <d0> --end <d1> --data-dir data/raw --out data/research/labels_trackA.jsonl`. Wires `ArchiveDataSource` → `CleanCandleSource` → `LabelGenerator` → `write_jsonl`; prints entries / censored / rows-written / label-balance / a `≥3000` LOCKED-min check. Tests: `tests/unit/test_hl_research_label_generator.py` (14) + `test_hl_research_label_writer.py` (4).
+
+---
+
+## research/ — RESEARCH-001 Track-B: gates-OFF OHLC-API label source  [2026-06-27]
+
+Research-only (§9); never imported by live. Feeds the LOCKED `LabelGenerator` (unchanged) from a low-cost OHLC API so the H2 meta-label test runs locally — no VPS archive, no L2, no OOM. Only the entry **population** changes (gates-OFF superset); the label is the labeler's LOCKED 12 bps regardless of source. `variant=bt_trackB` is the in-row seam; a sidecar `*.manifest.json` records provider/symbol/population so the superset is never mistaken for the as-deployed Track-A set. **Pagination + caching live in `OHLCCandleSource`** (deterministic `MAX_BARS` windows → cacheable key); a provider supplies only venue specifics. Stdlib `urllib` only — no `requests`/SDK, no live `requirements.txt` edit.
+
+### research/ohlc_cache.py
+- `cached_fetch(cache_dir, key, fetch_fn) -> list` — read-through JSON disk cache at `{cache_dir}/{key}.json`; `fetch_fn` runs at most once per key (a hit never re-hits the API). Default cache dir `data/research/cache/`.
+
+### research/ohlc_source.py
+- `OHLCCandleSource(*, provider, symbol, start, end, interval="1m", cache_dir="data/research/cache")` — `.events() -> Iterator[Candle]`. `provider` is a registered name (`"binance"`/`"hl-candle"`) OR an injected provider object (tests). Pages `[start_ms, end_ms)` in `provider.MAX_BARS × interval_ms` windows, caches each window's raw response, maps rows via `provider.to_candle`, dedupes by `exchange_ts`, yields ascending. Half-open: a candle at exactly `end` is excluded. Feeds `LabelGenerator.generate` directly (no S0 conditioning needed — OHLC has no WS flood).
+- `parse_date_ms(date_str) -> int` — `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS` → epoch ms (UTC).
+- `resolve_provider(provider) -> object` — name → module, else passthrough.
+- Provider protocol (duck-typed): `NAME: str`, `MAX_BARS: int`, `interval_ms(interval) -> int`, `symbol_for(logical) -> str`, `fetch_page(venue_symbol, start_ms, end_ms, interval) -> list`, `to_candle(row, symbol, interval) -> Candle`.
+
+### research/binance_provider.py — default Track-B source ($0, no key)
+- `NAME="binance"`, `MAX_BARS=1500`. `symbol_for("BTC")="BTCUSDT"` (idempotent; the USD-M perp pair). `interval_ms`, `to_candle(kline_array, symbol, interval) -> Candle` (12-element Binance array; `openTime` ms, `[8]`=trades; timeframe M1, market=logical coin). `fetch_page(venue_symbol, start_ms, end_ms, interval, *, get=_http_get) -> list` (public **USD-M futures** `GET https://fapi.binance.com/fapi/v1/klines`, no key, limit max 1500 — the perp-native HL-BTC proxy, perp-vs-perp not perp-vs-spot; `get` is the injectable network seam). `_http_get(url) -> bytes` is the only network touch.
+
+### research/hl_candle_provider.py — perp-native cross-check ($0)
+- `NAME="hl-candle"`, `MAX_BARS=4500`. `symbol_for("btc")="BTC"` (identity upper). `to_candle(snapshot_dict, symbol, interval) -> Candle` (HL row `{t,o,h,l,c,v,n}`). `fetch_page(venue_symbol, start_ms, end_ms, interval, *, post=_http_post) -> list` (`POST https://api.hyperliquid.xyz/info` candleSnapshot; `post` injectable). Mirrors the backtest `HLDataSource` fetch shape.
+
+### research/generate_labels.py — CLI extended (Track-A archive | Track-B OHLC API)
+- `main(argv=None) -> int` now takes `--source {archive,binance,hl-candle}` (+ `--provider` override, `--cache-dir`). `archive` = unchanged Track-A path (`default_archive_config`, gates ON, `variant=bt_trackA`). `binance`/`hl-candle` = `OHLCCandleSource` → `default_backtest_config` (gates OFF, `require_microstructure_gates=False`) → `variant=bt_trackB`, plus a sidecar `{out}.manifest.json`. Same `≥3000` LOCKED-min summary for both. Tests: `tests/unit/test_hl_research_ohlc_source.py` (12) + `test_hl_research_track_b_generate.py` (6).
