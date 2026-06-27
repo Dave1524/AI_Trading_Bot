@@ -2119,3 +2119,27 @@ Research-only (RESEARCH-001 §4, §8, §9); never imported by live. The S2 label
 - `label_triple_barrier(barrier: TripleBarrier, entry_ts_ms: int, forward_bars: Sequence[Candle], *, round_trip_bps=12.0) -> MetaLabel` — walk forward bars (ascending ts, post-entry) via `resolve_bar_exit`; vertical barrier fires at `max_hold_bars` (exit at that bar's close, `complete=True`). `cost_r = round_trip_bps/1e4 × entry/r_dist`; `gross_r = side_sign × (exit−entry)/r_dist` (LONG clean stop = −1.0 R). Raises `ValueError` for `max_hold_bars<=0` or zero stop distance. Empty `forward_bars` → censored zero-return label (`y=0`, `t1=entry_ts_ms`).
 - `barriers_from_plans(*, entry_px, side: Side, stop_plan, target_plan, max_hold_bars, use_net_target=True) -> TripleBarrier` — reuse bridge from the existing `StopPlan`/`TargetPlan` (reads `stop_px`; `net_target_1_px` when `use_net_target` else `gross_target_1_px`; `target_plan=None` → `target_px=None`). Duck-typed (attribute reads only) — no runtime coupling to features/regime/config.
 - Constants: `TIME_STOP="time_stop"`, `DEFAULT_ROUND_TRIP_BPS=12.0` (LOCKED label/gate cost §4/§8); re-exports `STOP_HIT`/`TARGET_HIT` from the resolver. Tests: `tests/unit/test_hl_research_labeling.py` (15).
+
+---
+
+## research/ — RESEARCH-001 Spike: Track-A net-of-fee label generation (S2 harness)  [2026-06-27]
+
+Research-only (§9); never imported by live. The harness that turns the Track-A archive into the S2 labeled training set: replay `hl_trend_continuation` over the recorded event stream and emit one net-of-fee `LabeledRow` per primary signal. Reuses the live serve path end-to-end (so entry features are the actual serve vector — zero train-serve skew): `OnlineFeatureEngine` → `StrategyAdapter` → `RegimeClassifier` → `compute_stop_plan`(+hint) → `compute_target_plan`(+hint) → `barriers_from_plans` → `label_triple_barrier`. **Every bar is scanned and each entry labeled independently** (overlapping `[t0,t1]` windows kept for CPCV) — the one behavioural difference from the single-position `PipelineBacktester`. No optional veto gate applied (the meta-labeler IS the future veto); an entry is skipped only when the stop/target planner returns None.
+
+> **Feature source = live `OnlineFeatureEngine` snapshot, NOT `ResearchFeatureBuilder`.** The 1m-only builder cannot supply the 5m EMAs (`ema9_5m`/`ema21_5m`) `hl_trend_continuation` gates its direction on; the engine snapshot is the serve vector AND a superset of the parity-proven 1m keys. (Slice-specific; alt-bar phases use the builder.)
+
+### research/label_row.py
+- `LabeledRow(features: dict, y: int, t0_ms, t1_ms, symbol, side: str, setup_id, regime, entry_px, stop_px, target_px: float|None, gross_r, net_r, cost_r, exit_reason, bars_held, complete: bool, variant="bt_trackA")` (frozen) — one S2 training row; `.to_dict() -> dict` is the JSONL schema (18 keys, `features` nested). `DEFAULT_VARIANT="bt_trackA"`.
+
+### research/label_generator.py
+- `LabelGenerator(*, strategy_id: str, config: dict, round_trip_bps=12.0, default_max_hold_bars=60, variant="bt_trackA")` — `.generate(source) -> list[LabeledRow]` (source exposes `events()` yielding `Candle|L2Book|OI`). Two-phase: scan every bar collecting entries (per-symbol fresh `StrategyAdapter` + `RegimeClassifier`; bar-close `mark_px`/`oracle_px` overlay + `updated_ts_ms=exchange_ts`), then label each. Returns all rows incl. censored (writer drops). `bar_seconds` from `config["bar_interval"]`.
+- `max_hold_bars_from_plan(target_plan, bar_seconds: float, default: int) -> int` — vertical barrier in bars = `time_stop_sec / bar_seconds` (≥1); `default` when `time_stop_sec<=0` or interval unknown.
+
+### research/label_writer.py
+- `write_jsonl(rows: Iterable[LabeledRow], path, *, drop_censored=True) -> int` — write one JSON object per line under (auto-created) parent; drops `complete=False` rows by default; returns rows written.
+
+### research/null_redis_ops.py
+- `NullRedisOps()` — no-op `RedisOperations` duck-type for offline `OnlineFeatureEngine` replay (`string_set`/`sorted_set_add`/`sorted_set_remove_range_by_score`/`sorted_set_trim`). Keeps the harness library free of `backtest.simulator`'s pandas dep.
+
+### research/generate_labels.py — CLI (NOT in scripts/, per isolation test)
+- `main(argv=None) -> int` — `PYTHONPATH=src python -m research.generate_labels --symbols BTC --start <d0> --end <d1> --data-dir data/raw --out data/research/labels_trackA.jsonl`. Wires `ArchiveDataSource` → `CleanCandleSource` → `LabelGenerator` → `write_jsonl`; prints entries / censored / rows-written / label-balance / a `≥3000` LOCKED-min check. Tests: `tests/unit/test_hl_research_label_generator.py` (14) + `test_hl_research_label_writer.py` (4).
