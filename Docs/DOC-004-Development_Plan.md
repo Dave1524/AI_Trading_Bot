@@ -1284,3 +1284,17 @@ Loop-engineering tooling (no `src/` trading code). Builds the **persistence + di
 - **Throughput / ≥3k gate (AC4): the CLI prints the `≥3000` check every run; the real months-of-BTC ≥3k figure needs a live network fetch** (deliberately out of CI — "no live network in tests"). Run `PYTHONPATH=src python -m research.generate_labels --source binance --symbols BTC --interval 1m --start <d0> --end <d1> --out data/research/labels_trackB.jsonl` to produce + size the set.
 - Tests added (18): source — ascending candles, 2-window pagination stitch, half-open end, zero-fetch cache-hit on second run, `cached_fetch` read-through; binance + hl `to_candle` mappers, `symbol_for`/`interval_ms`, offline `fetch_page` request/body builders; generate — gates-OFF (no L2/OI) fires `hl_trend_continuation` + emits rows, net-of-12bps (`net_r=gross−cost`, `cost_r>0`, `y=net>0`), row schema == Track-A + `variant=bt_trackB`; CLI `--source binance` e2e (offline, monkeypatched getter) writes JSONL + manifest; default `--source archive`/`bt_trackA` preserved.
 - Gate: `make test-hl` 2186 passed · `make test` 3648 passed, 1 skipped · `make lint` GREEN. `/review` verdict **PASS** (AC1/2/3/5/6/7 PASS, AC4 print PASS / real-figure SKIP, 0 blockers, 0 warnings). Worktree `.venv` symlinked to the main venv. Not committed by `/ship`; no VPS deploy (research-only, off the live path).
+
+### [2026-06-27] — RESEARCH-001 Track-B BL-0 baseline captured (the anchor)
+
+First live exercise of the Track-B feed + a durable, dated performance anchor. Ran the merged
+harness (`615a04d`) against the **live Binance USD-M perp feed** (`fapi.binance.com`, no key,
+4 months BTC 1m, 2024-09-01→2025-01-01) over **all 9 registered strategies**, gates-OFF,
+net of the LOCKED 12 bps. Result: **every firing strategy is net-negative per trade after fees**
+(expectancy −0.047 … −0.148 R; `range_reversion`/`mean_reversion` least-negative) — the
+win-rate-vs-cost pathology quantified on real data, and the baseline the H2 meta-labeler must beat.
+
+- Files created: `Docs/Research_Specs/RESEARCH-001-Track-B-Baselines.md` (BL-0 table + LOCKED methodology + reproduce command + append rule)
+- Files modified: `Docs/Research_Specs/RESEARCH-001-meta-labeling-research-factory.md` (H2 section → pointer to the baselines doc)
+- Evidence: full Track-B path verified end-to-end on live data (118 paged windows → 25 MB disk cache → re-runs offline; 0 tracked-file changes from the run; `data/hl_trading.db` untouched; JSONL artifacts under gitignored `data/research/`). `hl_funding_carry`/`hl_ewmac`/`hl_breakout` correctly emit 0 entries on OHLC (no funding / HTF-only / dormant gate).
+- Anchor rule: re-run the harness with the LOCKED methodology after each meta-label/sizing/robustness change and append a dated `BL-N` row; **anchor metric = mean net-R per trade**; H2 succeeds when a net-of-fee veto lifts at least one `net_r(exp)` above 0 on held-out CPCV data.
