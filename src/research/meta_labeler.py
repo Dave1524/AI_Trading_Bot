@@ -25,7 +25,7 @@ _SIGMOID_CLIP = 60.0  # |z| beyond this saturates exp() — clip for numerical s
 class MetaLabeler:
     """A standardise-then-logistic-regression classifier over the price feature matrix."""
 
-    def __init__(self, *, l2: float = 1.0, lr: float = 0.1, n_iter: int = 500) -> None:
+    def __init__(self, *, l2: float = 1.0, lr: float = 0.1, n_iter: int = 200) -> None:
         self._l2 = float(l2)
         self._lr = float(lr)
         self._n_iter = int(n_iter)
