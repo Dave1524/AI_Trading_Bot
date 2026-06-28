@@ -2179,3 +2179,28 @@ Research-only (§9); stdlib-only (`math`, `itertools`, `dataclasses`) — never 
 - `num_paths(n_groups, k) -> int` — `math.comb`; LOCKED `num_paths(16, 8) == 12_870`.
 - `embargo_ms_from_horizon(vertical_barrier_ms) -> int` — `round(1.1 × vertical_barrier_ms)`.
 - `cpcv_splits(windows: Sequence[tuple[int,int]], *, n_groups=16, k=8, embargo_ms=0) -> Iterator[CPCVFold]` — lazy generator over every `C(n_groups,k)` fold. Splits into contiguous time-ordered groups (ascending `t0`, sizes differ ≤1), **purges** train samples whose window overlaps a test-group envelope span, **embargoes** (forward-only) train samples whose `t0` falls in `(block_end_t1, block_end_t1 + embargo_ms]` after each contiguous test block. Raises `ValueError` for `n_groups<2`, `k∉[1,n_groups)`, `n_groups>len(windows)`, empty `windows`. Tests: `tests/unit/test_hl_research_cpcv.py` (19).
+
+---
+
+## RESEARCH-001 Spike — Meta-Label Veto Model (S3)  [2026-06-28]
+
+Research-only (§9); never imported by live, no `contracts`. The secondary (meta-labeling) model + its CPCV out-of-sample evaluation + the H2 net-of-fee veto report. Gate-available deps only — `numpy` (live dep) in `meta_labeler.py`, stdlib everywhere else; **no sklearn/lightgbm** (research-only, absent from the gate venv — the §8 deviation, documented). Consumes the labeled JSONL the Track-A/B `generate_labels` CLI emits and the `cpcv_splits` leakage guard.
+
+### research/meta_features.py — price-derivable feature vectorizer
+- `META_FEATURE_NAMES: tuple[str, ...]` — the ordered 11-column contract: `trend_close_ema9_atr`, `trend_close_ema20_atr`, `trend_ema9_ema20_atr`, `trend_close_vwap_atr`, `adx`, `bb_pctb`, `bb_width_atr`, `atr_pct`, `rel_volume`, `range_pct`, `range_span_bps`.
+- `vectorize_row(row: LabeledRow) -> list[float]` — maps the entry-time serve snapshot to the ordered vector. **Price-derivable only** (§6 — microstructure `l2_imbalance`/`ofi`/`spread_bps`/`depth_*` + macro `funding_rate`/`open_interest` EXCLUDED so the GARCH ensemble stays valid). **Stationary / scale-free** (ATR-distance ratios, %B, ATR%, rel-volume, range position — never raw price levels). `trend_*` features oriented by `side` (positive = price action in the trade's favour). Any missing/None or ~zero denominator → neutral `0.0`; output always finite. Keys match `feature_builder.PARITY_FEATURE_KEYS` (consumes the real serve snapshot unchanged). Pure stdlib (`math`). Tests: `tests/unit/test_hl_research_meta_features.py` (8).
+
+### research/meta_labeler.py — logistic-regression meta-labeler (the only numpy consumer)
+- `MetaLabeler(*, l2=1.0, lr=0.1, n_iter=500)` · `.fit(X, y) -> Self` · `.predict_proba(X) -> list[float]` — learns `P(y=1)` (primary signal clears 12 bps net) from the price feature matrix. Standardises on the **train** split only (no test leakage), deterministic (zero-init full-batch GD, fixed iters), `predict_proba ∈ [0,1]`. A single-class (or empty) train fold falls back to the class prior — no crash/NaN. Constant-feature column std-guarded. Behind a `fit`/`predict_proba` seam a lightgbm/GBM model drops into on a research workstation later (Phase 1). Tests: `tests/unit/test_hl_research_meta_labeler.py` (6).
+
+### research/label_reader.py — JSONL dataset reader (inverse of label_writer)
+- `read_jsonl(path: str | Path) -> list[LabeledRow]` — rehydrates one `LabeledRow` per non-blank line (`LabeledRow(**json.loads(line))`); faithful round-trip of `write_jsonl` (writer already dropped censored rows). Stdlib `json` only. Tests: `tests/unit/test_hl_research_label_reader.py` (3).
+
+### research/meta_label_eval.py — CPCV OOS evaluation + H2 veto report
+- `DEFAULT_P_MIN = 0.55` — LOCKED §8 veto confidence floor.
+- `cpcv_oos_proba(rows, *, n_groups=16, k=8, embargo_ms=None, model_factory=MetaLabeler) -> list[float | None]` — for every `C(n_groups,k)` fold, fit a fresh model on the purged+embargoed train rows and predict the held-out test rows; averages each row's probability over the folds that test it → one strictly OOS `P(y=1)` per row (`None` if no fold can train it). Purge+embargo come entirely from `research.cpcv` (no leakage); `embargo_ms` defaults to `1.1 ×` the widest label horizon. `model_factory` is the zero-arg model constructor (GBM swap-point).
+- `@dataclass(frozen=True) VetoReport(p_min, n_total, n_taken, n_vetoed, baseline_expectancy, veto_expectancy, lift, win_rate_baseline, win_rate_veto)` · `.h2_supported -> bool` (`lift > 0`) · `.to_dict() -> dict` (adds `h2_supported`).
+- `veto_report(rows, oos_proba, *, p_min=0.55) -> VetoReport` — applies the `p_min` veto (`P ≤ p_min` → size 0) to the OOS probabilities and compares net-of-fee `E[net_r]` baseline vs taken; rows with `None` proba are excluded. Tests: `tests/unit/test_hl_research_meta_label_eval.py` (8).
+
+### research/evaluate_meta_label.py — CLI (under src/research/, NOT scripts/ — §9 isolation)
+- `main(argv=None) -> int` — `python -m research.evaluate_meta_label --labels <jsonl> [--n-groups 16 --k 8 --p-min 0.55 --out <json>]`. Reads the labeled JSONL, runs `cpcv_oos_proba` → `veto_report`, prints the H2 summary and writes the JSON report under `data/research/`. Guards `len(rows) < n_groups` (returns 1). Canonical `data/hl_trading.db` untouched. Tests: `tests/unit/test_hl_research_evaluate_cli.py` (2).
