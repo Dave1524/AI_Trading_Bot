@@ -81,6 +81,43 @@ is `range_reversion` / `mean_reversion`.
 
 ---
 
+## BL-1 — 2026-06-28 (H2 spike: CPCV meta-label veto on hl_trend_continuation)
+
+First live application of the meta-label veto to a real Track-B feed. Harness at commit `00750cc`
+(PR #30 — meta-labeler + CPCV eval). **Window widened to 2024-06-01 → 2025-01-01 (7 months)**
+to give the CPCV splitter ≥3k signal entries; the LOCKED 4-month BL-0 window yields too few
+taken trades for CPCV. Widening is noted here; later BL rows should re-run BL-0 strategies on
+the same 7-month window for an apples-to-apples delta.
+
+Setup tested: `hl_trend_continuation` (the BL-0 worst performer at −0.131 R/trade; chosen because
+the H2 research question is "can a veto rescue a loss-making strategy?").
+
+| | Baseline (no veto) | Post-veto (p_min=0.55) |
+|---|---|---|
+| N evaluable | 110,737 | 760 taken (0.69%) |
+| win% | 33.9% | 42.6% |
+| **net_r (exp)** | **−0.1281 R** | **+0.0071 R** |
+| lift | — | **+0.1352 R** |
+| H2 | — | **YES** |
+
+CPCV config: `--n-groups 16 --k 8` (LOCKED §8, C(16,8) = 12,870 paths). Report:
+`data/research/meta_label_report_trackB_locked.json`.
+
+**Read:**
+- **H2 supported.** The veto flips `hl_trend_continuation` from −0.128 R to +0.007 R out-of-sample.
+  Lift of +0.135 R is robust: fast pass (C(6,3)) and locked pass (C(16,8)) agree within 0.002 R.
+- **Edge is thin.** +0.007 R barely clears 0; a Track-B YES is *directional* evidence that the
+  veto instrument works — not a promotion signal. Track-A confirmation (#2) on the live-path
+  archive (with L2 microstructure gates ON) is required before any config touches the live book.
+- **Selectivity is extreme.** Only 760 / 110,737 = 0.69% of trades pass p_min=0.55. On a 1m bot
+  firing ~150 signals/day this is ~1 trade/day. Investigate: per-regime p_min sweep and
+  LightGBM cross-check recommended before concluding the threshold is well-calibrated.
+- **Delta vs BL-0:** BL-0 had `hl_trend_continuation` at −0.132 R on 4-month window; BL-1
+  baseline on 7-month window is −0.128 R (comparable). The veto moves it to +0.007 R. First
+  time any strategy clears 0 on held-out data.
+
+---
+
 ## How to add the next dated row
 
 1. Re-run the harness with the **LOCKED methodology above** (same provider/window/interval/cost).
