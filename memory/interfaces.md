@@ -2167,3 +2167,15 @@ Research-only (§9); never imported by live. Feeds the LOCKED `LabelGenerator` (
 
 ### research/generate_labels.py — CLI extended (Track-A archive | Track-B OHLC API)
 - `main(argv=None) -> int` now takes `--source {archive,binance,hl-candle}` (+ `--provider` override, `--cache-dir`). `archive` = unchanged Track-A path (`default_archive_config`, gates ON, `variant=bt_trackA`). `binance`/`hl-candle` = `OHLCCandleSource` → `default_backtest_config` (gates OFF, `require_microstructure_gates=False`) → `variant=bt_trackB`, plus a sidecar `{out}.manifest.json`. Same `≥3000` LOCKED-min summary for both. Tests: `tests/unit/test_hl_research_ohlc_source.py` (12) + `test_hl_research_track_b_generate.py` (6).
+
+---
+
+## research/cpcv.py — Combinatorial Purged Cross-Validation splitter  [2026-06-27]
+
+Research-only (§9); stdlib-only (`math`, `itertools`, `dataclasses`) — never imported by live, no `contracts`/ML deps. The S3 leakage guard the meta-labeler validates under (RESEARCH-001 §6/§8). Pure functions over the `[t0_ms, t1_ms]` label windows the Track-A/B generators emit; returned indices reference the ORIGINAL input order.
+
+- `EMBARGO_MULT = 1.1` — LOCKED §8 embargo factor (`h = 1.1 × vertical-barrier horizon`).
+- `@dataclass(frozen=True) CPCVFold(test_indices: tuple[int,...], train_indices: tuple[int,...], test_groups: tuple[int,...])` — one combinatorial path: a test set + its purged/embargoed training set + the group ids in test.
+- `num_paths(n_groups, k) -> int` — `math.comb`; LOCKED `num_paths(16, 8) == 12_870`.
+- `embargo_ms_from_horizon(vertical_barrier_ms) -> int` — `round(1.1 × vertical_barrier_ms)`.
+- `cpcv_splits(windows: Sequence[tuple[int,int]], *, n_groups=16, k=8, embargo_ms=0) -> Iterator[CPCVFold]` — lazy generator over every `C(n_groups,k)` fold. Splits into contiguous time-ordered groups (ascending `t0`, sizes differ ≤1), **purges** train samples whose window overlaps a test-group envelope span, **embargoes** (forward-only) train samples whose `t0` falls in `(block_end_t1, block_end_t1 + embargo_ms]` after each contiguous test block. Raises `ValueError` for `n_groups<2`, `k∉[1,n_groups)`, `n_groups>len(windows)`, empty `windows`. Tests: `tests/unit/test_hl_research_cpcv.py` (19).
