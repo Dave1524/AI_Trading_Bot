@@ -1,15 +1,14 @@
 """HL fills aggregation — merge SQLite (when present) with Redis paper trade logs.
 
-Owns the process-local HL fills DatabaseManager singleton (lazy, swallows init
-failure -> None) plus the union/merge and performance-rollup logic. Redis hash ->
-fill-row normalization lives in fill_rows.py. The two public entry points return
-typed Pydantic models so the route handlers collapse to one line.
+The DB singleton is owned by dashboard_api.deps.get_hl_db; this module delegates
+to it so both direct callers and Depends(get_hl_db) share the same instance and
+tests can swap via app.dependency_overrides.  Union/merge and performance-rollup
+logic remain here.  Redis hash → fill-row normalization lives in fill_rows.py.
 
 `scan_trade_logs` is the single-SCAN terminal helper (trades for one symbol +
 per-symbol fill counts) used by the terminal snapshot orchestrator.
 
-Dependencies (RedisOperations | None) are injected as parameters; this module
-never imports dashboard_api.deps providers.
+Dependencies (RedisOperations | None) are injected as parameters.
 """
 
 from __future__ import annotations
@@ -24,20 +23,16 @@ from redis_layer.operations import RedisOperations
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
 
-_hl_db_instance: DatabaseManager | None = None
-_hl_db_path: str = "data/hl_trading.db"
-
-
 def get_hl_db() -> DatabaseManager | None:
-    """Return a DatabaseManager for the HL fills DB; returns None if unavailable."""
-    global _hl_db_instance, _hl_db_path
-    try:
-        if _hl_db_instance is None:
-            _hl_db_instance = DatabaseManager(_hl_db_path)
-            hl_fills_repo.initialize(_hl_db_instance)
-        return _hl_db_instance
-    except Exception:
-        return None
+    """Return a DatabaseManager for the HL fills DB; returns None if unavailable.
+
+    Delegates to dashboard_api.deps.get_hl_db (the canonical singleton) so that
+    both direct callers and Depends(get_hl_db) share the same instance and tests
+    can swap it via app.dependency_overrides[deps.get_hl_db].
+    """
+    from dashboard_api.deps import get_hl_db as _deps_get_hl_db
+
+    return _deps_get_hl_db()
 
 
 def _merge_hl_fill_rows(
@@ -190,10 +185,16 @@ def scan_trade_logs(
 
 
 def get_fills(
-    ops: RedisOperations | None, since_ts: int | None, limit: int
+    ops: RedisOperations | None,
+    since_ts: int | None,
+    limit: int,
+    db: DatabaseManager | None,
 ) -> HLFillsResponse:
-    """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper)."""
-    db = get_hl_db()
+    """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper).
+
+    The DB is injected (route uses Depends(get_hl_db)) so tests can null it via
+    app.dependency_overrides; never re-fetch the singleton here.
+    """
     db_rows: list[dict[str, Any]] = []
     if db is not None:
         try:
@@ -209,10 +210,13 @@ def get_fills(
 
 
 def get_fills_summary(
-    ops: RedisOperations | None, since_ts: int | None
+    ops: RedisOperations | None, since_ts: int | None, db: DatabaseManager | None
 ) -> HLFillsSummary:
-    """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
-    db = get_hl_db()
+    """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills).
+
+    The DB is injected (route uses Depends(get_hl_db)) so tests can null it via
+    app.dependency_overrides; never re-fetch the singleton here.
+    """
     db_rows: list[dict[str, Any]] = []
     if db is not None:
         try:

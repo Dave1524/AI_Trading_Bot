@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from dashboard_api.deps import (
     get_clock_ms,
+    get_hl_db,
     get_hl_remote_info,
     get_hl_symbol_source,
     get_redis_ops,
@@ -494,7 +495,7 @@ def test_hl_meta_returns_symbols():
     assert "timeframes" in data
 
 
-def test_hl_fills_includes_redis_when_db_unavailable(redis_ops, monkeypatch):
+def test_hl_fills_includes_redis_when_db_unavailable(redis_ops):
     """Paper fills live in Redis hl:trade_log:* when the API process has no local SQLite DB."""
     redis_ops.hash_set(
         "hl:trade_log:hl_ETH_9",
@@ -512,7 +513,7 @@ def test_hl_fills_includes_redis_when_db_unavailable(redis_ops, monkeypatch):
             "capital_usd": "10000",
         },
     )
-    monkeypatch.setattr("dashboard_api.services.hl.fills.get_hl_db", lambda: None)
+    app.dependency_overrides[get_hl_db] = lambda: None
     _override(ops=redis_ops)
 
     client = TestClient(app)

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -26,6 +25,7 @@ from pydantic import BaseModel
 
 from dashboard_api.deps import (
     get_clock_ms,
+    get_hl_db,
     get_hl_remote_info,
     get_hl_symbol_source,
     get_redis_ops,
@@ -38,6 +38,7 @@ from dashboard_api.models.hl_account_models import (
     HLOpenOrder,
     HLOpenOrdersResponse,
 )
+from dashboard_api.models.hl_daily_analysis_models import HLDailyAnalysisResponse
 from dashboard_api.models.hl_intent_models import (
     HLIntentAck,
     HLIntentHandle,
@@ -45,7 +46,6 @@ from dashboard_api.models.hl_intent_models import (
     HLStopIntentRequest,
     HLTargetIntentRequest,
 )
-from dashboard_api.models.hl_daily_analysis_models import HLDailyAnalysisResponse
 from dashboard_api.models.hl_journal_models import (
     JournalSummary,
     RiskContributionResponse,
@@ -77,6 +77,7 @@ from dashboard_api.services.hl.terminal import DEFAULT_TIMEFRAMES, ensure_symbol
 from domain.manual_intent import ManualIntentAction
 from redis_layer.operations import RedisOperations
 from risk.hl_halt_reset import reset_hl_trading_halt
+from storage.database import DatabaseManager
 
 router = APIRouter()
 
@@ -104,14 +105,12 @@ def get_hl_market_candles(
 ) -> HLCandleResponse:
     normalized = ensure_symbol(symbol, symbols)
     candles = order_book.load_candles(normalized, timeframe, limit, ops, remote)
-    return HLCandleResponse.model_validate(
-        {
-            "symbol": normalized,
-            "timeframe": timeframe,
-            "candles": candles,
-            "count": len(candles),
-            "lastUpdated": now_ms,
-        }
+    return HLCandleResponse(
+        symbol=normalized,
+        timeframe=timeframe,
+        candles=candles,
+        count=len(candles),
+        lastUpdated=now_ms,
     )
 
 
@@ -124,12 +123,10 @@ def get_hl_account(
     now_ms: int = Depends(get_clock_ms),
 ) -> HLAccountResponse:
     snapshot = terminal.build_snapshot(ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
-    return HLAccountResponse.model_validate(
-        {
-            "account": snapshot.account,
-            "position": snapshot.position,
-            "systemStatus": snapshot.systemStatus,
-        }
+    return HLAccountResponse(
+        account=snapshot.account,
+        position=snapshot.position,
+        systemStatus=snapshot.systemStatus,
     )
 
 
@@ -140,7 +137,7 @@ def get_hl_open_orders(
 ) -> HLOpenOrdersResponse:
     normalized = ensure_symbol(symbol, symbols) if symbol else None
     orders = manual_orders.open_orders(normalized)
-    return HLOpenOrdersResponse.model_validate({"orders": orders, "count": len(orders)})
+    return HLOpenOrdersResponse(orders=orders, count=len(orders))
 
 
 @router.get("/hl/event-log", response_model=HLEventLogResponse)
@@ -154,7 +151,7 @@ def get_hl_event_log(
 ) -> HLEventLogResponse:
     snapshot = terminal.build_snapshot(ensure_symbol(symbol, symbols), ops, symbols, remote, now_ms)
     events = snapshot.eventLog[:limit]
-    return HLEventLogResponse.model_validate({"events": events, "count": len(events)})
+    return HLEventLogResponse(events=events, count=len(events))
 
 
 @router.post("/hl/orders", response_model=HLOpenOrder)
@@ -203,13 +200,11 @@ def get_hl_meta(
     symbols: list[str] = Depends(get_hl_symbol_source),
 ) -> HLMetaResponse:
     """Asset metadata: tracked symbols, supported timeframes, config."""
-    return HLMetaResponse.model_validate(
-        {
-            "symbols": list(symbols),
-            "timeframes": list(DEFAULT_TIMEFRAMES),
-            "paperMode": True,
-            "liveModeEnabled": False,
-        }
+    return HLMetaResponse(
+        symbols=list(symbols),
+        timeframes=list(DEFAULT_TIMEFRAMES),
+        paperMode=True,
+        liveModeEnabled=False,
     )
 
 
@@ -218,18 +213,20 @@ def get_hl_fills(
     since_ts: int | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     ops: RedisOperations | None = Depends(get_redis_ops),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> HLFillsResponse:
     """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper)."""
-    return fills.get_fills(ops, since_ts, limit)
+    return fills.get_fills(ops, since_ts, limit, db)
 
 
 @router.get("/hl/fills/summary", response_model=HLFillsSummary)
 def get_hl_fills_summary(
     since_ts: int | None = Query(default=None),
     ops: RedisOperations | None = Depends(get_redis_ops),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> HLFillsSummary:
     """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
-    return fills.get_fills_summary(ops, since_ts)
+    return fills.get_fills_summary(ops, since_ts, db)
 
 
 @router.get("/hl/performance/day", response_model=HLDailyPerformanceResponse)
@@ -245,22 +242,24 @@ def get_hl_daily_performance(
 @router.get("/hl/journal/summary", response_model=JournalSummary)
 def get_hl_journal_summary(
     since_ts: int | None = Query(default=None),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> JournalSummary:
     """Per-setup and per-regime R-expectancy (MAE/MFE) from the SQLite trade journal."""
-    return journal_service.get_summary(fills.get_hl_db(), since_ts)
+    return journal_service.get_summary(db, since_ts)
 
 
 @router.get("/hl/scorecard", response_model=ScorecardResponse)
 def get_hl_scorecard(
     since_ts: int | None = Query(default=None, ge=0),
     variant: str = Query(default="live", pattern=r"^(live|shadow_trail|all)$"),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> ScorecardResponse:
     """4-pillar strategy scorecard per (setup_id, regime) from the SQLite journal.
 
     variant 'live' (paper-execution arm, default) | 'shadow_trail' | 'all'.
     Fail-safe: missing DB or query error -> empty rows, HTTP 200.
     """
-    return scorecard_service.get_scorecard(fills.get_hl_db(), since_ts, variant)
+    return scorecard_service.get_scorecard(db, since_ts, variant)
 
 
 @router.get("/hl/risk-contribution", response_model=RiskContributionResponse)
@@ -268,6 +267,7 @@ def get_hl_risk_contribution(
     since_ts: int | None = Query(default=None, ge=0),
     variant: str = Query(default="live", pattern=r"^(live|shadow_trail|all)$"),
     ops: RedisOperations | None = Depends(get_redis_ops),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> RiskContributionResponse:
     """Per-symbol risk-contribution view (M3.3): weight / vol / risk% / VaR$ / LIQ DIST.
 
@@ -275,15 +275,14 @@ def get_hl_risk_contribution(
     Fail-safe: missing DB or any error → empty rows, HTTP 200.
     Read-only: never mutates trading state or calls the executor.
     """
-    return risk_contribution_service.get_risk_contribution(
-        fills.get_hl_db(), ops, since_ts, variant
-    )
+    return risk_contribution_service.get_risk_contribution(db, ops, since_ts, variant)
 
 
 @router.get("/hl/daily-analysis", response_model=HLDailyAnalysisResponse)
 def get_hl_daily_analysis(
     date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     ops: RedisOperations | None = Depends(get_redis_ops),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> HLDailyAnalysisResponse:
     """End-of-day trade analysis for one Amsterdam day.
 
@@ -292,7 +291,7 @@ def get_hl_daily_analysis(
     sources yield an all-zero analysis, HTTP 200.
     """
     return daily_analysis.get_daily_analysis(
-        ops, fills.get_hl_db(), date, now_ms=int(time.time() * 1000)
+        ops, db, date, now_ms=int(time.time() * 1000)
     )
 
 
@@ -432,7 +431,7 @@ async def hl_stream_snapshot(
 ) -> StreamingResponse:
     normalized = ensure_symbol(symbol, symbols)
 
-    async def event_generator() -> Any:
+    async def event_generator():
         while True:
             if await request.is_disconnected():
                 break
