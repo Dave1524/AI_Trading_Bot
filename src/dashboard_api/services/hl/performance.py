@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import json
 from datetime import date as Date
-from datetime import datetime, time, timedelta
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from config.app_timezone import trading_day_bounds as _shared_trading_day_bounds
 from dashboard_api.models.hl_performance_models import HLDailyPerformanceResponse
 from dashboard_api.services.hl._safe import safe_float
 from redis_layer.operations import RedisOperations
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
 
+# AMSTERDAM_TZ kept for callers that still reference it directly (e.g. parse_date
+# and any external consumers of this module).  New code should use
+# config.app_timezone.display_tz() / trading_day_bounds() instead.
 AMSTERDAM_TZ = "Europe/Amsterdam"
 _BPS = 10_000.0
 _DEFAULT_ENTRY_FEE_BPS = 2.5
@@ -304,11 +308,13 @@ def parse_date(value: str | None) -> Date:
 
 
 def amsterdam_day_bounds(day: Date) -> tuple[int, int]:
-    """[start_ms, end_ms) epoch-ms bounds of one Amsterdam calendar day."""
-    tz = ZoneInfo(AMSTERDAM_TZ)
-    start = datetime.combine(day, time.min, tzinfo=tz)
-    end = start + timedelta(days=1)
-    return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+    """[start_ms, end_ms) epoch-ms bounds of one Amsterdam calendar day.
+
+    Delegates to the shared ``config.app_timezone.trading_day_bounds`` helper
+    (ADR-006) so this module and all cap/reset sites use the same boundary.
+    The function name is kept for backward compatibility.
+    """
+    return _shared_trading_day_bounds(day)
 
 
 def _row_ts(row: dict[str, Any]) -> int:

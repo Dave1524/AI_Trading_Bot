@@ -12,7 +12,7 @@ import { LatencyView } from './views/LatencyView'
 import { AgentObservabilityView } from './views/AgentObservabilityView'
 import { HyperliquidTerminalView } from './views/HyperliquidTerminalView'
 import { useBotControl, useBotStatus } from './hooks/useBotControl'
-import { formatDisplayTimeFromMs } from './lib/displayTimezone'
+import { formatDisplayTimeWithLabel } from './lib/displayTimezone'
 import type { BotState } from './types'
 
 const THEME_KEY = 'polyscalper-theme'
@@ -100,7 +100,7 @@ function App() {
 
   const [showConfirm, setShowConfirm] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [currentTime, setCurrentTime] = useState(() => formatDisplayTimeFromMs(Date.now()))
+  const [currentTime, setCurrentTime] = useState(() => formatDisplayTimeWithLabel(Date.now()))
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
 
   const { startBot, stopBot } = useBotControl()
@@ -118,7 +118,7 @@ function App() {
   }, [theme])
 
   useEffect(() => {
-    const interval = setInterval(() => setCurrentTime(formatDisplayTimeFromMs(Date.now())), 1000)
+    const interval = setInterval(() => setCurrentTime(formatDisplayTimeWithLabel(Date.now())), 1000)
     return () => clearInterval(interval)
   }, [])
 
