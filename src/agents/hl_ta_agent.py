@@ -14,10 +14,11 @@ from agents.concerns import (
     SyncCycleLoop,
 )
 from agents.staleness_gate import is_data_fresh
+from allocator.config import AllocationConfig
 from config.schema import GlobalConfig
 from monitoring.metrics import MetricsEmitter
 from redis_layer.client import RedisClient
-from redis_layer.keys import hl_closed_candles, hl_executor_positions, hl_features, hl_features_interval, hl_risk_feedback
+from redis_layer.keys import hl_allocator_config, hl_closed_candles, hl_executor_positions, hl_features, hl_features_interval, hl_risk_feedback
 import strategy.plugins  # noqa: F401 — registers all plugins as a side effect
 from strategy import Signal, publish_signal
 from strategy.feedback import FEEDBACK_WINDOW_SEC, compute_feedback_threshold
@@ -202,16 +203,33 @@ class HLTAAgent(BaseAgent):
         except (json.JSONDecodeError, TypeError, ValueError):
             return 0
 
+    def _read_allocation(self) -> AllocationConfig:
+        """Read hl:allocator:current_config; fail-safe to the floor config.
+
+        WI-7: TA reads the SAME published key Risk reads so both see an identical
+        active set without re-deriving regime logic here.  AllocationConfig.from_json
+        returns the floor (is_active → True for everything) on a missing key or any
+        parse/validation error, which guarantees TA is NEVER silenced by a missing
+        allocator config (fail-open — the deadlock-avoidance guarantee).
+        """
+        try:
+            raw = self.redis_ops.string_get(hl_allocator_config())
+        except Exception:
+            logger.warning("[hl_ta] allocator config read failed; using floor", exc_info=True)
+            return AllocationConfig.floor()
+        return AllocationConfig.from_json(raw)
+
     def run_cycle(self) -> None:
         """Read feature snapshots; evaluate strategies on new data."""
         if not is_data_fresh(self.redis_ops):
             logger.warning("[hl_ta] Data stale — skipping cycle")
             return
+        allocation = self._read_allocation()
         for symbol in self._hl_config.symbols:
-            self._run_symbol_1m(symbol)
-            self._run_symbol_htf(symbol)
+            self._run_symbol_1m(symbol, allocation)
+            self._run_symbol_htf(symbol, allocation)
 
-    def _run_symbol_1m(self, symbol: str) -> None:
+    def _run_symbol_1m(self, symbol: str, allocation: AllocationConfig) -> None:
         """Evaluate 1m-bound strategies when the 1m snapshot is new (unchanged path)."""
         raw = self.redis_ops.string_get(hl_features(symbol))
         if not raw:
@@ -235,9 +253,9 @@ class HLTAAgent(BaseAgent):
 
         strats_1m = self._get_strategies_for_interval(symbol, "1m")
         if strats_1m:
-            self._evaluate_strategies(symbol, features, threshold, open_side, strats_1m)
+            self._evaluate_strategies(symbol, features, threshold, open_side, strats_1m, allocation)
 
-    def _run_symbol_htf(self, symbol: str) -> None:
+    def _run_symbol_htf(self, symbol: str, allocation: AllocationConfig) -> None:
         """Evaluate HTF strategies on their interval's snapshot when it is new."""
         all_strats = self._strategies.get(symbol, [])
         if not all_strats:
@@ -256,7 +274,7 @@ class HLTAAgent(BaseAgent):
             self._last_processed_ts_htf[key] = updated_ts
             threshold = self._read_feedback_threshold(symbol)
             open_side = self._read_open_position_side(symbol)
-            self._evaluate_strategies(symbol, features, threshold, open_side, strats)
+            self._evaluate_strategies(symbol, features, threshold, open_side, strats, allocation)
 
     def _get_strategies_for_interval(self, symbol: str, interval: str) -> list:
         """Return strategies bound to the given interval for this symbol."""
@@ -332,6 +350,7 @@ class HLTAAgent(BaseAgent):
         threshold: float,
         open_side: str | None,
         strategies: list | None = None,
+        allocation: AllocationConfig | None = None,
     ) -> None:
         """Run strategies for a symbol; publish only the top-confidence signal.
 
@@ -342,11 +361,21 @@ class HLTAAgent(BaseAgent):
         setup per symbol per cycle (Story 212 / AGT-02).
 
         strategies: the subset to evaluate; defaults to all per-symbol strategies.
+        allocation: WI-7 soft pre-filter. When supplied, signals for setups that
+            are not active for this symbol in the published allocator config are
+            suppressed BEFORE publication (and the ta_self_suppressed_total counter
+            is incremented). FAIL-OPEN: a None allocation (or a floor config) means
+            is_active → True for everything, so TA never goes silent due to a
+            missing/unparseable allocator config.
         """
         if strategies is None:
             strategies = self._strategies.get(symbol, [])
         if not strategies:
             return
+
+        # WI-7: resolve the allocation here so None is normalised to floor
+        # (is_active → True for everything — the fail-open guarantee).
+        _alloc: AllocationConfig = allocation if allocation is not None else AllocationConfig.floor()
 
         ref_px: float = features.get("mark_px") or features.get("oracle_px") or 1.0
         base = self.config.risk.min_confidence_threshold
@@ -359,6 +388,25 @@ class HLTAAgent(BaseAgent):
                 signal: Signal | None = strat.on_bar(features)
                 if signal is None:
                     continue
+
+                # --- WI-7: allocator soft pre-filter -------------------------
+                # Mirror the SAME is_active(setup_id, symbol) gate Risk applies
+                # so mismatched setups are dropped before they reach the stream
+                # rather than being emitted and immediately vetoed downstream.
+                # Risk's hard veto is UNCHANGED — this is a SOFT pre-filter.
+                # FAIL-OPEN: _alloc defaults to floor when the config is absent
+                # or unparseable (is_active → True → nothing suppressed here).
+                if not _alloc.is_active(signal.setup_id, symbol=symbol):
+                    assert self._metrics is not None
+                    self._metrics.increment("ta_self_suppressed_total")
+                    logger.info(
+                        "TA pre-filter: setup not active for symbol — suppressed "
+                        "symbol=%s setup=%s",
+                        symbol,
+                        signal.setup_id,
+                    )
+                    continue
+                # -----------------------------------------------------------
 
                 # --- Story 213/223 confidence gate --------------------------
                 # Risk → TA back-pressure (213): drop signals below the (possibly
