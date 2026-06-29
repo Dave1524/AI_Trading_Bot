@@ -3,71 +3,39 @@
 Research-only: never imported by the live bot/engine. The deepest **free, no-key** 1m
 history (years) and — because it is the **USD-M perpetual** (``fapi``), not spot — the
 tightest-basis venue proxy for the HL BTC **perp** we actually trade (perp-vs-perp, not
-perp-vs-spot). Fetch is **stdlib ``urllib``** only — no ``requests``/SDK and no
-``requirements.txt`` edit, so the live runtime is untouched and the research-isolation test
-stays green.
+perp-vs-spot).
 
-Public REST (no key): ``GET https://fapi.binance.com/fapi/v1/klines`` with ``symbol`` /
-``interval`` / ``startTime`` / ``endTime`` / ``limit`` (default 500, **max 1500** bars per
-request — the caller pages by window). A kline row is the documented 12-element array:
-``[openTime, open, high, low, close, volume, closeTime, quoteVol, nTrades, ...]`` with
-``openTime`` in epoch **milliseconds** (identical shape to spot klines). ``OHLCCandleSource``
-owns pagination + caching; this module exposes one page-fetch + the row→``Candle`` mapper
-(one concept per file).
+WI-4: the actual kline fetch now lives in the NEUTRAL shared module
+``market_data.binance_klines`` so the LIVE regime source and this research provider share
+ONE fetch impl (no fork, parity preserved). This module is a thin re-export that keeps the
+research-facing surface (``NAME`` / ``MAX_BARS`` / ``interval_ms`` / ``symbol_for`` /
+``to_candle`` / ``fetch_page``) unchanged. Fetch is still **stdlib ``urllib``** only — no
+``requests``/SDK and no ``requirements.txt`` edit, so the live runtime is untouched and the
+research-isolation test stays green (``market_data`` is neutral, not ``research``).
 """
 
 from __future__ import annotations
 
-import json
-import urllib.request
 from collections.abc import Callable
-from urllib.parse import urlencode
 
-from domain.events import Candle
-from domain.types import Timeframe
+from market_data import binance_klines
+from market_data.binance_klines import (
+    MAX_BARS,
+    NAME,
+    _http_get,
+    interval_ms,
+    symbol_for,
+    to_candle,
+)
 
-NAME = "binance"
-MAX_BARS = 1500  # Binance USD-M futures hard cap per klines request (spot is 1000)
-_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
-_HTTP_TIMEOUT_SEC = 30
-
-_INTERVAL_MS: dict[str, int] = {
-    "1m": 60_000, "5m": 300_000, "15m": 900_000,
-    "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000,
-}
-
-
-def interval_ms(interval: str) -> int:
-    """Milliseconds per bar for a Binance interval string."""
-    try:
-        return _INTERVAL_MS[interval]
-    except KeyError as exc:
-        raise ValueError(f"Unsupported Binance interval: {interval!r}") from exc
-
-
-def symbol_for(logical: str) -> str:
-    """Map a logical HL coin (``BTC``) to the Binance USD-M perp pair (``BTCUSDT``)."""
-    sym = logical.upper().strip()
-    return sym if sym.endswith("USDT") else f"{sym}USDT"
-
-
-def to_candle(row: list, symbol: str, interval: str) -> Candle:
-    """Map one Binance kline array to a domain ``Candle`` (timeframe = base M1).
-
-    ``symbol`` is the LOGICAL coin (``BTC``) so labeled rows stay venue-neutral; the
-    timeframe is the base unit ``M1`` (the engine aggregates 5m/15m features).
-    """
-    return Candle(
-        exchange_ts=int(row[0]),
-        market=symbol,
-        timeframe=Timeframe.M1,
-        open=float(row[1]),
-        high=float(row[2]),
-        low=float(row[3]),
-        close=float(row[4]),
-        volume=float(row[5]),
-        trades=int(row[8]),
-    )
+__all__ = [
+    "MAX_BARS",
+    "NAME",
+    "fetch_page",
+    "interval_ms",
+    "symbol_for",
+    "to_candle",
+]
 
 
 def fetch_page(
@@ -78,25 +46,11 @@ def fetch_page(
     *,
     get: Callable[[str], bytes] | None = None,
 ) -> list:
-    """Fetch one ``klines`` page (raw arrays) for ``[start_ms, end_ms)``.
-
-    ``get`` is the single network seam (a ``url -> bytes`` callable) — tests inject a
-    fake to stay offline. Defaults to the stdlib ``urllib`` GET.
+    """Research page-fetch — delegates to the shared impl, threading THIS module's
+    ``_http_get`` as the default network seam so existing tests that monkeypatch
+    ``research.binance_provider._http_get`` keep intercepting the network offline.
+    An explicit ``get=`` (tests that inject directly) overrides it.
     """
-    query = urlencode({
-        "symbol": venue_symbol,
-        "interval": interval,
-        "startTime": start_ms,
-        "endTime": end_ms,
-        "limit": MAX_BARS,
-    })
-    payload = (get or _http_get)(f"{_KLINES_URL}?{query}")
-    rows = json.loads(payload.decode("utf-8"))
-    return rows if isinstance(rows, list) else []
-
-
-def _http_get(url: str) -> bytes:
-    """Stdlib GET → response bytes (the only place that touches the network)."""
-    req = urllib.request.Request(url, method="GET")
-    with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SEC) as resp:  # noqa: S310 — fixed https host
-        return resp.read()
+    return binance_klines.fetch_page(
+        venue_symbol, start_ms, end_ms, interval, get=get or _http_get
+    )

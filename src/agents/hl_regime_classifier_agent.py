@@ -24,6 +24,7 @@ from agents.staleness_gate import is_data_fresh
 from config.schema import GlobalConfig
 from redis_layer.client import RedisClient
 from redis_layer.keys import hl_features, regime_current
+from strategy.binance_regime_source import BinanceRegimeSource, FetchKlines
 from strategy.regime_classifier import RegimeClassifier, RegimeDecision
 from venues.hyperliquid.config import HLConfig
 
@@ -47,10 +48,23 @@ class RegimeClassifierAgent(BaseAgent):
         hl_config: HLConfig,
         redis_client: RedisClient,
         regime_config: dict,
+        binance_fetch: FetchKlines | None = None,
     ) -> None:
         super().__init__("hl_regime", config, redis_client)
         self._hl_config = hl_config
         self._regime_config = regime_config
+
+        # WI-4: regime ADX source. "hl" (default) = HL-derived value already in
+        # hl:features under regime_adx_key (current behavior, unchanged). "binance" =
+        # slow/clean 15m ADX from the USD-M perp via the SHARED StreamingADX, injected
+        # into regime_adx_key with fail-safe fallback to the HL-derived value.
+        self._regime_source_mode = str(regime_config.get("regime_source", "hl")).lower()
+        # The feature key the classifier reads (live: "adx_15m" — HL-PR-06 gate). The
+        # Binance ADX MUST be injected into THIS key, never a hardcoded "adx_1m".
+        self._regime_adx_key = str(regime_config.get("regime_adx_key", "adx_1m"))
+        self._binance_fetch = binance_fetch
+        # Per-symbol Binance regime source (built in _initialize; empty unless mode=binance).
+        self._binance_sources: dict[str, BinanceRegimeSource] = {}
 
         # Per-symbol classifier instances (stateful — persist across cycles).
         self._classifiers: dict[str, RegimeClassifier] = {}
@@ -98,11 +112,23 @@ class RegimeClassifierAgent(BaseAgent):
     def _initialize(self) -> None:
         """Create one classifier per symbol; start the heartbeat."""
         try:
+            interval = str(self._regime_config.get("regime_binance_interval", "15m"))
             for symbol in self._hl_config.symbols:
                 self._classifiers[symbol] = RegimeClassifier(self._regime_config)
                 self._last_processed_ts[symbol] = 0
+            if self._regime_source_mode == "binance":
+                source = BinanceRegimeSource(
+                    list(self._hl_config.symbols),
+                    interval=interval,
+                    fetch=self._binance_fetch,
+                )
+                for symbol in self._hl_config.symbols:
+                    self._binance_sources[symbol] = source
             logger.info(
-                "[hl_regime] Initialized with symbols=%s", self._hl_config.symbols
+                "[hl_regime] Initialized with symbols=%s regime_source=%s adx_key=%s",
+                self._hl_config.symbols,
+                self._regime_source_mode,
+                self._regime_adx_key,
             )
         except Exception as e:
             self._safe_state.enter(f"init_failure: {e}")
@@ -126,10 +152,28 @@ class RegimeClassifierAgent(BaseAgent):
         if updated_ts <= self._last_processed_ts.get(symbol, 0):
             return
         self._last_processed_ts[symbol] = updated_ts
+        self._apply_regime_adx(symbol, features)
         decision = self._classifiers[symbol].classify(features)
         if decision is None:
             return  # warmup — no write
         self._publish(symbol, decision)
+
+    def _apply_regime_adx(self, symbol: str, features: dict) -> None:
+        """WI-4: when regime_source=binance, overwrite the trend-ADX the classifier reads
+        (``features[regime_adx_key]`` — live ``adx_15m``) with the clean, immediately-warm
+        Binance-derived 15m ADX.
+
+        FAIL-SAFE: on any Binance failure the source returns None and we leave the
+        HL-derived value already in ``features[regime_adx_key]`` untouched — regime
+        degrades to the noisy local read rather than going dark. The VOLATILE axis
+        (``atr_1m``/``oracle_px``) always stays HL.
+        """
+        source = self._binance_sources.get(symbol)
+        if source is None:
+            return  # regime_source="hl" — preserve current behavior exactly
+        binance_adx = source.adx_15m(symbol)
+        if binance_adx is not None:
+            features[self._regime_adx_key] = binance_adx
 
     def _publish(self, symbol: str, decision: RegimeDecision) -> None:
         payload = {

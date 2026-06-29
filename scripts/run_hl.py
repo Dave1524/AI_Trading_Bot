@@ -194,6 +194,13 @@ _DEFAULT_REGIME_CONFIG = {
     "vol_rel_spike_mult": 1.8,
     "regime_atr_window": 100,
     "regime_atr_min_samples": 20,
+    # WI-4 regime ADX source. "hl" (default) = HL-derived value under regime_adx_key
+    # (adx_15m on the gated path; current behavior). "binance" sources a clean,
+    # immediately-warm 15m ADX from the Binance USD-M perp via the shared StreamingADX,
+    # injected into regime_adx_key, with fail-safe fallback on any Binance error. Regime
+    # LABEL only — signals/execution + the VOLATILE (atr_1m) axis stay on HL data.
+    "regime_source": "hl",
+    "regime_binance_interval": "15m",
 }
 
 
@@ -300,11 +307,19 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
     ).start()
     time.sleep(1)
 
+    # WI-4: prod Binance fetch seam (stdlib urllib). Only exercised when
+    # _DEFAULT_REGIME_CONFIG["regime_source"] == "binance"; default "hl" leaves it dormant.
+    from market_data.binance_klines import fetch_recent, symbol_for
+
+    def _binance_regime_fetch(symbol: str, interval: str, limit: int) -> list:
+        return fetch_recent(symbol_for(symbol), interval, limit)
+
     regime_agent = RegimeClassifierAgent(
         config=global_cfg,
         hl_config=cfg,
         redis_client=redis_client,
         regime_config=_DEFAULT_REGIME_CONFIG,
+        binance_fetch=_binance_regime_fetch,
     )
     threading.Thread(
         target=regime_agent.start, daemon=True, name="hl-regime-agent"
