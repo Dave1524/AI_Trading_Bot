@@ -1,14 +1,17 @@
 """Daily LLM spend tracking and cap enforcement.
 
-In-memory per-process tracking, scoped per feature per UTC date; resets at
-midnight UTC. Story 226 split the single global cap into per-feature budgets
-(``LLMConfig.llm_daily_spend_caps``); an unknown feature falls back to the
-``"default"`` cap, mirroring ``routing.get_model_for_task_type``.
+In-memory per-process tracking, scoped per feature per Amsterdam trading day;
+resets at Amsterdam midnight (ADR-006) so the spend cap covers the same window
+the operator reviews in the EOD report. Story 226 split the single global cap
+into per-feature budgets (``LLMConfig.llm_daily_spend_caps``); an unknown
+feature falls back to the ``"default"`` cap, mirroring
+``routing.get_model_for_task_type``.
 """
 
 import logging
 from datetime import datetime, timezone
 
+from config.app_timezone import current_trading_day
 from config.schema import LLMConfig
 
 logger = logging.getLogger("polyscalper.openrouter")
@@ -28,7 +31,9 @@ class DailySpendTracker:
         self._current_date: str = ""
 
     def _ensure_date(self) -> None:
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        # Use the Amsterdam trading day (ADR-006) so the cap resets at the same
+        # boundary the EOD report uses, not 02:00 Amsterdam (UTC midnight).
+        today = str(current_trading_day())
         if today != self._current_date:
             self._current_date = today
             self._spend_by_date.setdefault(today, {})

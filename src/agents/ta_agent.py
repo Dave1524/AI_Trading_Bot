@@ -11,6 +11,7 @@ from typing import Any
 
 import pandas as pd
 
+from config.app_timezone import current_trading_day, trading_day_bounds
 from config.overrides import apply_overrides
 from config.schema import GlobalConfig
 from contracts import CostModelOutput, LiquidityCheckResult, LiquiditySnapshot
@@ -169,9 +170,10 @@ class TechnicalAnalystAgent(BaseAgent):
         self._markets_processed_this_cycle = 0
         self._signals_written_this_cycle = 0
         cycle_id = f"cycle_{int(time.time() * 1000)}"
-        # Daily trade count for playbook G4
-        start_of_day_ts = (int(time.time()) // 86400) * 86400
-        daily_trades_today = len(get_trade_logs_since(self.redis_ops, float(start_of_day_ts)))
+        # Daily trade count for playbook G4 — scoped to the Amsterdam trading day
+        # (ADR-006) so cap and EOD report cover the same trade set.
+        start_of_day_ms, _ = trading_day_bounds(current_trading_day())
+        daily_trades_today = len(get_trade_logs_since(self.redis_ops, start_of_day_ms / 1000))
 
         # Cache indicators per asset to avoid recomputation for same-asset markets
         # tuple: (indicators, ta_probability, prices_series, price_series)

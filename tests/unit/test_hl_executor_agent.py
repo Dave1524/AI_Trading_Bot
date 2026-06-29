@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
 from agents.hl_executor_agent import HLExecutorAgent, _OpenPosition
+from config.app_timezone import current_trading_day
 from config.loader import load_config
 from config.schema import RedisConfig
 from domain.types import Side
@@ -382,10 +383,10 @@ class TestSessionDrawdownPause:
         agent.run_cycle()
         # A fill occurred.
         assert [k for k in ops._r.keys("hl:trade_log:*")]
-        # Baseline persisted with today's UTC date prefix and a float equity.
+        # Baseline persisted with today's Amsterdam trading-day date prefix and a float equity.
         raw = ops.string_get(hl_executor_session_baseline())
         assert raw is not None
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = str(current_trading_day())
         assert raw.startswith(today + "|")
         float(raw.split("|", 1)[1])  # parses as float
         # In-memory baseline captured.
@@ -420,24 +421,26 @@ class TestSessionDrawdownPause:
         assert ops.string_get(hl_executor_paused()) == "1"
         ttl = ops._r.ttl("hl:executor:paused")
         assert ttl > 0
-        assert ttl <= 86_400
+        # TTL is seconds-to-Amsterdam-midnight; on normal days ≤ 86400, on fall-back
+        # day ≤ 90000 (25h). We cap at 25h to accommodate DST fall-back.
+        assert ttl <= 90_000
 
     def test_pause_flag_set_via_direct_guard_no_positions(self, global_config):
         """Deterministic alt path: realized loss alone, baseline set in-memory."""
         client, ops = _redis()
         agent = self._agent(client, capital=10_000.0)
         agent._initialize()
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = str(current_trading_day())
         agent._session_baseline_equity = 0.0
-        agent._session_date_utc = today
+        agent._session_trading_day = today
         agent._realized_pnl_usd = -200.0  # exactly at threshold (>= breach)
         agent._session_drawdown_guard()
         assert ops.string_get(hl_executor_paused()) == "1"
 
     def test_restart_re_reads_persisted_baseline(self, global_config):
         client, ops = _redis()
-        # Seed a same-day persisted baseline directly in fakeredis.
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        # Seed a same Amsterdam trading-day persisted baseline directly in fakeredis.
+        today = str(current_trading_day())
         ops.string_set(hl_executor_session_baseline(), f"{today}|123.5", ttl=3600)
         # Fresh agent on the same server — no in-memory baseline yet.
         agent = self._agent(client)
@@ -445,7 +448,7 @@ class TestSessionDrawdownPause:
         assert agent._session_baseline_equity is None
         agent._session_drawdown_guard()  # first guard call adopts persisted value
         assert agent._session_baseline_equity == pytest.approx(123.5)
-        assert agent._session_date_utc == today
+        assert agent._session_trading_day == today
         # No re-baseline write — value still matches what was seeded.
         raw = ops.string_get(hl_executor_session_baseline())
         assert raw == f"{today}|123.5"
@@ -481,9 +484,9 @@ class TestSessionDrawdownPause:
         client, ops = _redis()
         agent = self._agent(client)
         agent._initialize()
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = str(current_trading_day())
         agent._session_baseline_equity = 0.0
-        agent._session_date_utc = today
+        agent._session_trading_day = today
         # Open position but corrupt features for that symbol.
         agent._open_positions["BTC"] = _OpenPosition(
             symbol="BTC", side=Side.LONG, size=0.1, entry_px=50_000.0

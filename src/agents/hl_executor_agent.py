@@ -28,6 +28,7 @@ from agents.concerns import (
     SyncCycleLoop,
 )
 from agents.staleness_gate import is_data_fresh
+from config.app_timezone import current_trading_day, trading_day_bounds
 from config.schema import GlobalConfig
 from domain.manual_intent import ManualIntent, ManualIntentAction, parse_manual_intent
 from domain.types import Side
@@ -258,7 +259,9 @@ class HLExecutorAgent(BaseAgent):
             risk_config.get("session_drawdown_pause_pct", 0.02)
         )
         self._session_baseline_equity: float | None = None
-        self._session_date_utc: str | None = None
+        # Keyed by the Amsterdam trading-day date string (ADR-006) so baseline
+        # and pause TTL reset at Amsterdam midnight, not UTC midnight.
+        self._session_trading_day: str | None = None
         # Maker execution spike (fix-hl-maker-execution-spike.md).
         # Pending maker orders (keyed by symbol) waiting for fill or expiry.
         # Default order_intent is TAKER_IOC — maker path is behind config flag.
@@ -2065,31 +2068,36 @@ class HLExecutorAgent(BaseAgent):
         """Current session equity (USD) = realized + unrealized PnL."""
         return self._realized_pnl_usd + self._session_unrealized_pnl()
 
-    def _seconds_to_midnight_utc(self) -> int:
-        """Seconds remaining until the next 00:00 UTC (TTL for the pause/baseline keys)."""
-        now = datetime.now(timezone.utc)
-        tomorrow = (now + timedelta(days=1)).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
-        return max(1, int((tomorrow - now).total_seconds()))
+    def _seconds_to_trading_midnight(self) -> int:
+        """Seconds until the next Amsterdam trading-day boundary (TTL for pause/baseline keys).
+
+        Using the Amsterdam day ensures the drawdown pause and baseline keys expire
+        at the same midnight the operator's EOD report uses (ADR-006), not 02:00
+        Amsterdam (UTC midnight). On DST switch days the TTL is ~23h or ~25h.
+        """
+        today = current_trading_day()
+        _, end_ms = trading_day_bounds(today)
+        end_sec = end_ms / 1000
+        now_sec = datetime.now(timezone.utc).timestamp()
+        return max(1, int(end_sec - now_sec))
 
     def _record_session_baseline_if_first_fill(self) -> None:
-        """On the first fill of the UTC day, capture + persist the equity baseline.
+        """On the first fill of the Amsterdam trading day, capture + persist the equity baseline.
 
         Idempotent within a day: once the baseline exists for `today`, later fills do
-        not reset it. A new UTC day re-baselines on its first fill.
+        not reset it. A new Amsterdam trading day re-baselines on its first fill.
         """
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        if self._session_date_utc == today and self._session_baseline_equity is not None:
+        today = str(current_trading_day())
+        if self._session_trading_day == today and self._session_baseline_equity is not None:
             return
         baseline = self._session_equity()
         self._session_baseline_equity = baseline
-        self._session_date_utc = today
+        self._session_trading_day = today
         try:
             self.redis_ops.string_set(
                 hl_executor_session_baseline(),
                 f"{today}|{baseline}",
-                ttl=self._seconds_to_midnight_utc(),
+                ttl=self._seconds_to_trading_midnight(),
             )
         except Exception:
             logger.warning(
@@ -2097,10 +2105,10 @@ class HLExecutorAgent(BaseAgent):
             )
 
     def _load_persisted_baseline_if_same_day(self) -> None:
-        """Adopt a persisted baseline only if it belongs to the current UTC day.
+        """Adopt a persisted baseline only if it belongs to the current Amsterdam trading day.
 
-        A stale-day value (process restarted after midnight) is ignored so the
-        next fill re-baselines the new session.
+        A stale-day value (process restarted after Amsterdam midnight) is ignored so
+        the next fill re-baselines the new session.
         """
         try:
             raw = self.redis_ops.string_get(hl_executor_session_baseline())
@@ -2109,20 +2117,21 @@ class HLExecutorAgent(BaseAgent):
         if not raw or "|" not in raw:
             return
         date_str, _, val = raw.partition("|")
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = str(current_trading_day())
         if date_str != today:
             return
         try:
             self._session_baseline_equity = float(val)
-            self._session_date_utc = date_str
+            self._session_trading_day = date_str
         except (TypeError, ValueError):
             return
 
     def _session_drawdown_guard(self) -> None:
         """Pause trading when session equity drops >= threshold below the baseline.
 
-        Sets hl:executor:paused = "1" (TTL → next 00:00 UTC) so HLRiskAgent vetoes new
-        entries. Never clears the flag explicitly — it auto-expires at midnight UTC.
+        Sets hl:executor:paused = "1" (TTL → next Amsterdam trading-day midnight,
+        ADR-006) so HLRiskAgent vetoes new entries. Never clears the flag explicitly
+        — it auto-expires at the Amsterdam trading-day boundary.
         Fully fail-safe: any error is logged and swallowed so a guard failure can never
         crash the executor cycle or block exits.
         """
@@ -2134,11 +2143,11 @@ class HLExecutorAgent(BaseAgent):
             drawdown = self._session_baseline_equity - self._session_equity()
             if drawdown >= self._session_drawdown_pause_pct * self._capital_usd:
                 self.redis_ops.string_set(
-                    hl_executor_paused(), "1", ttl=self._seconds_to_midnight_utc()
+                    hl_executor_paused(), "1", ttl=self._seconds_to_trading_midnight()
                 )
                 logger.warning(
                     "[hl_executor] Session drawdown %.2f >= %.2f (%.2f%% of %.2f) — "
-                    "trading paused until 00:00 UTC",
+                    "trading paused until Amsterdam trading-day midnight",
                     drawdown,
                     self._session_drawdown_pause_pct * self._capital_usd,
                     self._session_drawdown_pause_pct * 100.0,
