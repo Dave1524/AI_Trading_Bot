@@ -197,3 +197,100 @@ class TestRedisKeyHelper:
     def test_key_registry_contains_allocator_key(self):
         assert "hl:allocator:current_config" in KEY_REGISTRY
         assert KEY_REGISTRY["hl:allocator:current_config"] == "string"
+
+
+# ---------------------------------------------------------------------------
+# WI-3 — per-symbol active map (active_by_symbol) + symbol-aware is_active
+# ---------------------------------------------------------------------------
+
+class TestPerSymbolActiveMap:
+    def _per_symbol_config(self) -> AllocationConfig:
+        return AllocationConfig(
+            allocator_id="test-ps",
+            ts_ms=1718400000000,
+            source="deterministic",
+            regime_by_symbol={"BTC": "RANGE", "ETH": "TRENDING"},
+            # Flat fallback = union of both symbols' active sets.
+            active={"hl_mean_reversion": True, "hl_ewmac": True},
+            weights={"hl_mean_reversion": 0.5, "hl_ewmac": 0.5},
+            families={},
+            active_by_symbol={
+                "BTC": {"hl_mean_reversion": True, "hl_ewmac": False},
+                "ETH": {"hl_mean_reversion": False, "hl_ewmac": True},
+            },
+        )
+
+    def test_is_active_routes_per_symbol(self):
+        cfg = self._per_symbol_config()
+        # BTC is RANGE → mean_reversion active, ewmac inactive
+        assert cfg.is_active("hl_mean_reversion", symbol="BTC") is True
+        assert cfg.is_active("hl_ewmac", symbol="BTC") is False
+        # ETH is TRENDING → ewmac active, mean_reversion inactive
+        assert cfg.is_active("hl_ewmac", symbol="ETH") is True
+        assert cfg.is_active("hl_mean_reversion", symbol="ETH") is False
+
+    def test_is_active_no_symbol_uses_flat_map(self):
+        cfg = self._per_symbol_config()
+        # No symbol → flat fallback (union)
+        assert cfg.is_active("hl_mean_reversion") is True
+        assert cfg.is_active("hl_ewmac") is True
+
+    def test_is_active_unknown_symbol_falls_back_to_flat(self):
+        cfg = self._per_symbol_config()
+        # SOL not in per-symbol map → flat fallback
+        assert cfg.is_active("hl_mean_reversion", symbol="SOL") is True
+        assert cfg.is_active("hl_ewmac", symbol="SOL") is True
+
+    def test_per_symbol_map_round_trips_through_json(self):
+        cfg = self._per_symbol_config()
+        restored = AllocationConfig.from_json(cfg.to_json())
+        assert restored.active_by_symbol == cfg.active_by_symbol
+        assert restored.is_active("hl_ewmac", symbol="BTC") is False
+        assert restored.is_active("hl_ewmac", symbol="ETH") is True
+
+    def test_to_json_includes_active_by_symbol(self):
+        cfg = self._per_symbol_config()
+        parsed = json.loads(cfg.to_json())
+        assert "active_by_symbol" in parsed
+        assert parsed["active_by_symbol"]["ETH"]["hl_ewmac"] is True
+
+
+class TestPerSymbolBackCompat:
+    def test_old_config_without_per_symbol_still_parses(self):
+        # OLD config JSON (pre-WI-3, no active_by_symbol key) must still parse.
+        old_json = json.dumps({
+            "allocator_id": "old-001",
+            "ts_ms": 1718400000000,
+            "source": "deterministic",
+            "regime_by_symbol": {"BTC": "TRENDING"},
+            "active": {"hl_ewmac": True, "hl_mean_reversion": False},
+            "weights": {"hl_ewmac": 1.0, "hl_mean_reversion": 0.0},
+            "families": {},
+        })
+        cfg = AllocationConfig.from_json(old_json)
+        assert cfg.source == "deterministic"
+        assert cfg.active_by_symbol == {}
+        # is_active(symbol=...) on an OLD config falls back to the flat map.
+        assert cfg.is_active("hl_ewmac", symbol="BTC") is True
+        assert cfg.is_active("hl_mean_reversion", symbol="BTC") is False
+        # is_active without symbol unchanged.
+        assert cfg.is_active("hl_ewmac") is True
+
+    def test_floor_config_all_active_with_or_without_symbol(self):
+        cfg = AllocationConfig.floor()
+        assert cfg.active_by_symbol == {}
+        # Fail-safe: floor → everything active, regardless of symbol.
+        assert cfg.is_active("anything") is True
+        assert cfg.is_active("anything", symbol="BTC") is True
+
+    def test_active_by_symbol_default_empty_when_omitted(self):
+        cfg = AllocationConfig(
+            allocator_id="x",
+            ts_ms=1,
+            source="deterministic",
+            regime_by_symbol={},
+            active={},
+            weights={},
+            families={},
+        )
+        assert cfg.active_by_symbol == {}

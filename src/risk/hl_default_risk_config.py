@@ -179,9 +179,18 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     allocator_interval_sec and have HLRiskAgent cache + consume them.
     # Enabled 2026-06-15 (paper): allocator now governs the 4 live setups by regime.
     "allocator_enabled": True,
-    # allocator_interval_sec: how often the slow-loop allocator re-publishes
-    #     hl:allocator:current_config. Off the critical path (~300s default).
+    # allocator_interval_sec: how often the slow-loop allocator re-reads the
+    #     journal and re-computes the per-setup WEIGHT TILT (expectancy moves
+    #     slowly). Off the critical path (~300s default).
     "allocator_interval_sec": 300.0,
+    # allocator_regime_poll_sec: how often the allocator polls each symbol's
+    #     hl:regime:current:{sym} key and RE-EVALUATES THE ACTIVE-SET (the veto
+    #     Risk enforces). WI-2 decouples this fast cadence from the slow weight
+    #     tilt: a regime flip published by the 60s classifier reaches the Risk
+    #     active-set veto within one poll (<=60s) instead of riding the 300s
+    #     tilt loop. Active-set republish only fires when a symbol's regime LABEL
+    #     changes (cheap: read + compute + one write).
+    "allocator_regime_poll_sec": 60.0,
     # allocator_min_weight_floor: minimum per-setup weight the allocator may
     #     assign to an active setup. Guards capital fragmentation — no setup
     #     should receive less than 25% of its normal allocation. Consumed by m3-1/m3-2.

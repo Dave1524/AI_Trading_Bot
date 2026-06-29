@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,12 @@ class AllocationConfig:
     source          : "deterministic" (computed by kernel) | "floor" (fail-safe default).
     regime_by_symbol: Snapshot of the regime inputs consumed, keyed by symbol. Audit only.
     active          : Per-setup_id activation flag (default True when unknown).
+                      Flat fallback / back-compat map — the union of every
+                      symbol's active set (WI-3). Symbol-less callers use this.
+    active_by_symbol: Per-symbol active map: symbol → {setup_id → bool} (WI-3).
+                      ``is_active(setup_id, symbol)`` routes against this when the
+                      symbol is present; otherwise it falls back to ``active``.
+                      Empty {} on OLD configs (pre-WI-3) and on the floor config.
     weights         : Per-setup_id weight ≥ 0 (default 1.0 when unknown).
     families        : Per-setup_id family tag (default "unknown" when unknown).
     """
@@ -41,17 +47,30 @@ class AllocationConfig:
     active: dict[str, bool]
     weights: dict[str, float]
     families: dict[str, str]
+    # WI-3 per-symbol routing. Defaulted so OLD callers / configs that never set
+    # it keep working unchanged (back-compat is mandatory).
+    active_by_symbol: dict[str, dict[str, bool]] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     # Fail-safe accessors — always return a usable value
     # ------------------------------------------------------------------
 
-    def is_active(self, setup_id: str) -> bool:
-        """Return whether setup_id is enabled. Defaults to True for unknown IDs.
+    def is_active(self, setup_id: str, symbol: str | None = None) -> bool:
+        """Return whether setup_id is enabled, optionally for a specific symbol.
+
+        WI-3 per-symbol routing: when ``symbol`` is supplied AND a per-symbol
+        active map exists for it, the lookup is against THAT symbol's regime
+        active set. Otherwise (no symbol, or symbol absent from the per-symbol
+        map — e.g. an OLD/floor config) it falls back to the flat ``active`` map.
 
         True default = "no opinion → behave as today." Any consumer that does
-        not yet read the allocator config stays fully active.
+        not yet read the allocator config — or a floor config — stays fully
+        active, for every symbol. This preserves the fail-safe rollback.
         """
+        if symbol is not None:
+            per_symbol = self.active_by_symbol.get(symbol)
+            if per_symbol is not None:
+                return per_symbol.get(setup_id, True)
         return self.active.get(setup_id, True)
 
     def weight_for(self, setup_id: str) -> float:
@@ -79,6 +98,7 @@ class AllocationConfig:
                 "source": self.source,
                 "regime_by_symbol": self.regime_by_symbol,
                 "active": self.active,
+                "active_by_symbol": self.active_by_symbol,
                 "weights": self.weights,
                 "families": self.families,
             },
@@ -118,6 +138,20 @@ class AllocationConfig:
             ):
                 return cls.floor()
 
+            # WI-3: active_by_symbol is OPTIONAL (back-compat). OLD configs omit
+            # it → {} → is_active(symbol=...) falls back to the flat `active` map.
+            # A malformed value (wrong type) degrades to {} rather than failing
+            # the whole parse, so a stale-shape per-symbol map can never wedge
+            # the risk path.
+            raw_abs = data.get("active_by_symbol")
+            active_by_symbol: dict[str, dict[str, bool]] = {}
+            if isinstance(raw_abs, dict):
+                for sym, m in raw_abs.items():
+                    if isinstance(sym, str) and isinstance(m, dict):
+                        active_by_symbol[sym] = {
+                            k: bool(v) for k, v in m.items() if isinstance(k, str)
+                        }
+
             return cls(
                 allocator_id=allocator_id,
                 ts_ms=ts_ms,
@@ -126,6 +160,7 @@ class AllocationConfig:
                 active=active,
                 weights=weights,
                 families=families,
+                active_by_symbol=active_by_symbol,
             )
         except Exception:
             return cls.floor()

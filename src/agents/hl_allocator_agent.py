@@ -65,6 +65,14 @@ class HLAllocatorAgent(BaseAgent):
         self._risk_config = risk_config
         self._db = db
 
+        # WI-2 cadence-decouple state. The loop runs at the FAST regime-poll
+        # cadence; the journal weight-tilt is gated INSIDE run_cycle by the slow
+        # allocator_interval_sec. We recompute the active-set on a regime LABEL
+        # change OR when the slow tilt is due.
+        self._last_regimes: dict[str, str] = {}
+        self._last_tilt_ts: float = 0.0
+        self._cached_metrics: dict[str, dict] = {}
+
         sys_cfg = config.system
         self._heartbeat = HeartbeatPublisher(
             agent_name=self.name,
@@ -100,8 +108,13 @@ class HLAllocatorAgent(BaseAgent):
     # ------------------------------------------------------------------
 
     def _get_cycle_interval_sec(self) -> float:
-        """300-second default — allocator re-evaluates every ~5 min."""
-        return float(self._risk_config.get("allocator_interval_sec", 300.0))
+        """FAST regime-poll cadence (WI-2; ~60s default).
+
+        The agent's loop ticks at this interval so a regime flip reaches the
+        active-set veto within one poll. The slow journal weight-tilt is gated
+        INSIDE run_cycle by ``allocator_interval_sec`` (~300s).
+        """
+        return float(self._risk_config.get("allocator_regime_poll_sec", 60.0))
 
     # ------------------------------------------------------------------
     # BaseAgent lifecycle
@@ -133,7 +146,8 @@ class HLAllocatorAgent(BaseAgent):
             return
 
         enabled: bool = bool(self._risk_config.get("allocator_enabled", False))
-        ts_ms: int = int(time.time() * 1000)
+        now: float = time.time()
+        ts_ms: int = int(now * 1000)
 
         if not enabled:
             # Floor path: publish fail-safe defaults so the key always exists
@@ -152,26 +166,48 @@ class HLAllocatorAgent(BaseAgent):
             logger.debug("[hl_allocator] Disabled — published floor config")
             return
 
-        # Enabled path: read regime per symbol
+        # Enabled path: read regime per symbol (cheap — one string_get per symbol)
         regime_by_symbol = self._read_all_regimes()
 
-        # Read per-setup expectancy from journal (fast, direct DB call)
-        metrics = self._read_journal_metrics()
+        # WI-2 cadence decouple. Two independent triggers:
+        #   (1) active-set: a symbol's regime LABEL changed since the last tick
+        #       → republish NOW (within one fast poll) so the Risk veto never
+        #       gates on a stale regime.
+        #   (2) weight-tilt: allocator_interval_sec elapsed → re-read the journal
+        #       and refresh the per-setup expectancy tilt (slow-moving).
+        interval_sec = float(self._risk_config.get("allocator_interval_sec", 300.0))
+        regime_changed = regime_by_symbol != self._last_regimes
+        tilt_due = (now - self._last_tilt_ts) >= interval_sec
 
-        # Compute allocation
+        if not regime_changed and not tilt_due:
+            # Nothing to do — neither the regime nor the slow tilt window moved.
+            # Skip the journal read AND the republish to keep the published
+            # config (and its allocator_id) stable between meaningful changes.
+            return
+
+        if tilt_due:
+            # Slow path: refresh the expectancy tilt from the journal.
+            self._cached_metrics = self._read_journal_metrics()
+            self._last_tilt_ts = now
+
+        # Compute allocation with the (possibly cached) tilt metrics.
         cfg = compute_allocation(
             regime_by_symbol=regime_by_symbol,
-            metrics=metrics,
+            metrics=self._cached_metrics,
             config=self._risk_config,
             ts_ms=ts_ms,
         )
 
         # Publish
         self.redis_ops.string_set(hl_allocator_config(), cfg.to_json())
+        self._last_regimes = dict(regime_by_symbol)
 
-        # Auditable INFO log: every cycle is a permanent record
+        # Auditable INFO log: every published cycle is a permanent record
         logger.info(
-            "[hl_allocator] Published — regime_by_symbol=%s active=%s weights=%s",
+            "[hl_allocator] Published — regime_change=%s tilt_refresh=%s "
+            "regime_by_symbol=%s active=%s weights=%s",
+            regime_changed,
+            tilt_due,
             regime_by_symbol,
             {sid: v for sid, v in cfg.active.items() if v},
             {sid: round(w, 4) for sid, w in cfg.weights.items() if cfg.active.get(sid)},
