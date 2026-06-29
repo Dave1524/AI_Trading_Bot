@@ -181,6 +181,30 @@ def test_15m_boundary():
     assert fifteen_m_bars[0].bar_count == 14  # 14 bars in [0..840k] bucket
 
 
+def test_adx_15m_surfaces_in_snapshot(redis_ops):
+    """HL-PR-06: the 15m ADX is computed on 15m bars and surfaced into the 1m snapshot.
+
+    The regime gate reads adx_15m (not the 1m ADX). It must be a registered feature, None
+    until the 15m ADX warms (~2*period 15m bars), then a positive float.
+    """
+    assert "adx_15m" in FEATURE_NAMES
+    engine = OnlineFeatureEngine(redis_ops)
+    symbol = "BTC"
+
+    engine.on_event(make_candle(symbol, ts_ms=60_000))
+    assert engine.get_snapshot(symbol)["adx_15m"] is None  # no 15m bar closed yet
+
+    # ~30 closed 15m bars (460 1m candles) with directional 15m legs so ADX warms > 0.
+    px = 100.0
+    for i in range(2, 462):
+        px += 1.0 if (i // 15) % 2 == 0 else -1.0
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * i, close=px, high=px + 1.5, low=px - 1.5))
+
+    snapshot = engine.get_snapshot(symbol)
+    assert snapshot["adx_15m"] is not None
+    assert snapshot["adx_15m"] > 0.0
+
+
 # ---------------------------------------------------------------------------
 # Redis write (AC #4)
 # ---------------------------------------------------------------------------

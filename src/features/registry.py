@@ -27,6 +27,8 @@ FEATURE_NAMES: list[str] = [
     "ema9_15m",
     "ema20_15m",
     "ema21_15m",
+    "adx_15m",  # HTF regime ADX (HL-PR-06): the regime gate reads this, not adx_1m
+
     # Microstructure
     "spread_bps",
     "l2_imbalance",
