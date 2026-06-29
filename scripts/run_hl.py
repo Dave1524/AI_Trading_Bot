@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from redis_layer.client import RedisClient
 from config.loader import load_config
+from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
 from utils.logging import setup_logging
@@ -24,130 +25,11 @@ from venues.hyperliquid.config import load_hl_config
 from venues.hyperliquid.engine_lock import EngineLockHeldError, HLEngineLock
 from venues.hyperliquid.meta import load_meta
 
-_DEFAULT_RISK_CONFIG = {
-    "daily_loss_cap_pct": 0.03,
-    "session_drawdown_pause_pct": 0.02,
-    # Phase 0 cap-stack re-cohere — keep in sync with DEFAULT_HL_RISK_CONFIG. These are
-    # leverage MULTIPLES of capital now (coherent with hyperliquid.exits.sizing.max_leverage=3.0):
-    # a 1%-risk / 3x position is up to ~3x capital, which the OLD 0.05 / 0.20 backstops
-    # would reject downstream. %-based daily/session caps scale but now bite (~3 full losses = halt).
-    "max_position_pct": 3.0,
-    "max_total_exposure_pct": 6.0,
-    "position_size_anomaly_multiplier": 3.0,
-    "position_size_anomaly_window": 50,
-    "cooldown_sec": 300,
-    "max_consecutive_rejects": 5,
-    "max_slippage_breaches_in_window": 3,
-    "slippage_window": 10,
-    "max_ws_disconnects_in_window": 3,
-    "ws_disconnect_window_sec": 60,
-    "risk_pct": 0.01,
-    "k_atr": 2.0,
-    # Cost floor on the protective stop — see hl_default_risk_config.py. 3.0 × 12 bps round
-    # trip = 36 bps min stop, capping worst-case fee drag at <= 0.33R. 0.0 disables.
-    "min_stop_cost_mult": 3.0,
-    # SPEC-009 S6 perps guards (Story 05) — wired as live HLRiskAgent vetoes in Story 06.
-    "liq_buffer_mult": 2.5,
-    "funding_r_threshold": 0.20,
-    "maintenance_margin_rate": 0.005,
-    # SPEC-009 S10 portfolio/sector heat (Story 07) — sector map for the live agent gate.
-    "sector_assignments": {"BTC": "large_cap", "ETH": "large_cap"},
-    # SPEC-009 S8/S9 executor lifecycle + failure-safe (Story 06).
-    "stop_verify_timeout_sec": 5.0,
-    "breakeven_at_r": 1.0,
-    "max_consecutive_stop_hits": 5,
-    "stop_hit_window_sec": 300,
-    # M0.3 restart survival — see hl_default_risk_config. The executor rebuilds
-    # open paper positions (tranche ladder + ratchet state) from
-    # hl:executor:positions on startup instead of orphaning them.
-    "rehydrate_positions": True,
-    # Anti-churn whipsaw guards (mean-reversion churn fix) — see hl_default_risk_config.
-    # Same-side re-fires are always suppressed; min_hold_sec blocks too-soon reversals;
-    # entry_cooldown_sec (0 = off) optionally rate-caps re-entry after an exit.
-    "min_hold_sec": 30,
-    "entry_cooldown_sec": 0,
-    # Phase 3 Slice C manual intents — see hl_default_risk_config. Tighten-only default.
-    "manual_stop_widen_allowed": False,
-    # DoopieCash structural no-trade-zone veto (snag #50) — see hl_default_risk_config.
-    # Reads range_pct from the OnlineFeatureEngine structural range (North Star M1).
-    # Mid-range [0.40, 0.60] = side-agnostic Level 3 no-trade zone.
-    # Directional: LONG with range_pct >= long_max (0.70), SHORT with <= short_min (0.30).
-    # Fail-open when range_pct is absent (warmup) or gate disabled.
-    "no_trade_zone_enabled": True,
-    "no_trade_zone_mid_low": 0.40,
-    "no_trade_zone_mid_high": 0.60,
-    "no_trade_zone_long_max": 0.70,
-    "no_trade_zone_short_min": 0.30,
-    # VOLATILE-regime gate — see hl_default_risk_config.py for full commentary.
-    # veto (default) | reduce (apply volatile_size_mult further halving) | off.
-    "volatile_regime_mode": "veto",
-    # Shadow A/B exit experiment — passive bookkeeping only, never places orders.
-    "shadow_exits_enabled": True,
-    # Maker execution spike — see hl_default_risk_config.py for full commentary.
-    # Default TAKER_IOC preserves existing behavior; set MAKER_POST_ONLY to A/B test.
-    "order_intent": "TAKER_IOC",
-    "maker_fill_max_wait_sec": 30.0,
-    "maker_fee_entry_bps": 1.5,
-    "maker_fee_exit_bps": 1.5,
-    # Edge-vs-cost entry gate — see hl_default_risk_config.py for full commentary.
-    # Vetoes entries whose planned TP1 cannot clear round-trip cost by min_ratio.
-    # Measured to TP1 (not the ladder mean); round_trip_bps=12 reflects fees+slippage.
-    # Floor = min_ratio × round_trip_bps (2.0 × 12.0 = 24 bps on TP1). 2026-06-15 REC 1.
-    "edge_vs_cost_enabled": True,
-    "edge_vs_cost_min_ratio": 2.0,
-    "edge_vs_cost_round_trip_bps": 12.0,
-    # Runner-only Chandelier trail — see hl_default_risk_config.py. Trails the runner
-    # of a ratchet ladder once priced rungs fill, instead of riding to time_stop.
-    # Exits journal as "runner_trail_stop". 2026-06-15 REC 2.
-    "runner_trail_enabled": True,
-    # A1 HTF stop floor — see hl_default_risk_config.py for full commentary.
-    # Widens min_atr_pct per interval so the stop floor is calibrated to that
-    # bar's noise band. Live 1m path is unchanged (no bar_interval stamp → no overlay).
-    "stop_params_by_interval": {
-        "15m": {"min_atr_pct": 0.0020},
-        "1h":  {"min_atr_pct": 0.0050},
-        "4h":  {"min_atr_pct": 0.0100},
-        "1d":  {"min_atr_pct": 0.0100},  # A3: 100 bps floor — daily noise band (GO candidates run here)
-    },
-    # A3 Per-interval strategy params — see hl_default_risk_config.py for full commentary.
-    # Mirrors _TIMEFRAME_PARAMS in pipeline_backtester.py. GO candidates: hl_range_reversion
-    # and hl_v_reversal at 1d. NO-GO (hl_onderbreking) and PRUNE (hl_abrupte_ontsnapping)
-    # stay at bar_interval="1m". Keep in sync with DEFAULT_HL_RISK_CONFIG.
-    "timeframe_params": {
-        "1d": {
-            "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
-        },
-    },
-    # M3 Deterministic allocator — see hl_default_risk_config.py for full commentary.
-    # Keep this block in sync with DEFAULT_HL_RISK_CONFIG (knobs live in both dicts).
-    # Enabled 2026-06-15 (paper): allocator now governs the 4 live setups by regime.
-    "allocator_enabled": True,
-    "allocator_interval_sec": 300.0,
-    "allocator_min_weight_floor": 0.25,
-    "allocator_max_concurrent_strategies": 4,
-    "allocator_max_family_heat_R": 2.0,
-    "allocator_family_overrides": {},
-    # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
-    # this gate). When that veto is relaxed, add "hl_v_reversal" to VOLATILE here too.
-    # hl_range_reversion is a range-extreme fade — added to "RANGE" and "unknown" (cold-start
-    # fallback). NOT added to VOLATILE (a range fade in volatile tape chases a breakout).
-    "allocator_regime_rules": {
-        # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-negative at every interval).
-        # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
-        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
-        # hl_ewmac ADDED 2026-06-23 (B1 GO @ 1d, family "trend"). Keep in sync with
-        # hl_default_risk_config.DEFAULT_HL_RISK_CONFIG.
-        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_ewmac"],
-        # hl_range_reversion shares the "reversion" family with hl_mean_reversion; both are
-        # range plays that contend for the same allocator_max_family_heat_R cap (2.0R).
-        "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
-        # VOLATILE stays [] on purpose (mirrors volatile_regime_mode="veto", which preempts
-        # this gate).
-        "VOLATILE": [],
-        # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
-    },
-}
+# Derived from the single canonical source (src/risk/hl_default_risk_config.py).
+# Any run_hl-specific overrides should be applied as explicit dict updates below with
+# a comment explaining why they differ.  Never maintain a parallel inline copy here —
+# a key added to DEFAULT_HL_RISK_CONFIG must reach the running agents automatically.
+_DEFAULT_RISK_CONFIG = DEFAULT_HL_RISK_CONFIG.copy()
 
 _DEFAULT_STRATEGY_CONFIG = {
     # M1: enabled strategies list — registry-driven; append a setup_id here to add
@@ -279,8 +161,10 @@ _DEFAULT_STRATEGY_CONFIG = {
         # hold, so it banks the price leg slowly and lets funding compound. DORMANT (B2).
         "hl_funding_carry": {"stop_style": "ratchet", "tp_split": "30_30_40"},
     },
-    # A3 Per-interval strategy params — see _DEFAULT_RISK_CONFIG["timeframe_params"] for full
-    # commentary. Must mirror hl_default_risk_config.DEFAULT_HL_RISK_CONFIG["timeframe_params"].
+    # A3 Per-interval strategy params — mirrors DEFAULT_HL_RISK_CONFIG["timeframe_params"]
+    # (src/risk/hl_default_risk_config.py).  This copy lives in _DEFAULT_STRATEGY_CONFIG
+    # (the TA-agent config dict); the corresponding risk-config copy is derived automatically
+    # from DEFAULT_HL_RISK_CONFIG via _DEFAULT_RISK_CONFIG = DEFAULT_HL_RISK_CONFIG.copy().
     "timeframe_params": {
         "1d": {
             "hl_abrupte_ontsnapping": {"rel_volume_min": 1.8},
