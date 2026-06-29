@@ -373,6 +373,29 @@ class TestMeanReversionStrategy:
         assert result.side == Side.LONG
         assert result.setup_id == "hl_mean_reversion"
 
+    def test_fix_fires_in_htf_range_despite_hot_1m_adx(self):
+        """HL-PR-06: with regime_adx_key=adx_15m the is_range self-gate tracks the HTF.
+
+        The deadlock condition — a hot 1m ADX (90) inside an HTF range (15m ADX 12) — would
+        fail the old adx_1m is_range gate and emit nothing. On the HTF key it passes and the
+        mean-reversion signal fires, keeping the strategy coherent with the classifier/allocator.
+        """
+        s = MeanReversionStrategy({"regime_adx_key": "adx_15m"})
+        vwap = 30_000.0
+        atr = 100.0
+        result = s.on_bar(make_features(
+            adx_15m=12.0,         # HTF range (< 20) → is_range passes
+            adx_1m=90.0,          # hot 1m ADX — the old gate would have vetoed on this
+            oracle_px=vwap - 2.0 * atr,
+            vwap_1m=vwap,
+            atr_1m=atr,
+            l2_imbalance=0.2,
+            spread_bps=5.0,
+        ))
+        assert result is not None
+        assert result.side == Side.LONG
+        assert result.setup_id == "hl_mean_reversion"
+
     def test_short_above_vwap(self):
         """Price above VWAP + z*ATR, range regime, negative imbalance → SHORT signal."""
         s = _make_meanrev_strategy()

@@ -3,8 +3,14 @@
 RegimeFilter classifies the current market as trending, ranging, or in a
 volatility lockout that prevents all trading.
 
-ADX approximation: using adx_1m as proxy for 15m ADX — adx_15m is not computed
-by OnlineFeatureEngine (HL-PR-06 gap). This is a documented approximation.
+Trend/range timeframe (HL-PR-06 fix): the ADX trend/range axis reads the feature
+named by ``regime_adx_key`` (default ``adx_1m`` for backward-compat). Regime is a
+higher-timeframe structural concept — a 14-period ADX on 1-minute bars runs hot
+inside an HTF range and mislabels it as a trend, which pinned the classifier
+TRENDING and allocator-vetoed every range strategy (the zero-trades deadlock). The
+live configs (``_DEFAULT_REGIME_CONFIG`` / ``_DEFAULT_STRATEGY_CONFIG``) set
+``regime_adx_key="adx_15m"`` so the gate reads the 15m ADX. The volatility axis
+(spread / atr_1m) stays on the 1m clock — that is an acute-risk lockout, not regime.
 """
 
 from __future__ import annotations
@@ -14,6 +20,7 @@ class RegimeFilter:
     """Shared regime gate called by each strategy before entry logic.
 
     Config keys (all float, with defaults):
+      regime_adx_key: "adx_1m"   — feature key for the trend/range ADX (live sets "adx_15m")
       adx_trend_min: 25.0        — ADX must exceed this for trend regime
       adx_range_max: 20.0        — ADX must be below this for range regime
       spread_bps_lockout: 20.0   — spread > this triggers volatility lockout
@@ -21,6 +28,7 @@ class RegimeFilter:
     """
 
     def __init__(self, config: dict) -> None:
+        self._adx_key: str = str(config.get("regime_adx_key", "adx_1m"))
         self._adx_trend_min: float = float(config.get("adx_trend_min", 25.0))
         self._adx_range_max: float = float(config.get("adx_range_max", 20.0))
         self._spread_bps_lockout: float = float(config.get("spread_bps_lockout", 20.0))
@@ -65,18 +73,16 @@ class RegimeFilter:
     def is_trend(self, features: dict) -> bool:
         """Return True when the market is in a trend regime.
 
-        Trend detection is ADX-only: ``adx_1m > adx_trend_min``. An earlier version
-        also required a strictly rising 15m EMA(20) slope, but ``ema20_15m`` only
-        changes when a 15m bar closes (~once per 15 classifier cycles), so the slope
-        read exactly 0 — and this gate read False — on 14 of every 15 ticks. That
-        mislabelled strong trends (live BTC at ADX 75) as RANGE and handed them the
-        tight range stop. ADX alone is the Wilder trend signal; the dead zone between
-        ``adx_range_max`` and ``adx_trend_min`` falls through to RANGE (conservative).
+        Trend detection is ADX-only: ``features[regime_adx_key] > adx_trend_min``. An
+        earlier version also required a strictly rising 15m EMA(20) slope, but
+        ``ema20_15m`` only changes when a 15m bar closes, so the slope read exactly 0
+        on most ticks and mislabelled strong trends as RANGE. ADX alone is the Wilder
+        trend signal; the dead zone between ``adx_range_max`` and ``adx_trend_min``
+        falls through to RANGE (conservative).
 
-        Returns False if adx_1m is None (warmup guard).
+        Returns False if the configured ADX feature is None (warmup guard).
         """
-        # NOTE: using adx_1m as proxy for 15m ADX — adx_15m not computed by OnlineFeatureEngine (HL-PR-06 gap)
-        adx = features.get("adx_1m")
+        adx = features.get(self._adx_key)
         if adx is None:
             return False
         return adx > self._adx_trend_min
@@ -84,12 +90,10 @@ class RegimeFilter:
     def is_range(self, features: dict) -> bool:
         """Return True when the market is in a low-directional (range) regime.
 
-        Condition: adx_1m < adx_range_max
-        NOTE: using adx_1m as proxy for 15m ADX — adx_15m not computed by OnlineFeatureEngine (HL-PR-06 gap)
-
-        Returns False if adx_1m is None (warmup guard).
+        Condition: ``features[regime_adx_key] < adx_range_max``. Returns False if the
+        configured ADX feature is None (warmup guard).
         """
-        adx = features.get("adx_1m")
+        adx = features.get(self._adx_key)
         if adx is None:
             return False
         return adx < self._adx_range_max

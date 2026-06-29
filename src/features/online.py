@@ -107,6 +107,7 @@ class OnlineFeatureEngine:
             "ema9_15m": None,
             "ema20_15m": None,
             "ema21_15m": None,
+            "adx_15m": None,  # HTF regime ADX (HL-PR-06): the regime gate reads this
             # Microstructure
             "spread_bps": None,
             "l2_imbalance": None,
@@ -242,6 +243,10 @@ class OnlineFeatureEngine:
         """
         vwap = ta["vwap"].update(bar.close, bar.volume)
         adx = ta["adx"].update(bar.high, bar.low, prev_close)
+        # Surface the HTF ADX into the 1m snapshot under a generic adx_{tf} key (mirrors
+        # atr_{tf} above) so the regime gate can read adx_15m — the HL-PR-06 fix: regime
+        # is an HTF concept, not a 1m one. None during HTF ADX warmup.
+        vals[f"adx_{tf}"] = adx
         bb = ta["bb"].update(bar.close)
         sma = ta["vol_sma"].update(bar.volume)
         levels = ta["range"].update(bar.high, bar.low)
