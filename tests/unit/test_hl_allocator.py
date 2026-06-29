@@ -95,12 +95,22 @@ class TestActiveSetFromRegime:
         assert result.active.get("hl_breakout") is True
         assert result.active.get("hl_v_reversal") is True
 
-    def test_mixed_regimes_pick_dominant(self):
-        # 2×TRENDING vs 1×RANGE → TRENDING wins
+    def test_mixed_regimes_route_per_symbol_flat_is_union(self):
+        # WI-3: regimes are NO LONGER collapsed to one dominant active set. Each
+        # symbol routes against its own regime, and the flat `active` map is the
+        # UNION across symbols (back-compat fallback). With 2×TRENDING + 1×RANGE,
+        # the TRENDING symbols enable trend setups and the RANGE symbol enables
+        # mean_reversion — so the flat union has BOTH active.
         regime_by_symbol = {"BTC": "TRENDING", "ETH": "TRENDING", "SOL": "RANGE"}
         result = compute_allocation(regime_by_symbol, {}, _base_config(), ts_ms=1000)
+        # Flat (union) — both families live somewhere.
         assert result.active.get("hl_trend_continuation") is True
-        assert result.active.get("hl_mean_reversion") is False
+        assert result.active.get("hl_mean_reversion") is True
+        # Per-symbol routing is the real contract.
+        assert result.is_active("hl_trend_continuation", symbol="BTC") is True
+        assert result.is_active("hl_mean_reversion", symbol="BTC") is False
+        assert result.is_active("hl_mean_reversion", symbol="SOL") is True
+        assert result.is_active("hl_trend_continuation", symbol="SOL") is False
 
 
 # ---------------------------------------------------------------------------
@@ -381,3 +391,59 @@ class TestVReversalAllocation:
         result = compute_allocation({"BTC": "unknown"}, {}, _base_config(max_concurrent=3), ts_ms=1000)
         assert sum(1 for v in result.active.values() if v) == 3
         assert result.active.get("hl_v_reversal") is False
+
+
+# ---------------------------------------------------------------------------
+# WI-3 — per-symbol regime routing (active_by_symbol)
+# ---------------------------------------------------------------------------
+
+class TestPerSymbolRegimeRouting:
+    """compute_allocation must build a PER-SYMBOL active map, not collapse all
+    symbols into one portfolio-dominant regime."""
+
+    def test_mixed_regimes_route_per_symbol(self):
+        # BTC RANGE, ETH TRENDING — the classic collapse bug. Each symbol must
+        # get ITS regime's active set, not the dominant one.
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        # BTC (RANGE) → mean_reversion active, trend setups inactive.
+        assert result.active_by_symbol["BTC"].get("hl_mean_reversion") is True
+        assert result.active_by_symbol["BTC"].get("hl_trend_continuation") is False
+        assert result.active_by_symbol["BTC"].get("hl_breakout") is False
+        # ETH (TRENDING) → trend setups active, mean_reversion inactive.
+        assert result.active_by_symbol["ETH"].get("hl_trend_continuation") is True
+        assert result.active_by_symbol["ETH"].get("hl_breakout") is True
+        assert result.active_by_symbol["ETH"].get("hl_mean_reversion") is False
+
+    def test_is_active_routes_per_symbol_on_computed_config(self):
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        assert result.is_active("hl_mean_reversion", symbol="BTC") is True
+        assert result.is_active("hl_mean_reversion", symbol="ETH") is False
+        assert result.is_active("hl_trend_continuation", symbol="ETH") is True
+        assert result.is_active("hl_trend_continuation", symbol="BTC") is False
+
+    def test_flat_active_is_union_for_back_compat(self):
+        # The flat `active` map is retained as the back-compat fallback. It must
+        # mark a setup active if ANY symbol has it active (union) so a symbol-less
+        # is_active() never wrongly suppresses a setup that is live somewhere.
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        assert result.is_active("hl_mean_reversion") is True  # active on BTC
+        assert result.is_active("hl_trend_continuation") is True  # active on ETH
+
+    def test_single_symbol_behaviour_unchanged(self):
+        # Keep behaviour identical when only one symbol is configured: the flat
+        # map equals the per-symbol map for that symbol.
+        result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
+        for sid, flag in result.active.items():
+            assert result.active_by_symbol["BTC"].get(sid) == flag
+
+    def test_per_symbol_map_keyed_by_each_symbol(self):
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        assert set(result.active_by_symbol.keys()) == {"BTC", "ETH"}

@@ -71,27 +71,57 @@ def compute_allocation(
     min_sample: int = int(config.get("allocator_min_sample", _DEFAULT_MIN_SAMPLE))
     family_overrides: dict[str, str] = config.get("allocator_family_overrides", {})
 
-    # ── Step 1: active set from dominant regime ──────────────────────────────
+    # ── Step 1: PER-SYMBOL active set from each symbol's own regime (WI-3) ─────
+    # Each symbol is routed against ITS regime's active set, not a single
+    # portfolio-dominant regime — so a RANGE symbol and a TRENDING symbol each
+    # get their correct setups instead of one symbol's regime overriding both.
+    #
+    # The portfolio-dominant regime is still used to build the GLOBAL weight
+    # tilt + the flat fallback `active` map: weights are a single portfolio-level
+    # capital split (family-heat / weight-cap logic stays global per the brief),
+    # and the flat map is the union of every symbol's active set so symbol-less
+    # callers (and OLD consumers) never wrongly suppress a setup live somewhere.
     dominant = _pick_dominant_regime(regime_by_symbol, regime_rules)
     base_active_set: list[str] = regime_rules.get(dominant, regime_rules.get("unknown", _ALL_KNOWN_SETUPS[:]))
 
-    # ── Step 2: expectancy tilt ──────────────────────────────────────────────
+    # ── Step 2: expectancy tilt (portfolio-global) ───────────────────────────
     raw_weights: dict[str, float] = {}
     for setup_id in base_active_set:
         raw_weights[setup_id] = _tilt_weight(setup_id, metrics, min_sample, tilt_min, tilt_max)
 
-    # ── Step 3: normalize, floors, max_concurrent ───────────────────────────
+    # ── Step 3: normalize, floors, max_concurrent (portfolio-global) ─────────
     active_ids, final_weights = _normalize_and_filter(
         raw_weights, min_weight_floor, max_concurrent
     )
 
-    # Build full active dict — all known setups listed; inactive = False
+    # Per-symbol active map: each configured symbol → {setup_id → active?} for
+    # ITS regime's active set. The same normalize/floor/cap rules apply so the
+    # set is consistent with the global weight split.
+    active_by_symbol: dict[str, dict[str, bool]] = {}
+    union_active: set[str] = set()
+    for symbol, regime in regime_by_symbol.items():
+        label = (regime or "unknown").strip() or "unknown"
+        sym_set: list[str] = regime_rules.get(label, regime_rules.get("unknown", _ALL_KNOWN_SETUPS[:]))
+        sym_raw = {sid: _tilt_weight(sid, metrics, min_sample, tilt_min, tilt_max) for sid in sym_set}
+        sym_active_ids, _ = _normalize_and_filter(sym_raw, min_weight_floor, max_concurrent)
+        # Every known setup is listed explicitly (False when inactive) so callers
+        # never fall through to the is_active=True default for a known setup.
+        all_for_symbol = set(_ALL_KNOWN_SETUPS) | set(sym_set)
+        active_by_symbol[symbol] = {sid: (sid in sym_active_ids) for sid in all_for_symbol}
+        union_active |= sym_active_ids
+
+    # Build flat active dict — back-compat fallback. Union across symbols so a
+    # setup active for ANY symbol reads active to a symbol-less caller. When the
+    # allocator has no symbols (empty input) the dominant-regime set is used.
+    flat_active_ids = union_active if regime_by_symbol else active_ids
     all_setups = set(_ALL_KNOWN_SETUPS) | set(base_active_set)
-    active: dict[str, bool] = {sid: (sid in active_ids) for sid in all_setups}
+    for sym_map in active_by_symbol.values():
+        all_setups |= set(sym_map.keys())
+    active: dict[str, bool] = {sid: (sid in flat_active_ids) for sid in all_setups}
     weights: dict[str, float] = {sid: final_weights.get(sid, 0.0) for sid in all_setups}
 
-    # Families only for active setups
-    families = resolve_families(active_ids, family_overrides)
+    # Families only for active setups (portfolio-global view)
+    families = resolve_families(active_ids | union_active, family_overrides)
     # Pad with "unknown" for the inactive ones (keeps the shape consistent)
     for sid in all_setups:
         if sid not in families:
@@ -105,6 +135,7 @@ def compute_allocation(
         active=active,
         weights=weights,
         families=families,
+        active_by_symbol=active_by_symbol,
     )
 
 

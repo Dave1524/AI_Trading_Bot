@@ -251,4 +251,118 @@ class TestCycleInterval:
         db = _make_db_manager(tmp_path)
 
         agent = _make_agent(redis_client, hl_config, cfg, db)
-        assert agent._get_cycle_interval_sec() == 120.0
+        # The agent's loop runs at the FAST regime-poll cadence (WI-2); the slow
+        # journal tilt is gated INSIDE the cycle by allocator_interval_sec.
+        assert agent._get_cycle_interval_sec() == 60.0
+
+    def test_regime_poll_sec_from_config(self, tmp_path):
+        redis_client = _make_redis_client()
+        hl_config = _make_hl_config()
+        cfg = _base_risk_config()
+        cfg["allocator_regime_poll_sec"] = 30.0
+        db = _make_db_manager(tmp_path)
+
+        agent = _make_agent(redis_client, hl_config, cfg, db)
+        assert agent._get_cycle_interval_sec() == 30.0
+
+
+# ---------------------------------------------------------------------------
+# WI-2 — decouple active-set cadence from journal weight-tilt
+# ---------------------------------------------------------------------------
+
+def _seed_regime(redis_ops, symbol: str, regime: str) -> None:
+    redis_ops.string_set(regime_current(symbol), json.dumps({
+        "regime": regime,
+        "adx": 28.0, "atr_pct": 1.0, "atr_percentile": 0.5,
+        "confidence": 0.7, "symbol": symbol,
+        "ts_ms": int(time.time() * 1000),
+    }))
+
+
+class TestCadenceDecouple:
+    def test_regime_change_republishes_within_one_fast_tick(self, tmp_path):
+        redis_client = _make_redis_client()
+        redis_ops = RedisOperations(redis_client)
+        hl_config = _make_hl_config(["BTC"])
+        db = _make_db_manager(tmp_path)
+        agent = _make_agent(redis_client, hl_config, _base_risk_config(enabled=True), db)
+
+        with patch("agents.hl_allocator_agent.is_data_fresh", return_value=True):
+            with patch("agents.hl_allocator_agent.journal_repo") as mock_journal:
+                mock_journal.get_expectancy_by_setup.return_value = []
+                # First slow tick at t=1000: regime TRENDING.
+                _seed_regime(redis_ops, "BTC", "TRENDING")
+                with patch("agents.hl_allocator_agent.time.time", return_value=1000.0):
+                    agent.run_cycle()
+                raw1 = redis_ops.string_get(hl_allocator_config())
+                cfg1 = AllocationConfig.from_json(raw1)
+                assert cfg1.is_active("hl_mean_reversion", symbol="BTC") is False
+
+                # Regime FLIPS to RANGE before the 300s slow interval elapses.
+                _seed_regime(redis_ops, "BTC", "RANGE")
+                # Next FAST tick a few seconds later (well under 300s).
+                with patch("agents.hl_allocator_agent.time.time", return_value=1010.0):
+                    agent.run_cycle()
+                raw2 = redis_ops.string_get(hl_allocator_config())
+                cfg2 = AllocationConfig.from_json(raw2)
+                # Active set was re-evaluated on the regime label change.
+                assert cfg2.is_active("hl_mean_reversion", symbol="BTC") is True
+                assert cfg2.is_active("hl_v_reversal", symbol="BTC") is False
+
+    def test_journal_not_reread_until_slow_interval_elapses(self, tmp_path):
+        redis_client = _make_redis_client()
+        redis_ops = RedisOperations(redis_client)
+        hl_config = _make_hl_config(["BTC"])
+        db = _make_db_manager(tmp_path)
+        cfg = _base_risk_config(enabled=True)
+        cfg["allocator_interval_sec"] = 300.0
+        cfg["allocator_regime_poll_sec"] = 60.0
+        agent = _make_agent(redis_client, hl_config, cfg, db)
+
+        with patch("agents.hl_allocator_agent.is_data_fresh", return_value=True):
+            with patch("agents.hl_allocator_agent.journal_repo") as mock_journal:
+                mock_journal.get_expectancy_by_setup.return_value = []
+                _seed_regime(redis_ops, "BTC", "TRENDING")
+                # First tick — slow tilt runs once (journal read).
+                with patch("agents.hl_allocator_agent.time.time", return_value=1000.0):
+                    agent.run_cycle()
+                assert mock_journal.get_expectancy_by_setup.call_count == 1
+
+                # Regime flips → fast active-set republish, but journal MUST NOT
+                # be re-read (slow interval not elapsed).
+                _seed_regime(redis_ops, "BTC", "RANGE")
+                with patch("agents.hl_allocator_agent.time.time", return_value=1010.0):
+                    agent.run_cycle()
+                assert mock_journal.get_expectancy_by_setup.call_count == 1
+
+                # No regime change, still under 300s → no republish, no journal read.
+                with patch("agents.hl_allocator_agent.time.time", return_value=1100.0):
+                    agent.run_cycle()
+                assert mock_journal.get_expectancy_by_setup.call_count == 1
+
+                # Slow interval elapses (>= 300s since last tilt) → journal re-read.
+                with patch("agents.hl_allocator_agent.time.time", return_value=1301.0):
+                    agent.run_cycle()
+                assert mock_journal.get_expectancy_by_setup.call_count == 2
+
+    def test_no_regime_change_no_republish_between_slow_ticks(self, tmp_path):
+        redis_client = _make_redis_client()
+        redis_ops = RedisOperations(redis_client)
+        hl_config = _make_hl_config(["BTC"])
+        db = _make_db_manager(tmp_path)
+        agent = _make_agent(redis_client, hl_config, _base_risk_config(enabled=True), db)
+
+        with patch("agents.hl_allocator_agent.is_data_fresh", return_value=True):
+            with patch("agents.hl_allocator_agent.journal_repo") as mock_journal:
+                mock_journal.get_expectancy_by_setup.return_value = []
+                _seed_regime(redis_ops, "BTC", "TRENDING")
+                with patch("agents.hl_allocator_agent.time.time", return_value=1000.0):
+                    agent.run_cycle()
+                raw1 = redis_ops.string_get(hl_allocator_config())
+
+                # Same regime, fast tick — config must be byte-identical (no rewrite
+                # of allocator_id) since nothing changed.
+                with patch("agents.hl_allocator_agent.time.time", return_value=1010.0):
+                    agent.run_cycle()
+                raw2 = redis_ops.string_get(hl_allocator_config())
+                assert raw1 == raw2

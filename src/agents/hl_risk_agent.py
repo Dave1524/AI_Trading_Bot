@@ -286,8 +286,10 @@ class HLRiskAgent(BaseAgent):
         # turned off. Floor config (missing/garbage key) marks every setup active,
         # so this is a no-op until the allocator publishes. Runs before sizing so a
         # deactivated strategy wastes no stop/target compute.
+        # WI-3: gate against THIS symbol's per-symbol active set (falls back to the
+        # flat map for OLD/floor configs that carry no per-symbol routing).
         setup_id = unified.setup_id or ""
-        if not allocation.is_active(setup_id):
+        if not allocation.is_active(setup_id, symbol=symbol):
             logger.info(
                 "[hl_risk] Allocator-inactive veto symbol=%s setup=%s side=%s",
                 symbol,

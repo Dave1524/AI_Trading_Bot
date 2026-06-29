@@ -1492,6 +1492,104 @@ class TestAllocatorWeighting:
         assert fields["allocator_active"] == "True"
 
 
+class TestAllocatorPerSymbolRouting:
+    """WI-3 — the active-set veto consults the PER-SYMBOL active map.
+
+    A single published AllocationConfig carries per-symbol active sets. In the
+    SAME cycle, an ETH signal must be gated against ETH's regime active set, not
+    a portfolio-dominant one: ETH-TRENDING approves ewmac (TRENDING) and vetoes
+    mean_reversion (RANGE-only).
+    """
+
+    def _agent(self, client) -> HLRiskAgent:
+        return HLRiskAgent(
+            load_config(),
+            _hl_config(["ETH"]),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+
+    def _publish(self, ops, setup_id: str, exchange_ts: int) -> None:
+        ops.string_set(hl_features("ETH"), json.dumps(_features()), ttl=None)
+        publish_signal(
+            ops,
+            Signal(
+                symbol="ETH",
+                side=Side.LONG,
+                size=1.0,
+                confidence=0.65,
+                setup_id=setup_id,
+                exchange_ts=exchange_ts,
+            ),
+        )
+
+    def _write_per_symbol_config(self, ops) -> None:
+        # ETH is TRENDING; per-symbol map activates ewmac, deactivates mean_reversion.
+        cfg = AllocationConfig(
+            allocator_id="test-ps",
+            ts_ms=1,
+            source="deterministic",
+            regime_by_symbol={"ETH": "TRENDING"},
+            # Flat fallback (union) would mark BOTH active — the test proves the
+            # per-symbol map overrides the flat map for the veto.
+            active={"hl_ewmac": True, "hl_mean_reversion": True},
+            weights={"hl_ewmac": 1.0, "hl_mean_reversion": 1.0},
+            families={},
+            active_by_symbol={
+                "ETH": {"hl_ewmac": True, "hl_mean_reversion": False},
+            },
+        )
+        ops.string_set(hl_allocator_config(), cfg.to_json(), ttl=None)
+
+    def test_eth_trending_vetoes_mean_reversion(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._write_per_symbol_config(ops)
+        self._publish(ops, "hl_mean_reversion", exchange_ts=20_001)
+        agent.run_cycle()
+        # RANGE-only setup on a TRENDING symbol → vetoed (no approval).
+        assert ops.stream_len(hl_risk_approved("ETH")) == 0
+        fb = ops.hash_get(hl_risk_feedback("ETH"))
+        assert fb.get("reason") == "allocator_inactive"
+
+    def test_eth_trending_approves_ewmac(self, global_config):
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._write_per_symbol_config(ops)
+        self._publish(ops, "hl_ewmac", exchange_ts=20_002)
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004
+        ):
+            agent.run_cycle()
+        # TRENDING setup on a TRENDING symbol → approved.
+        assert ops.stream_len(hl_risk_approved("ETH")) >= 1
+
+    def test_old_flat_config_still_gates_via_fallback(self, global_config):
+        # BACK-COMPAT: an OLD config (flat active map, no per-symbol) still gates
+        # correctly through the flat fallback.
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        old_json = json.dumps({
+            "allocator_id": "old",
+            "ts_ms": 1,
+            "source": "deterministic",
+            "regime_by_symbol": {"ETH": "TRENDING"},
+            "active": {"hl_ewmac": True, "hl_mean_reversion": False},
+            "weights": {"hl_ewmac": 1.0, "hl_mean_reversion": 0.0},
+            "families": {},
+        })
+        ops.string_set(hl_allocator_config(), old_json, ttl=None)
+        self._publish(ops, "hl_mean_reversion", exchange_ts=20_003)
+        agent.run_cycle()
+        assert ops.stream_len(hl_risk_approved("ETH")) == 0
+        fb = ops.hash_get(hl_risk_feedback("ETH"))
+        assert fb.get("reason") == "allocator_inactive"
+
+
 class TestPortfolioRiskGate:
     """M3.2 — family/correlation heat + concurrency floor enforced in HLRiskAgent.
 
