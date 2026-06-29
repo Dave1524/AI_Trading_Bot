@@ -228,7 +228,22 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         # hl_trend_continuation PAUSED 2026-06-20.
         # hl_ewmac ADDED 2026-06-23 (B1 GO @ 1d, family "trend" — the systematic
         # bidirectional trend sleeve; supplies the short leg the structural book lacks).
-        "TRENDING": ["hl_breakout", "hl_v_reversal", "hl_ewmac"],
+        # ── WI-5 — hl_breakout DORMANT (2026-06-29) ──────────────────────────────
+        # hl_breakout REMOVED from TRENDING (and "unknown"). NOT a fire-rate problem:
+        # measured on 8000 BTC+ETH 5m bars (Binance, ~27d, 2026-06) its ATR-compression
+        # gate (atr_5m/mean20 < 0.90) passes ~24-27% of ALL bars, and ~18-20% of
+        # TRENDING bars (full strategy ~9-10% once the l2_imbalance direction gate is
+        # applied) — it fires plenty. The defect is REGIME MISMATCH + NO NET EDGE: the
+        # compression gate is a low-vol COIL detector that fires MORE in RANGING (~30%)
+        # than in the TRENDING regime it is allocator-permitted in (~18-20%), and the
+        # setup has never cleared the harness net of the ~12 bps fee floor. It is a 5m
+        # setup (vs the validated HTF 1d book) — loosening compression_ratio to 0.95/1.0
+        # would only RAISE the count of sub-fee-floor 5m trades, which the keystone
+        # forbids. Keeping it allocator-active diluted the validated v_reversal+ewmac
+        # TRENDING book with un-vetted signals. Code retained (src/strategy/breakout.py)
+        # + still in run_hl strategies_enabled; re-enable ONLY on a recorded harness GO
+        # by re-adding "hl_breakout" here.
+        "TRENDING": ["hl_v_reversal", "hl_ewmac"],
         # hl_range_reversion is a range-extreme fade — valid in RANGE; also added to "unknown"
         # for cold-start coverage alongside hl_mean_reversion (both in the "reversion" family,
         # sharing the allocator_max_family_heat_R cap).
@@ -236,7 +251,8 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         # VOLATILE stays [] on purpose: volatile_regime_mode="veto" hard-rejects ALL entries
         # in VOLATILE at the risk agent BEFORE this allocator gate is consulted.
         "VOLATILE": [],
-        # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23).
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_breakout", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23);
+        # hl_breakout removed (DORMANT 2026-06-29, WI-5 — see TRENDING note above).
+        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }
