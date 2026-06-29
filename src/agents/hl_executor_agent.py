@@ -63,6 +63,12 @@ from risk.hl_stop_hit_monitor import HLStopHitMonitor
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 from strategy.base import Signal
+from venues.hyperliquid.adapters import (
+    count_resumed_skip,
+    is_stream_entry_stale,
+    load_durable_cursor,
+    save_durable_cursor,
+)
 from venues.hyperliquid.config import HLConfig
 
 if TYPE_CHECKING:
@@ -202,6 +208,10 @@ class HLExecutorAgent(BaseAgent):
         self._stop_hit_monitor: HLStopHitMonitor | None = None
         self._metrics: MetricsEmitter | None = None
         self._last_ids: dict[str, str] = {}
+        # WI-1: symbols whose risk_approved cursor was resumed from a DURABLE offset;
+        # the resume-time staleness filter is armed for their first post-restart drain
+        # only (steady-state approvals flow through untouched).
+        self._approved_resume_pending: set[str] = set()
         # Phase 3 Slice C — manual-intent write path. The executor is the single
         # consumer of hl:manual_intent (validated inline via HLRiskLimits; the
         # risk agent sleeps during a halt and could not process a close).
@@ -314,26 +324,45 @@ class HLExecutorAgent(BaseAgent):
             self._metrics = MetricsEmitter(self.redis_ops)
             for symbol in self._hl_config.symbols:
                 self._last_ids[symbol] = "0-0"
-                # Cold start: do not XRANGE the full hl:risk_approved backlog (up to maxlen=1000).
-                # Replaying stale approvals causes paper rejects → consecutive_rejects → kill switch.
-                try:
-                    newest = self.redis_ops.stream_rev_range(hl_risk_approved(symbol), count=1)
-                    if newest:
-                        entry_id = newest[0][0]
-                        if isinstance(entry_id, bytes):
-                            entry_id = entry_id.decode()
-                        self._last_ids[symbol] = entry_id
-                        logger.info(
-                            "[hl_executor] Seeded risk_approved cursor %s → %s (skip backlog)",
-                            symbol,
-                            entry_id,
-                        )
-                except Exception as e:
-                    logger.warning(
-                        "[hl_executor] Could not seed risk_approved cursor for %s: %s",
+                # WI-1: prefer the DURABLE cursor — resume strictly AFTER the last
+                # PROCESSED approval so a restart does not silently lose approvals
+                # emitted while down. A resume-time staleness filter in
+                # _consume_and_execute ACK-skips stale backlog entries (counted),
+                # which is what makes durable resume safe (replaying stale approvals
+                # would cause paper rejects → consecutive_rejects → kill switch).
+                durable = load_durable_cursor(self.redis_ops, "executor", symbol)
+                if durable is not None:
+                    self._last_ids[symbol] = durable
+                    self._approved_resume_pending.add(symbol)
+                    logger.info(
+                        "[hl_executor] Resumed risk_approved cursor %s → %s (durable)",
                         symbol,
-                        e,
+                        durable,
                     )
+                else:
+                    # Genuine first run: skip retained backlog (seed to latest).
+                    try:
+                        newest = self.redis_ops.stream_rev_range(
+                            hl_risk_approved(symbol), count=1
+                        )
+                        if newest:
+                            entry_id = newest[0][0]
+                            if isinstance(entry_id, bytes):
+                                entry_id = entry_id.decode()
+                            self._last_ids[symbol] = entry_id
+                            save_durable_cursor(self.redis_ops, "executor", symbol, entry_id)
+                            logger.info(
+                                "[hl_executor] Seeded risk_approved cursor %s → %s "
+                                "(skip backlog, first run)",
+                                symbol,
+                                entry_id,
+                            )
+                    except Exception as e:
+                        logger.warning(
+                            "[hl_executor] Could not seed risk_approved cursor for %s: %s",
+                            symbol,
+                            e,
+                        )
                 # Same backlog-skip for manual intents: a pre-restart intent must
                 # never replay against a fresh book.
                 self._intent_last_ids[symbol] = self._seed_intent_cursor(symbol)
@@ -530,9 +559,17 @@ class HLExecutorAgent(BaseAgent):
         if not entries:
             return
 
+        staleness_ms = int(self.config.risk.stale_data_threshold_sec * 1000)
+        now_ms = int(time.time() * 1000)
+        # Staleness filter armed only for the first post-resume drain per symbol.
+        apply_staleness = symbol in self._approved_resume_pending
+        self._approved_resume_pending.discard(symbol)
         for entry_id, fields in entries:
             eid = entry_id.decode() if isinstance(entry_id, bytes) else entry_id
+            # WI-1: advance + persist the durable cursor for EVERY entry (executed
+            # or ACK-skipped) so a restart resumes strictly after it (off-by-one safe).
             self._last_ids[symbol] = eid
+            save_durable_cursor(self.redis_ops, "executor", symbol, eid)
 
             f = {
                 (k.decode() if isinstance(k, bytes) else k): (
@@ -540,6 +577,22 @@ class HLExecutorAgent(BaseAgent):
                 )
                 for k, v in fields.items()
             }
+
+            # WI-1: resume-time staleness filter — a backlog approval older than the
+            # freshness window is ACK-skipped (counted), NEVER executed. Replaying a
+            # stale approval would only produce a paper reject (consecutive_rejects →
+            # kill switch). An intentional skip: no record_reject, cursor already advanced.
+            if apply_staleness and is_stream_entry_stale(
+                int(f.get("exchange_ts", 0) or 0), staleness_ms=staleness_ms, now_ms=now_ms
+            ):
+                count_resumed_skip(self.redis_ops)
+                logger.info(
+                    "[hl_executor] ACK-skipped stale resume approval %s %s ts=%s",
+                    symbol,
+                    eid,
+                    f.get("exchange_ts"),
+                )
+                continue
 
             if self._circuit_breaker.is_tripped():
                 self._metrics.increment("rejects_total")

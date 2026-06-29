@@ -313,6 +313,19 @@ def hl_risk_approved(symbol: str) -> str:
     return f"hl:risk_approved:{symbol}"
 
 
+def hl_stream_cursor(consumer: str) -> str:
+    """Hash: durable last-processed stream id per symbol for a stream consumer.
+
+    Field = symbol, value = last-processed stream entry id (e.g. ``"170-0"``).
+    Persisted so a restart (deploy / crash / lock-steal) resumes strictly AFTER
+    the last PROCESSED id instead of skipping every entry emitted while down
+    (WI-1 signal durability). Consumers: ``"risk"`` (hl:signals→Risk) and
+    ``"executor"`` (hl:risk_approved→Executor). A staleness filter still
+    ACK-skips entries older than the freshness window on resume.
+    """
+    return f"hl:stream_cursor:{consumer}"
+
+
 def hl_risk_feedback(symbol: str) -> str:
     """Hash: one-way A2A feedback Risk → TA. {reason, confidence, ts_ms}; TTL 300s.
 
@@ -499,6 +512,7 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:signals:{symbol}": "stream",
     "hl:regime:current:{symbol}": "string",
     "hl:risk_approved:{symbol}": "stream",
+    "hl:stream_cursor:{consumer}": "hash",
     "hl:risk:feedback:{symbol}": "hash",
     "hl:executor:realized_pnl": "string",
     "hl:executor:positions": "string",

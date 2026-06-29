@@ -13,7 +13,9 @@ from execution.paper_sim import Order, PaperSim
 from redis_layer.keys import (
     hl_executor_positions,
     hl_executor_realized_pnl,
+    hl_monitoring_metrics,
     hl_signals,
+    hl_stream_cursor,
     hl_trade_log,
 )
 from redis_layer.operations import RedisOperations
@@ -24,6 +26,73 @@ from risk.hl_limits import HLRiskLimits
 from venues.hyperliquid.config import HLConfig
 
 logger = logging.getLogger("polyscalper.venues.hyperliquid.adapters")
+
+# Default freshness window for resume-time staleness filtering (ms). Mirrors the
+# 30s data-staleness concept used elsewhere on the HL path.
+DEFAULT_STALENESS_MS = 30_000
+# Real Hyperliquid exchange_ts are epoch milliseconds; values below this are
+# synthetic unit-test/adapter timestamps and are NOT age-checkable.
+_EPOCH_MS_FLOOR = 1_000_000_000_000
+
+
+# --- WI-1: durable cursor + staleness primitives (shared by BOTH stream hops) ---
+
+
+def load_durable_cursor(ops: RedisOperations, consumer: str, symbol: str) -> str | None:
+    """Read the persisted last-processed stream id for (consumer, symbol).
+
+    Returns ``None`` when no cursor was ever stored (genuine first run) so the
+    caller can fall back to skip-backlog seeding. Fail-safe: a Redis error logs
+    and returns ``None`` (treated as first run).
+    """
+    try:
+        val = ops.hash_get_field(hl_stream_cursor(consumer), symbol)
+    except Exception as exc:
+        logger.warning(
+            "[hl_durability] cursor read failed consumer=%s symbol=%s: %s",
+            consumer, symbol, exc,
+        )
+        return None
+    if val is None:
+        return None
+    return val.decode() if isinstance(val, bytes) else str(val)
+
+
+def save_durable_cursor(
+    ops: RedisOperations, consumer: str, symbol: str, entry_id: str
+) -> None:
+    """Persist the last-processed stream id for (consumer, symbol). Fail-safe."""
+    try:
+        ops.hash_set(hl_stream_cursor(consumer), {symbol: entry_id})
+    except Exception as exc:
+        logger.warning(
+            "[hl_durability] cursor save failed consumer=%s symbol=%s: %s",
+            consumer, symbol, exc,
+        )
+
+
+def is_stream_entry_stale(ts_ms: int, *, staleness_ms: int, now_ms: int) -> bool:
+    """True when a stream entry is too old to still be actionable on resume.
+
+    Mirrors the risk agent ``_is_stale_signal`` window semantics:
+      * ts <= 0          -> stale (no usable timestamp).
+      * ts below the epoch-ms floor -> NOT age-checkable (synthetic unit ts) -> fresh.
+      * otherwise        -> stale iff (now - ts) exceeds the freshness window.
+    """
+    ts = int(ts_ms or 0)
+    if ts <= 0:
+        return True
+    if ts < _EPOCH_MS_FLOOR:
+        return False
+    return (now_ms - ts) > staleness_ms
+
+
+def count_resumed_skip(ops: RedisOperations) -> None:
+    """Increment the observable signals_resumed_skipped_total counter. Fail-safe."""
+    try:
+        ops.hash_increment(hl_monitoring_metrics(), "signals_resumed_skipped_total", 1)
+    except Exception as exc:
+        logger.warning("[hl_durability] resumed-skip metric increment failed: %s", exc)
 
 
 class HLMarketListSource:
@@ -49,21 +118,47 @@ class HLSignalSource:
         symbols: list[str],
         *,
         skip_existing: bool = False,
+        consumer: str = "risk",
+        staleness_ms: int = DEFAULT_STALENESS_MS,
     ) -> None:
         self._ops = redis_ops
         self._symbols = symbols
+        self._consumer = consumer
+        self._staleness_ms = int(staleness_ms)
         self._last_ids: dict[str, str] = {s: "0-0" for s in symbols}
+        # The resume-time staleness filter applies ONLY to the FIRST drain after a
+        # durable resume (skip_existing=True with a persisted cursor). After that
+        # first drain, steady-state signals flow through untouched — the downstream
+        # risk agent owns real-time staleness rejection (its _is_stale_signal, which
+        # counts as rejects_total). Without skip_existing the filter is never armed.
+        self._resume_pending: set[str] = set()
         if skip_existing:
-            self._seed_to_latest()
+            self._seed_cursors()
 
-    def _seed_to_latest(self) -> None:
-        """Skip retained Redis Stream backlog on cold start.
+    def _seed_cursors(self) -> None:
+        """WI-1: durable resume + skip-backlog seeding per symbol.
 
-        Live HL streams are capped but persistent. Starting at "0-0" after a restart
-        replays old signals as new risk inputs, so production consumers seed to the
-        latest retained ID and only process entries appended after initialization.
+        On (re)start, prefer the DURABLE cursor persisted to Redis: resume
+        strictly AFTER the last PROCESSED id so signals emitted while the engine
+        was down are NOT silently lost. A resume-time staleness filter in
+        ``get_signals`` then ACK-skips entries too old to still be actionable.
+
+        With NO persisted cursor (genuine first run), fall back to the historical
+        skip-backlog behaviour: seed to the latest retained id so a cold start
+        does not replay the entire retained stream as fresh risk inputs.
         """
         for symbol in self._symbols:
+            durable = load_durable_cursor(self._ops, self._consumer, symbol)
+            if durable is not None:
+                self._last_ids[symbol] = durable
+                # Arm the staleness filter for this symbol's first post-resume drain.
+                self._resume_pending.add(symbol)
+                logger.info(
+                    "[hl_signal_source] Resumed signal cursor %s -> %s (durable)",
+                    symbol,
+                    durable,
+                )
+                continue
             try:
                 newest = self._ops.stream_rev_range(hl_signals(symbol), count=1)
             except Exception as exc:
@@ -79,8 +174,9 @@ class HLSignalSource:
             if isinstance(entry_id, bytes):
                 entry_id = entry_id.decode()
             self._last_ids[symbol] = entry_id
+            save_durable_cursor(self._ops, self._consumer, symbol, entry_id)
             logger.info(
-                "[hl_signal_source] Seeded signal cursor %s -> %s (skip backlog)",
+                "[hl_signal_source] Seeded signal cursor %s -> %s (skip backlog, first run)",
                 symbol,
                 entry_id,
             )
@@ -98,10 +194,15 @@ class HLSignalSource:
         (fail-safe: a bad hint must never break the trading path).
         """
         signals: list[UnifiedSignal] = []
+        now_ms = int(time.time() * 1000)
         for symbol in self._symbols:
             last_id = self._last_ids[symbol]
             start = exclusive_stream_start(last_id)
             entries = self._ops.stream_range(hl_signals(symbol), start=start, end="+")
+            # Staleness filter armed only for the first post-resume drain (the backlog
+            # that accumulated while the engine was down).
+            apply_staleness = symbol in self._resume_pending
+            self._resume_pending.discard(symbol)
             for entry_id, fields in entries:
                 entry_id_str = entry_id.decode() if isinstance(entry_id, bytes) else entry_id
                 f = {
@@ -110,6 +211,25 @@ class HLSignalSource:
                     )
                     for k, v in fields.items()
                 }
+                # WI-1: advance + persist the cursor for EVERY entry (processed or
+                # ACK-skipped) so a restart never re-reads it (off-by-one safe).
+                self._last_ids[symbol] = entry_id_str
+                save_durable_cursor(self._ops, self._consumer, symbol, entry_id_str)
+                # Resume-time staleness filter: a backlog entry older than the
+                # freshness window is ACK-skipped (counted), never processed —
+                # replaying it would only generate stale paper rejects.
+                ts_ms = int(f.get("exchange_ts", 0) or 0)
+                if apply_staleness and is_stream_entry_stale(
+                    ts_ms, staleness_ms=self._staleness_ms, now_ms=now_ms
+                ):
+                    count_resumed_skip(self._ops)
+                    logger.info(
+                        "[hl_signal_source] ACK-skipped stale resume entry %s %s ts=%s",
+                        symbol,
+                        entry_id_str,
+                        ts_ms,
+                    )
+                    continue
                 signals.append(
                     UnifiedSignal(
                         venue="hyperliquid",
@@ -126,7 +246,6 @@ class HLSignalSource:
                         rationale=f.get("rationale", ""),
                     )
                 )
-                self._last_ids[symbol] = entry_id_str
         return signals
 
 
