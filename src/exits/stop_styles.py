@@ -7,6 +7,17 @@
 
 An empty/unknown style is treated as ``trail`` so legacy signals keep today's
 behavior at every hop.
+
+NOTE — the ``trail`` path is NOT dead code, even though the live config
+(``scripts/run_hl.py`` ``management_profiles``) currently sets every strategy to
+``ratchet``. It is retained because it is reachable: (1) the fail-safe default
+above (any empty/malformed wire value resolves here); (2)
+``ManagementProfile.stop_style`` defaults to ``trail`` for a profile-less signal;
+(3) ``chandelier_level`` is called directly by the live executor's
+``_apply_chandelier_trail`` (shared by the ratchet-runner trail too); and (4)
+``ChandelierTrail`` drives ``src/backtest/pipeline_backtester.py`` and
+``chandelier_level`` drives ``src/exits/shadow_exit.py``. Guarded by
+``tests/unit/test_hl_stop_styles.py``.
 """
 
 from __future__ import annotations
