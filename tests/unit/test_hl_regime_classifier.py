@@ -211,6 +211,60 @@ class TestRelativeSpikeGate:
         assert d.regime == expected
 
 
+class TestHtfAdxKey:
+    """HL-PR-06 fix: the regime gate reads a higher-timeframe ADX (``regime_adx_key``).
+
+    Regime is an HTF structural concept; a 14-period ADX on 1m bars runs hot inside an HTF
+    range and pinned the classifier TRENDING (the zero-trades deadlock). With
+    ``regime_adx_key="adx_15m"`` the label tracks the HTF state and ignores the 1m ADX.
+    """
+
+    def _cfg(self) -> dict:
+        return _config(regime_adx_key="adx_15m")
+
+    def _feat(self, *, adx_15m, adx_1m: float, atr_bps: float = 2.0) -> dict:
+        f = _features(adx=adx_1m, atr_bps=atr_bps, ema=100.0)
+        f["adx_15m"] = adx_15m
+        return f
+
+    def test_htf_range_with_hot_1m_adx_is_range(self):
+        # The exact deadlock: 1m ADX screaming (90) inside an HTF range (15m ADX 12).
+        decision = RegimeClassifier(self._cfg()).classify(self._feat(adx_15m=12.0, adx_1m=90.0))
+        assert decision.regime == REGIME_RANGE
+        assert decision.adx == pytest.approx(12.0)  # reports the HTF adx, not the 1m
+
+    def test_htf_trend_is_trending(self):
+        decision = RegimeClassifier(self._cfg()).classify(self._feat(adx_15m=40.0, adx_1m=5.0))
+        assert decision.regime == REGIME_TRENDING
+
+    def test_dead_zone_resolves_to_range_on_htf(self):
+        # 20-25 band on the HTF adx → RANGE (explicit, documented), driven by 15m not 1m.
+        decision = RegimeClassifier(self._cfg()).classify(self._feat(adx_15m=22.0, adx_1m=99.0))
+        assert decision.regime == REGIME_RANGE
+
+    def test_htf_adx_warmup_returns_none(self):
+        # adx_15m absent (HTF warmup) → no classification published, even with adx_1m present.
+        decision = RegimeClassifier(self._cfg()).classify(
+            {"adx_1m": 90.0, "atr_1m": 2.0 * _ORACLE_PX / 10_000.0, "oracle_px": _ORACLE_PX}
+        )
+        assert decision is None
+
+
+class TestRegimeFilterHtfKey:
+    def test_is_trend_is_range_read_configured_key(self):
+        from strategy.regimes import RegimeFilter
+        rf = RegimeFilter(_config(regime_adx_key="adx_15m"))
+        feats = {"adx_1m": 90.0, "adx_15m": 10.0}
+        assert rf.is_trend(feats) is False   # ignores the hot 1m adx
+        assert rf.is_range(feats) is True    # 15m adx 10 < 20 → range
+
+    def test_default_key_is_adx_1m_backward_compatible(self):
+        from strategy.regimes import RegimeFilter
+        rf = RegimeFilter(_config())  # no regime_adx_key
+        assert rf.is_trend({"adx_1m": 30.0}) is True
+        assert rf.is_range({"adx_1m": 10.0}) is True
+
+
 def test_track_boundary_no_contracts_import():
     """HARD HL rule: the pure classifier must not import Polymarket `contracts`."""
     path = Path(__file__).resolve().parents[2] / "src" / "strategy" / "regime_classifier.py"

@@ -25,7 +25,7 @@ _BPS = 10_000.0
 @dataclass
 class RegimeDecision:
     regime: str            # TRENDING | RANGE | VOLATILE
-    adx: float             # adx_1m (proxy for 15m ADX — HL-PR-06 gap, inherited)
+    adx: float             # the regime_adx_key feature (live: adx_15m — HL-PR-06 fix)
     atr_pct: float         # atr_1m / oracle_px * 10_000 (bps)
     atr_percentile: float  # 0..100 rank of atr_pct within the window; -1.0 until min_samples
     confidence: float      # bounded [0, 1]
@@ -42,6 +42,7 @@ class RegimeClassifier:
 
     def __init__(self, config: dict) -> None:
         self._filter = RegimeFilter(config)
+        self._adx_key = str(config.get("regime_adx_key", "adx_1m"))
         self._vol_atr_percentile = float(config.get("vol_atr_percentile", 80.0))
         self._vol_lockout_atr_bps = float(config.get("vol_lockout_atr_bps", 100.0))
         self._vol_rel_spike_mult = float(config.get("vol_rel_spike_mult", 1.8))
@@ -51,7 +52,7 @@ class RegimeClassifier:
         self._atr_window: deque[float] = deque(maxlen=window)
 
     def classify(self, features: dict) -> RegimeDecision | None:
-        adx = features.get("adx_1m")
+        adx = features.get(self._adx_key)
         atr_1m = features.get("atr_1m")
         oracle_px = features.get("oracle_px")
         if adx is None or atr_1m is None or not oracle_px:
@@ -87,6 +88,11 @@ class RegimeClassifier:
             return REGIME_VOLATILE
         if self._filter.is_trend(features):
             return REGIME_TRENDING
+        if self._filter.is_range(features):
+            return REGIME_RANGE
+        # Dead zone (adx_range_max <= adx <= adx_trend_min): no confirmed trend, not a
+        # clean range. Resolved to RANGE on purpose — the conservative default activates
+        # the mean-reversion book rather than trend-following in ambiguous structure.
         return REGIME_RANGE
 
     def _is_volatile(self, features: dict, atr_pct: float, atr_percentile: float) -> bool:

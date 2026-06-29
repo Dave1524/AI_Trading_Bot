@@ -63,6 +63,9 @@ _DEFAULT_STRATEGY_CONFIG = {
     "confidence_ceiling": 0.92,
     "v_reversal_confidence_floor": 0.66,
     "v_reversal_confidence_ceiling": 0.98,
+    # HL-PR-06: strategy regime self-gates (is_trend/is_range) read the 15m ADX too, so
+    # the strategy gates stay coherent with the classifier/allocator (no two-clock split).
+    "regime_adx_key": "adx_15m",
     "adx_trend_min": 25.0,
     "spread_bps_lockout": 20.0,
     "vol_lockout_atr_bps": 100.0,
@@ -173,6 +176,10 @@ _DEFAULT_STRATEGY_CONFIG = {
 }
 
 _DEFAULT_REGIME_CONFIG = {
+    # HL-PR-06: read the 15m ADX, not the 1m. Regime is a higher-timeframe structural
+    # concept; a 14-period ADX on 1m bars runs hot inside an HTF range and pinned the
+    # classifier TRENDING → mean-reversion allocator-vetoed → zero trades for days.
+    "regime_adx_key": "adx_15m",
     "adx_trend_min": 25.0,
     "adx_range_max": 20.0,
     "spread_bps_lockout": 20.0,
