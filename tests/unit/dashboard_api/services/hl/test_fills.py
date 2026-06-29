@@ -141,7 +141,7 @@ class TestGetFills:
                 "capital_usd": "10000",
             },
         )
-        result = get_fills(redis_ops, None, 100)
+        result = get_fills(redis_ops, None, 100, db=None)
         rows = list(result.root)
         assert len(rows) == 1
         assert rows[0].trade_id == "x1"
@@ -160,5 +160,5 @@ class TestGetFillsSummary:
                 "capital_usd": "10000",
             },
         )
-        summary = get_fills_summary(redis_ops, None)
+        summary = get_fills_summary(redis_ops, None, db=None)
         assert summary.total_fills == 1

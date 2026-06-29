@@ -213,18 +213,20 @@ def get_hl_fills(
     since_ts: int | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     ops: RedisOperations | None = Depends(get_redis_ops),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> HLFillsResponse:
     """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper)."""
-    return fills.get_fills(ops, since_ts, limit)
+    return fills.get_fills(ops, since_ts, limit, db)
 
 
 @router.get("/hl/fills/summary", response_model=HLFillsSummary)
 def get_hl_fills_summary(
     since_ts: int | None = Query(default=None),
     ops: RedisOperations | None = Depends(get_redis_ops),
+    db: DatabaseManager | None = Depends(get_hl_db),
 ) -> HLFillsSummary:
     """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
-    return fills.get_fills_summary(ops, since_ts)
+    return fills.get_fills_summary(ops, since_ts, db)
 
 
 @router.get("/hl/performance/day", response_model=HLDailyPerformanceResponse)

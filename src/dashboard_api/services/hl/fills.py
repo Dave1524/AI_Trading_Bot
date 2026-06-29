@@ -185,10 +185,16 @@ def scan_trade_logs(
 
 
 def get_fills(
-    ops: RedisOperations | None, since_ts: int | None, limit: int
+    ops: RedisOperations | None,
+    since_ts: int | None,
+    limit: int,
+    db: DatabaseManager | None,
 ) -> HLFillsResponse:
-    """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper)."""
-    db = get_hl_db()
+    """Paginated HL fills: merges SQLite (when available) with Redis hl:trade_log:* (paper).
+
+    The DB is injected (route uses Depends(get_hl_db)) so tests can null it via
+    app.dependency_overrides; never re-fetch the singleton here.
+    """
     db_rows: list[dict[str, Any]] = []
     if db is not None:
         try:
@@ -204,10 +210,13 @@ def get_fills(
 
 
 def get_fills_summary(
-    ops: RedisOperations | None, since_ts: int | None
+    ops: RedisOperations | None, since_ts: int | None, db: DatabaseManager | None
 ) -> HLFillsSummary:
-    """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills)."""
-    db = get_hl_db()
+    """Aggregate HL fill stats from merged DB + Redis hl:trade_log (matches terminal paper fills).
+
+    The DB is injected (route uses Depends(get_hl_db)) so tests can null it via
+    app.dependency_overrides; never re-fetch the singleton here.
+    """
     db_rows: list[dict[str, Any]] = []
     if db is not None:
         try:
