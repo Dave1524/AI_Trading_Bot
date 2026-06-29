@@ -1,7 +1,7 @@
 """Route tests for GET /api/hl/scorecard (M2.1).
 
-Monkeypatches fills.get_hl_db to a :memory: journal so the handler exercises the
-real service against seeded rows. Mirrors test_dashboard_api_hyperliquid_reset_halt
+Uses app.dependency_overrides[get_hl_db] so the handler exercises the real
+service against seeded rows. Mirrors test_dashboard_api_hyperliquid_reset_halt
 client style.
 """
 
@@ -10,8 +10,8 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from dashboard_api.deps import get_hl_db
 from dashboard_api.main import app
-from dashboard_api.services.hl import fills
 from exits.trade_journal import ClosedTrade
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
@@ -20,6 +20,12 @@ from storage.database import DatabaseManager
 @pytest.fixture
 def client() -> TestClient:
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _clear_overrides():
+    yield
+    app.dependency_overrides.clear()
 
 
 def _make_db(tmp_path) -> DatabaseManager:
@@ -32,8 +38,8 @@ def _make_db(tmp_path) -> DatabaseManager:
     return db
 
 
-def _seed_db(monkeypatch, db: DatabaseManager) -> None:
-    monkeypatch.setattr(fills, "get_hl_db", lambda: db)
+def _seed_db(db: DatabaseManager) -> None:
+    app.dependency_overrides[get_hl_db] = lambda: db
 
 
 def _closed(trade_id: str, *, realized_R: float = 1.0, variant: str = "live") -> ClosedTrade:
@@ -59,12 +65,12 @@ def _closed(trade_id: str, *, realized_R: float = 1.0, variant: str = "live") ->
     )
 
 
-def test_scorecard_returns_200_and_shape(client: TestClient, monkeypatch, tmp_path) -> None:
+def test_scorecard_returns_200_and_shape(client: TestClient, tmp_path) -> None:
     db = _make_db(tmp_path)
     journal_repo.insert_journal_entry(db, _closed("w", realized_R=1.0))
     journal_repo.insert_journal_entry(db, _closed("l", realized_R=-1.0))
     db.commit()
-    _seed_db(monkeypatch, db)
+    _seed_db(db)
 
     resp = client.get("/api/hl/scorecard")
     assert resp.status_code == 200
@@ -82,19 +88,19 @@ def test_scorecard_returns_200_and_shape(client: TestClient, monkeypatch, tmp_pa
         assert key in row
 
 
-def test_scorecard_db_none_is_empty_200(client: TestClient, monkeypatch) -> None:
-    monkeypatch.setattr(fills, "get_hl_db", lambda: None)
+def test_scorecard_db_none_is_empty_200(client: TestClient) -> None:
+    app.dependency_overrides[get_hl_db] = lambda: None
     resp = client.get("/api/hl/scorecard")
     assert resp.status_code == 200
     assert resp.json() == {"rows": [], "total_trades": 0, "since_ts": None, "variant": "live"}
 
 
-def test_scorecard_variant_all_includes_shadow(client: TestClient, monkeypatch, tmp_path) -> None:
+def test_scorecard_variant_all_includes_shadow(client: TestClient, tmp_path) -> None:
     db = _make_db(tmp_path)
     journal_repo.insert_journal_entry(db, _closed("live1", variant="live"))
     journal_repo.insert_journal_entry(db, _closed("shadow1", variant="shadow_trail"))
     db.commit()
-    _seed_db(monkeypatch, db)
+    _seed_db(db)
 
     live = client.get("/api/hl/scorecard").json()
     assert live["total_trades"] == 1
@@ -104,13 +110,13 @@ def test_scorecard_variant_all_includes_shadow(client: TestClient, monkeypatch, 
     assert allv["variant"] == "all"
 
 
-def test_scorecard_negative_since_ts_rejected(client: TestClient, monkeypatch, tmp_path) -> None:
-    _seed_db(monkeypatch, _make_db(tmp_path))
+def test_scorecard_negative_since_ts_rejected(client: TestClient, tmp_path) -> None:
+    _seed_db(_make_db(tmp_path))
     resp = client.get("/api/hl/scorecard?since_ts=-5")
     assert resp.status_code == 422
 
 
-def test_scorecard_invalid_variant_rejected(client: TestClient, monkeypatch, tmp_path) -> None:
-    _seed_db(monkeypatch, _make_db(tmp_path))
+def test_scorecard_invalid_variant_rejected(client: TestClient, tmp_path) -> None:
+    _seed_db(_make_db(tmp_path))
     resp = client.get("/api/hl/scorecard?variant=bogus")
     assert resp.status_code == 422

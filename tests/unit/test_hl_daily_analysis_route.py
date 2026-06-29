@@ -14,9 +14,9 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from dashboard_api.deps import get_redis_ops
+from dashboard_api.deps import get_hl_db, get_redis_ops
 from dashboard_api.main import app
-from dashboard_api.services.hl import daily_analysis, daily_analysis_store, fills, performance
+from dashboard_api.services.hl import daily_analysis, daily_analysis_store, performance
 from exits.trade_journal import ClosedTrade
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
@@ -67,11 +67,11 @@ def _journal(trade_id, *, realized_R=1.0, exit_reason="stop_hit") -> ClosedTrade
     )
 
 
-def test_daily_analysis_live_compute_200(redis_ops, monkeypatch, tmp_path):
+def test_daily_analysis_live_compute_200(redis_ops, tmp_path):
     db = _make_db(tmp_path)
     journal_repo.insert_journal_entry(db, _journal("j1", realized_R=2.0))
     db.commit()
-    monkeypatch.setattr(fills, "get_hl_db", lambda: db)
+    app.dependency_overrides[get_hl_db] = lambda: db
     app.dependency_overrides[get_redis_ops] = lambda: redis_ops
     _seed_redis_trade(redis_ops, "win", exit_px=65_100.0)
 
@@ -90,9 +90,9 @@ def test_daily_analysis_live_compute_200(redis_ops, monkeypatch, tmp_path):
         assert key in body
 
 
-def test_daily_analysis_prefers_stored_snapshot(redis_ops, monkeypatch, tmp_path):
+def test_daily_analysis_prefers_stored_snapshot(redis_ops, tmp_path):
     db = _make_db(tmp_path)
-    monkeypatch.setattr(fills, "get_hl_db", lambda: db)
+    app.dependency_overrides[get_hl_db] = lambda: db
     app.dependency_overrides[get_redis_ops] = lambda: redis_ops
 
     snapshot = daily_analysis.compute_daily_analysis(redis_ops, db, performance.parse_date("2026-06-12"))
@@ -106,8 +106,8 @@ def test_daily_analysis_prefers_stored_snapshot(redis_ops, monkeypatch, tmp_path
     assert body["summary"]["trades"] == 77
 
 
-def test_daily_analysis_db_none_is_zero_200(redis_ops, monkeypatch):
-    monkeypatch.setattr(fills, "get_hl_db", lambda: None)
+def test_daily_analysis_db_none_is_zero_200(redis_ops):
+    app.dependency_overrides[get_hl_db] = lambda: None
     app.dependency_overrides[get_redis_ops] = lambda: redis_ops
 
     resp = TestClient(app).get("/api/hl/daily-analysis?date=2026-06-12")
@@ -118,8 +118,8 @@ def test_daily_analysis_db_none_is_zero_200(redis_ops, monkeypatch):
     assert body["bySymbol"] == []
 
 
-def test_daily_analysis_invalid_date_rejected(redis_ops, monkeypatch, tmp_path):
-    monkeypatch.setattr(fills, "get_hl_db", lambda: _make_db(tmp_path))
+def test_daily_analysis_invalid_date_rejected(redis_ops, tmp_path):
+    app.dependency_overrides[get_hl_db] = lambda: _make_db(tmp_path)
     app.dependency_overrides[get_redis_ops] = lambda: redis_ops
     resp = TestClient(app).get("/api/hl/daily-analysis?date=2026-13-99-bad")
     assert resp.status_code == 422
