@@ -86,32 +86,27 @@ class TestPerFeatureAcceptance:
         assert tracker.is_at_cap("regime_bias") is False
         assert tracker.is_at_cap("narrative") is False
 
-    def test_daily_reset_at_utc_midnight(self, monkeypatch):
+    def test_daily_reset_at_amsterdam_midnight(self, monkeypatch):
+        # ADR-006: the spend bucket resets on the Amsterdam trading-day boundary,
+        # derived from config.app_timezone.current_trading_day (which spend_tracker
+        # imports) — not raw UTC. Mock that seam to advance the day deterministically.
+        from datetime import date
+
         cfg = LLMConfig(llm_daily_spend_caps=_caps(narrative=1.0))
         tracker = DailySpendTracker(cfg)
 
-        class _FrozenDatetime:
-            current = "2026-06-04"
-
-            @classmethod
-            def now(cls, tz=None):
-                inst = cls()
-                inst._date = cls.current
-                return inst
-
-            def strftime(self, fmt):
-                return self._date
-
-        monkeypatch.setattr("openrouter.spend_tracker.datetime", _FrozenDatetime)
+        today = {"value": date(2026, 6, 4)}
+        monkeypatch.setattr(
+            "openrouter.spend_tracker.current_trading_day", lambda: today["value"]
+        )
 
         # Day 1: spend accumulates.
-        _FrozenDatetime.current = "2026-06-04"
         tracker.add(0.75, "narrative")
         assert tracker.get_daily_spend("narrative") == 0.75
         assert tracker.budget_remaining("narrative") == pytest.approx(0.25)
 
-        # Day 2: a new UTC date resets the bucket to zero.
-        _FrozenDatetime.current = "2026-06-05"
+        # Day 2: a new Amsterdam trading day resets the bucket to zero.
+        today["value"] = date(2026, 6, 5)
         assert tracker.get_daily_spend("narrative") == 0.0
         assert tracker.budget_remaining("narrative") == 1.0
 
