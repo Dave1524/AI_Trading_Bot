@@ -170,9 +170,13 @@ class TestRelativeSpikeGate:
     while a genuine spike still trips VOLATILE. The absolute lockout is untouched.
     """
 
-    def _fill_flat(self, classifier, *, atr_bps: float, adx: float = 75.0, n: int = 100):
-        for _ in range(n):
-            classifier.classify(_features(adx=adx, atr_bps=atr_bps, ema=100.0))
+    def _fill_flat(self, classifier, *, atr_bps: float, n: int = 100):
+        # Seed a flat baseline window directly. HL-PR-07 change-dedup collapses n
+        # identical classify() calls into a single sample, so feed the window the n
+        # baseline samples it represents — this fixture pins the window *median*, not
+        # the append path. atr_pct == atr_bps at oracle_px (see _features).
+        classifier._atr_window.extend([float(atr_bps)] * n)
+        classifier._last_atr_value = float(atr_bps)
 
     def test_fix_high_rank_modest_atr_stays_trending(self):
         # Flat baseline -> the next bar ranks at the very TOP of its own window
@@ -275,3 +279,120 @@ def test_track_boundary_no_contracts_import():
         if isinstance(node, ast.Import):
             for alias in node.names:
                 assert alias.name != "contracts"
+
+
+class TestHtfAtrWindow:
+    """HL-PR-07: the ATR-percentile axis reads ``regime_atr_key`` (live ``atr_15m``).
+
+    A 100-entry deque of 1m ATR is a ~100-minute window, so one spiky 1m candle ranks
+    at the top and flickers VOLATILE every 60 s cycle. Switching the percentile axis to
+    the 15m ATR plus change-dedup (the agent re-reads the same atr_15m ~15× per bar)
+    yields a 100×15m = 25 h window that ignores single-candle wicks.
+    """
+
+    def _cfg(self, **overrides) -> dict:
+        return _config(regime_atr_key="atr_15m", **overrides)
+
+    def _feat(self, *, atr_15m_bps: float, atr_1m_bps: float = 2.0, adx: float = 35.0) -> dict:
+        f = _features(adx=adx, atr_bps=atr_1m_bps, ema=100.0)
+        f["atr_15m"] = atr_15m_bps * _ORACLE_PX / 10_000.0
+        return f
+
+    def _fill_calm(self, clf, *, n: int = 30) -> None:
+        # Distinct, near-flat 15m ATR samples so change-dedup admits each one and the
+        # percentile window fills past min_samples without ever spiking.
+        for i in range(n):
+            clf.classify(self._feat(atr_15m_bps=1.0 + i * 0.01))
+
+    def test_atr_15m_key_used_for_percentile(self):
+        # Spiked atr_15m, normal atr_1m -> VOLATILE via the 15m percentile axis alone
+        # (atr_1m stays under the absolute lockout, so it cannot be the cause).
+        clf = RegimeClassifier(self._cfg())
+        self._fill_calm(clf)
+        spike = clf.classify(self._feat(atr_15m_bps=10.0, atr_1m_bps=2.0))
+        assert spike.regime == REGIME_VOLATILE
+
+        # Swap: spiked atr_1m (below the 100-bps absolute lockout), normal atr_15m. The
+        # classifier reads atr_15m for the percentile, so the 1m spike is ignored.
+        clf2 = RegimeClassifier(self._cfg())
+        self._fill_calm(clf2)
+        calm = clf2.classify(self._feat(atr_15m_bps=1.0, atr_1m_bps=50.0))
+        assert calm.regime != REGIME_VOLATILE
+
+    def test_deduplication_same_value_not_appended(self):
+        clf = RegimeClassifier(self._cfg())
+        for _ in range(5):
+            clf.classify(self._feat(atr_15m_bps=2.0))
+        assert len(clf._atr_window) == 1
+
+    def test_deduplication_new_value_appended(self):
+        clf = RegimeClassifier(self._cfg())
+        clf.classify(self._feat(atr_15m_bps=2.0))
+        clf.classify(self._feat(atr_15m_bps=3.0))
+        assert len(clf._atr_window) == 2
+
+    def test_window_fills_on_unique_values_only(self):
+        clf = RegimeClassifier(self._cfg())
+        for i in range(100):
+            clf.classify(self._feat(atr_15m_bps=1.0 + i * 0.001))
+        assert len(clf._atr_window) == 100  # 100 unique samples, not 15 copies of one
+        spike = clf.classify(self._feat(atr_15m_bps=10.0))
+        assert spike.atr_percentile == pytest.approx(100.0)
+        assert spike.regime == REGIME_VOLATILE
+
+
+class TestVolatileHysteresis:
+    """VOLATILE does not flicker on a single clean 15m bar — it holds for
+    ``regime_volatile_exit_bars`` consecutive non-spike samples before clearing.
+    """
+
+    def _cfg(self, **overrides) -> dict:
+        return _config(regime_atr_key="atr_15m", **overrides)
+
+    def _feat(self, *, atr_15m_bps: float, adx: float = 35.0) -> dict:
+        f = _features(adx=adx, atr_bps=2.0, ema=100.0)
+        f["atr_15m"] = atr_15m_bps * _ORACLE_PX / 10_000.0
+        return f
+
+    def _prime_volatile(self, clf) -> None:
+        for i in range(30):
+            clf.classify(self._feat(atr_15m_bps=1.0 + i * 0.01))
+        d = clf.classify(self._feat(atr_15m_bps=10.0))
+        assert d.regime == REGIME_VOLATILE  # precondition for the hysteresis tests
+
+    def test_volatile_does_not_clear_on_single_below_threshold(self):
+        clf = RegimeClassifier(self._cfg())
+        self._prime_volatile(clf)
+        d = clf.classify(self._feat(atr_15m_bps=1.5))
+        assert d.regime == REGIME_VOLATILE  # one clean bar must not flip the regime
+
+    def test_volatile_clears_after_n_consecutive_clean(self):
+        clf = RegimeClassifier(self._cfg(regime_volatile_exit_bars=3))
+        self._prime_volatile(clf)
+        r1 = clf.classify(self._feat(atr_15m_bps=1.5))
+        r2 = clf.classify(self._feat(atr_15m_bps=1.6))
+        r3 = clf.classify(self._feat(atr_15m_bps=1.7))
+        assert r1.regime == REGIME_VOLATILE
+        assert r2.regime == REGIME_VOLATILE
+        assert r3.regime != REGIME_VOLATILE  # clears on the 3rd consecutive clean bar
+
+    def test_volatile_resets_counter_on_re_spike(self):
+        clf = RegimeClassifier(self._cfg(regime_volatile_exit_bars=3))
+        self._prime_volatile(clf)
+        clf.classify(self._feat(atr_15m_bps=1.5))  # clean 1
+        clf.classify(self._feat(atr_15m_bps=1.6))  # clean 2
+        re_spike = clf.classify(self._feat(atr_15m_bps=12.0))
+        assert re_spike.regime == REGIME_VOLATILE  # counter resets to 0
+        after = clf.classify(self._feat(atr_15m_bps=1.7))
+        # Without the reset, 2 + 1 = 3 cleans would have cleared VOLATILE here.
+        assert after.regime == REGIME_VOLATILE
+
+    def test_non_volatile_start_not_held_by_hysteresis(self):
+        # Cold start (counter seeded to exit_bars): a clean bar resolves to RANGE/
+        # TRENDING immediately — hysteresis only holds AFTER a real spike.
+        clf = RegimeClassifier(self._cfg())
+        for i in range(30):
+            clf.classify(self._feat(atr_15m_bps=1.0 + i * 0.01))
+        d = clf.classify(self._feat(atr_15m_bps=1.2))
+        assert d.regime != REGIME_VOLATILE
+        assert d.regime in (REGIME_RANGE, REGIME_TRENDING)

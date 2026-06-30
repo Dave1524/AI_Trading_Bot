@@ -180,6 +180,13 @@ _DEFAULT_REGIME_CONFIG = {
     # concept; a 14-period ADX on 1m bars runs hot inside an HTF range and pinned the
     # classifier TRENDING → mean-reversion allocator-vetoed → zero trades for days.
     "regime_adx_key": "adx_15m",
+    # HL-PR-07: the ATR-percentile VOLATILE axis follows ADX onto the 15m clock. A
+    # 100-entry deque of 1m ATR is a ~100-minute window, so one spiky 1m candle ranks
+    # at the top and flickers VOLATILE <-> TRENDING every cycle (zero-trades deadlock).
+    # 100 x 15m = 25 h — a slow window that ignores single-candle wicks. The absolute
+    # vol_lockout axis (atr_1m) stays on the 1m clock; that is acute risk, not regime.
+    "regime_atr_key": "atr_15m",
+    "regime_volatile_exit_bars": 3,
     "adx_trend_min": 25.0,
     "adx_range_max": 20.0,
     "spread_bps_lockout": 20.0,
