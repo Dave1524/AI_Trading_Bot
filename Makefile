@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-integration test-slow test-all test-scenarios test-phase5-uat test-hl test-hl-net coverage lint lint-fix clean run-local start tui logs migrate preflight
+.PHONY: test test-unit test-integration test-slow test-all test-scenarios test-phase5-uat test-hl test-hl-net coverage lint lint-fix clean run-local start tui logs migrate preflight start-brief new-worktree
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
@@ -65,6 +65,16 @@ lint-fix:
 # Preflight — verify env before starting work
 preflight:
 	@bash scripts/preflight.sh
+
+# Branch setup for a brief-backed implement run (agent-neutral) — see DOC-011.
+# Usage: make start-brief slug=<slug>   (add MODE=--inline for the quick-fix tier)
+start-brief:
+	@bash scripts/start_brief.sh $(slug) $(MODE)
+
+# Worktree bootstrap with the four repo gotchas pre-handled — see DOC-011.
+# Usage: make new-worktree slug=<slug>
+new-worktree:
+	@bash scripts/new_worktree.sh $(slug)
 
 # Run all agents locally (requires Redis + venv + .env). Ctrl+C to stop.
 run-local:

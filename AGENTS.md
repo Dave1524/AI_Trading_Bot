@@ -137,19 +137,31 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 - Paper mode first: 500+ simulated trades before live.
 - Cold start weights: TA=1.0, Narrative=0, Learner=0 until first learning window.
 
-## Git Worktree Workflow
+## Branch / PR / Worktree Workflow (agent-neutral)
 
-Plan-based PRs in `.worktrees/<branch>`:
+**Single source of truth: `Docs/DOC-011-Branch-PR-Worktree-Workflow.md`.** The git
+mechanics live in `scripts/` so Codex, Claude, and any other agent run the same code —
+do **not** re-implement branch/worktree logic inline.
 
-```
-git worktree add .worktrees/<branch> -b <branch>
-# work, commit, then from main directory:
-git merge <branch> --no-ff
-git worktree remove .worktrees/<branch>
-git branch -d <branch>
-```
+Three isolation tiers; a brief picks one (`**Isolation:**` field):
 
-**Commit all WIP on master before creating a worktree.** A worktree starts from HEAD; uncommitted changes won't be present and the worktree will fail with import errors / missing tests. Use `wip: <desc>` commits rather than leaving work uncommitted.
+| Tier | When | Command |
+|---|---|---|
+| `inline` | quick fix, docs/config, single file | `scripts/start_brief.sh <slug> --inline` |
+| `branch` *(default)* | any brief-backed change | `scripts/start_brief.sh <slug>` → feature branch → PR |
+| `worktree` | a concurrent agent shares this path / master must stay runnable | `scripts/new_worktree.sh <slug>` |
+
+`start_brief.sh` is collision-safe and idempotent; it refuses a dirty tracked tree or an
+unrelated branch — **stop and surface** a non-zero exit, never force past it.
+
+Flow: brief → `start_brief.sh` → TDD → commit → push branch → open PR (`gh pr create`) →
+**stop**. The human reviews and merges the PR. Deploy is a **separate post-merge step**
+(pull master on the VPS + restart the service); live trading code never ships straight
+from a branch.
+
+**Concurrency rule:** two agents on the **same** working dir share one git HEAD and will
+clobber each other. Sequential → branch tier is fine. Concurrent → the **worktree tier is
+mandatory** for whichever agent is not on the main tree.
 
 HL brief naming: `hl-pr-NN-short-name.md`.
 

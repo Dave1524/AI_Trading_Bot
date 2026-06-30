@@ -253,16 +253,48 @@ feat: [short feature title from brief]
 Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
 ```
 
-Push:
+### 5a. Push the branch and open a PR (branch / worktree tiers)
+
+First confirm where you are — collision safety per the multi-session rule:
 
 ```bash
-git push origin HEAD
+git branch --show-current
 ```
 
-If there is no upstream yet:
+**If on a feature branch** (the default `branch`/`worktree` tiers — anything not
+`master`/`main`): push it and open a PR, then **stop**. `/finish` does **not** merge and
+does **not** deploy — you review the PR diff and merge it yourself, then run `/deploy`
+post-merge. (Rationale: live trading code is never pushed straight from a branch — see
+`Docs/DOC-011-Branch-PR-Worktree-Workflow.md`.)
 
 ```bash
 git push -u origin HEAD
+
+gh pr create \
+  --title "feat: [short feature title from brief]" \
+  --body  "$(cat <<'EOF'
+[One or two sentences on what shipped — from the brief.]
+
+## Acceptance criteria
+[The brief's AC, with PASS/PARTIAL/FAIL per the verification above.]
+
+## Verification
+- make test-hl (or make test): [N] passed
+- make lint: clean
+- SOLID audit: [one line]
+
+[Paste the Product Owner Summary from step 7 here.]
+EOF
+)"
+```
+
+Capture the printed PR URL for the completion checklist. If a PR already exists for this
+branch, `gh pr create` errors — that's fine; `gh pr view --json url -q .url` gets the URL.
+
+**If on `master`/`main`** (the `inline` tier — quick fix): there is no PR. Push directly:
+
+```bash
+git push origin HEAD
 ```
 
 ## 5.5. Close out Notion tracking (if the brief links a Notion task)
@@ -303,65 +335,27 @@ If a Notion tool errors or the connector is unavailable (e.g. a headless run), d
 **not** fail `/finish` — note "Notion update failed: <reason>" in the checklist and
 continue. The commit is the source of truth; Notion is a mirror.
 
-## 5.6. Deploy to the VPS (ask first)
+## 5.6. Deploy is a separate, post-merge step — `/finish` does NOT deploy
 
-The live HL stack runs on the VPS (`root@138.201.88.30`, repo `/root/AI_Trading_Bot`,
-venv `venv/`) as systemd host services: `hl-trading-bot` (engine) and
-`hl-dashboard-api` (API + frontend). A pushed commit is **not** live until the box
-pulls and restarts. `/finish` must offer this — but **never deploy without asking**:
-deployment is hard-to-reverse, outward-facing, and changes live trading risk.
+The branch → PR → **merge** → deploy flow keeps live trading code from ever being pushed
+straight from a feature branch. `/finish` stops at "PR opened". Deploy happens later,
+after you review and merge the PR, via the dedicated **`/deploy`** command
+(`.claude/commands/deploy.md`), which pulls `origin/master` on the VPS, restarts the
+affected systemd service, and verifies health — asking first.
 
-**First, decide if this is even deployable.** Skip the prompt entirely (note why in
-the checklist) when the brief is:
-- **Polymarket track** — not on the VPS.
-- **Research / backtest / docs / config-only** with an `## Ops` section that says
-  "no live deploy" / "no restart" (e.g. the strategy stays paused). Honor the brief's
-  own Ops note — it is the authoritative signal.
+So here, just **point the way**:
 
-Otherwise (an HL change that touches live code paths), **ask** with `AskUserQuestion`:
-- `question`: "This shipped to GitHub but isn't live yet. Deploy to the VPS now?"
-- `header`: "Deploy"
-- options: `[{label: "Deploy now", description: "git pull + restart the affected service on 138.201.88.30, then verify health"}, {label: "Skip", description: "Leave the VPS on the old code; deploy manually later"}]`
+- **Branch/worktree tier (PR opened):** note in the checklist
+  "PR opened → <url>; not live — merge the PR, then run `/deploy`." Do not SSH the VPS.
+- **Inline tier (pushed to master) that is a live HL code path:** the change is already on
+  master, so deploying is appropriate now — tell the user to run **`/deploy`** (it will
+  ask before touching the box). `/finish` itself still does not SSH.
+- **Not deployable** (Polymarket track, or research/backtest/docs/config-only whose brief
+  `## Ops` says "no live deploy"): note "not deployable — <reason>" and skip.
 
-Surface the **risk one-liner** alongside the question when the change alters live
-trading behavior (new/looser risk gate, stop geometry, sizing, a strategy un-pause):
-state what changes about live risk so the go-ahead is conscious.
-
-**If "Skip":** note "VPS deploy skipped — still on <old commit>" in the checklist and stop here.
-
-**If "Deploy now":** pick the target service from what the brief touched, then deploy
-and verify (all over read-only-safe SSH; never `--steal-lock` against a live engine):
-
-```bash
-# 1. Pull the pushed commit
-ssh root@138.201.88.30 'cd /root/AI_Trading_Bot && git pull --ff-only origin master'
-
-# 2a. Engine change (risk / strategy / exits / sizing / pipeline / config dicts):
-ssh root@138.201.88.30 'systemctl restart hl-trading-bot'
-#    Restart rides a ~30s engine-lock TTL backoff — "activating" then "active" is normal.
-#    Startup clock-skew / "data stale" warnings are the candle backfill replaying — transient.
-
-# 2b. Dashboard backend route change → restart hl-dashboard-api ONLY (never the engine):
-ssh root@138.201.88.30 'systemctl restart hl-dashboard-api'
-
-# 2c. Frontend change → build dist locally, rsync, restart the API service:
-#     npm --prefix frontend run build && rsync dist/ to the box, then restart hl-dashboard-api.
-```
-
-**Verify it actually came up (do not assume):**
-
-```bash
-# Running the new commit + service active
-ssh root@138.201.88.30 'cd /root/AI_Trading_Bot && git log --oneline -1 && systemctl is-active hl-trading-bot'
-# Engine health: data fresh + all agents heartbeating
-ssh root@138.201.88.30 'redis-cli get system:data_stale && redis-cli --scan --pattern "system:health:hl_*"'
-```
-
-Confirm the running commit matches what you pushed, the service is `active` (after the
-lock-TTL settle), `system:data_stale` is `0`, and the HL agents are heartbeating. For a
-dashboard deploy, hit the changed endpoint instead. Report the verified state in the
-checklist. If verification fails, say so plainly with the output — do not claim a green
-deploy you did not observe.
+After a worktree-tier merge, also remember the cleanup + re-validation (gotcha 4):
+`git worktree remove .worktrees/<slug> && git branch -d <slug>`, then `make test-unit` on
+master (the worktree tested against an empty `data/hl_trading.db`).
 
 ## 6. Completion checklist (print)
 
@@ -380,11 +374,12 @@ deploy you did not observe.
 ✓ DOC-010 updated (or skipped if no snags resolved/surfaced)
 ✓ Brief archived → .claude/briefs/<track>/archive/YYYY-MM-DD-<name>.md
 ✓ Committed and pushed → [branch name]
+✓ PR opened → [PR url]  (or "pushed to master — inline tier, no PR" / "deploy via /deploy once merged")
 ✓ Notion task closed → [page title] Done ([N] sub-items closed) (or skipped — no Notion task linked / update failed: <reason>)
-✓ VPS deploy → [old commit] → [new commit], hl-trading-bot active, data_stale=0, agents heartbeating (or skipped — not deployable / user chose Skip)
+✓ Deploy → NOT done by /finish — merge the PR, then run /deploy (or skipped — not deployable: <reason>)
 
-Next: open PR or merge feature branch → main/develop, then start the next brief
-with /plan-feature.
+Next: review + merge the PR → master, run /deploy if it's a live HL path, then start the
+next brief with /plan-feature.
 ```
 
 ## 7. Product Owner summary (print)
