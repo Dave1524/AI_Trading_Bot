@@ -77,6 +77,21 @@ When you do have a URL, `notion-fetch` it once to confirm it resolves and to cop
 exact task title into the brief (a quick sanity check that the id is real). If it
 fails to resolve, record `N/A` and note that the link was unverified.
 
+### 4.7. Decide the isolation tier (stamp it in the brief)
+
+Every brief declares one isolation tier so `/implement` knows whether to branch. The
+mechanics live in `scripts/` and are shared with Codex / any other agent — see
+`Docs/DOC-011-Branch-PR-Worktree-Workflow.md`. Default to **branch**.
+
+| Tier | Pick it when | `/implement` does |
+|---|---|---|
+| `inline` | docs-only / config-only / single-file / no `src/` change (a quick fix) | stays on master, commits direct |
+| `branch` *(default)* | any normal brief-backed change, single session | `scripts/start_brief.sh <slug>` → feature branch → PR |
+| `worktree` | a concurrent agent/session shares this path, parallel agents, or master must stay runnable | `scripts/new_worktree.sh <slug>` → `.worktrees/<slug>` |
+
+Stamp the choice into the brief header `**Isolation:**` field (step 7). When unsure,
+`branch` is correct — it gives a proper PR at no extra cost.
+
 ### 5. Archive existing `current.md`
 
 Before writing the new brief:
@@ -210,6 +225,7 @@ in the brief.
 # Brief: [Feature name]
 **Spec:** [SPEC-XXX, RESEARCH-NNN, PR id, or "N/A"]  **Track:** [HL | Polymarket]  **Date:** [YYYY-MM-DD]
 **Notion:** [task/feature page URL from step 4.5, or "N/A"]
+**Isolation:** [inline | branch | worktree — from step 4.7; default branch]  **Slug:** [filename without .md = branch name]
 
 ## Acceptance criteria
 [Verbatim or bullet list — testable, specific. No paraphrasing.]
@@ -296,6 +312,7 @@ Brief written to:
   .claude/briefs/current.md (for default /implement)
 
 Track: [Polymarket | HL]
+Isolation: [inline | branch | worktree]  (branch → /implement opens a feature branch + PR)
 Notion: [task URL or "N/A — no task linked"]
 
 Files to touch: [count]

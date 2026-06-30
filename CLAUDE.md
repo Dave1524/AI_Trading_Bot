@@ -180,20 +180,24 @@ repo's own `.claude/commands/` already enforce it. Targets are listed under `## 
 - Paper mode first: 500+ simulated trades before live.
 - Cold start weights: TA=1.0, Narrative=0, Learner=0 until first learning window.
 
-## Git Worktree Workflow
+## Branch / PR / Worktree Workflow
 
-Plan-based PRs in `.worktrees/<branch>`:
+**Single source of truth: `Docs/DOC-011-Branch-PR-Worktree-Workflow.md`** (shared with
+Codex via `AGENTS.md`). The git mechanics live in `scripts/` — never re-implement them
+inline. Each brief declares an `**Isolation:**` tier and `/implement` obeys it:
 
-```
-git worktree add .worktrees/<branch> -b <branch>
-# work, commit, then from main directory:
-git merge <branch> --no-ff
-git worktree remove .worktrees/<branch>
-git branch -d <branch>
-```
+- **`inline`** — quick fix / docs / config: `scripts/start_brief.sh <slug> --inline` (stays on master).
+- **`branch`** *(default)* — `scripts/start_brief.sh <slug>` → feature branch in the main tree → PR.
+- **`worktree`** — concurrent agent on this path / master must stay runnable:
+  `scripts/new_worktree.sh <slug>` (handles the four gotchas: `.worktrees/` location,
+  `.venv` symlink, brief copy, empty-`hl_trading.db` caveat).
 
-**Commit all WIP on master before creating a worktree.** A worktree starts from HEAD; uncommitted changes won't be present and the worktree will fail with import errors / missing tests. Use `wip: <desc>` commits rather than leaving work uncommitted.
+Flow: `/plan-feature` → `/implement` (branches) → `/finish` (pushes branch + opens PR,
+**stops**) → review + merge PR → `/deploy` (post-merge VPS deploy). `/finish` never
+deploys; live trading code never ships straight from a branch. `start_brief.sh` is
+collision-safe — on a non-zero exit, stop and surface it.
 
+**Commit all WIP on master before creating a worktree** (a worktree starts from HEAD).
 HL brief naming: `hl-pr-NN-short-name.md`.
 
 ## Session Workflow (commands defined in `.claude/commands/`)

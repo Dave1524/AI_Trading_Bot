@@ -24,6 +24,36 @@ If the brief file is missing, **stop** and say:
 Use the named-brief form when multiple Claude instances are working in parallel so each
 instance operates on its own brief without touching `current.md`.
 
+## Branch setup (isolation tier — do this before writing any code)
+
+Read the brief's `**Isolation:**` field (set by `/plan-feature` step 4.7; default
+`branch`). The git mechanics live in `scripts/` and are shared with Codex / any other
+agent — never re-implement them inline. See `Docs/DOC-011-Branch-PR-Worktree-Workflow.md`.
+
+- **`branch`** (default) — put yourself on the feature branch:
+  ```bash
+  scripts/start_brief.sh <slug>     # <slug> = brief filename without .md
+  ```
+  It is collision-safe (reads `git branch --show-current` first), idempotent (no-op if
+  already on `<slug>`), and **refuses** to branch from a dirty tracked tree or off an
+  unrelated feature branch. If it exits non-zero, **stop and surface the message** — do
+  not force past it; another task or agent may share this tree.
+
+- **`worktree`** — isolate in a fresh worktree (the four gotchas are handled for you):
+  ```bash
+  scripts/new_worktree.sh <slug>    # then cd .worktrees/<slug> and work there
+  ```
+  Remember (printed by the script): the worktree's `data/hl_trading.db` is **empty**, so
+  DB-content tests pass falsely there — `/finish` re-validates on master after merge.
+
+- **`inline`** — quick fix; stay put:
+  ```bash
+  scripts/start_brief.sh <slug> --inline
+  ```
+  It warns if you are on master (commits land directly, no PR isolation).
+
+After this step you are on the right branch/tree. `/finish` will push it and open the PR.
+
 ## Mark the Notion task In progress (if linked)
 
 If the brief carries a `**Notion:**` link (an `app.notion.com` / `notion.so` URL —
@@ -218,6 +248,8 @@ SOLID audit:
   ✓ Interface boundary holds — second implementation needs only factory change
   ✓ Polymarket / Hyperliquid concerns stay separated
 
-→ Review changes, then run /finish
+On branch: <slug>  (worktree: .worktrees/<slug> if isolation=worktree; master if inline)
+
+→ Review changes, then run /finish — it pushes this branch and opens a PR.
    (or /finish .claude/briefs/<slug>.md if you used a named brief)
 ```

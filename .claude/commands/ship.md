@@ -160,6 +160,22 @@ Pre-existing lint issues in files NOT touched by this feature are acceptable —
 
 ## Phase 2: Implement
 
+### 2.0 Branch setup (isolation tier)
+
+Before writing code, put the session on the right branch using the shared, agent-neutral
+mechanics (`Docs/DOC-011-Branch-PR-Worktree-Workflow.md`). Read the brief's
+`**Isolation:**` field (default `branch`):
+
+```bash
+scripts/start_brief.sh <slug>            # branch tier (default): feature branch in main tree
+# scripts/new_worktree.sh <slug>         # worktree tier: isolate in .worktrees/<slug>, cd there
+# scripts/start_brief.sh <slug> --inline # inline tier: stay on master (quick fix)
+```
+
+If `start_brief.sh` exits non-zero (dirty tracked tree / unrelated branch / collision),
+**STOP** and surface it — do not force past it. All Phase 2 edits land on this branch; the
+PR is opened in Phase 3 (`/finish`).
+
 ### 2.1 Read the brief and listed source files
 
 Read `.claude/briefs/current.md` and ALL files listed under "Files to modify" and "Files to create".
@@ -417,9 +433,12 @@ Files changed: [total count]
 Ready for review. To commit: review changes, then ask me to commit.
 ```
 
-Note: /ship does NOT auto-commit. The user should review all changes first and
-explicitly request a commit. This is a safety measure — the pipeline may have made
-many changes across many files.
+Note: /ship does NOT auto-commit. The work sits on the feature branch from Phase 2.0
+(`<slug>`, or `.worktrees/<slug>` for the worktree tier). The user should review all
+changes first, then commit and run `/finish` — which pushes the branch and opens the PR.
+Deploy is post-merge via `/deploy`, never from /ship. This is a safety measure — the
+pipeline may have made many changes across many files, and live trading code never ships
+straight from a branch.
 
 ---
 

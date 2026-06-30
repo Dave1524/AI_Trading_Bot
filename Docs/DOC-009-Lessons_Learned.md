@@ -40,6 +40,31 @@
 
 ---
 
+## 15m ATR regime diagnosis — efficiency failure retrospective (2026-06-30)
+
+📖 **The root cause (1m ATR window flickering VOLATILE ↔ TRENDING) was visible in a single file read + one Redis command. It took multiple sessions and many rounds to surface it.**
+
+✗ **Pattern 1 — Diagnosis without reading the data pipeline.** The question was "why no trades?" The answer was in `RegimeClassifier.__init__`: `regime_atr_window=100` × 1m cycle = 100-minute window, `vol_atr_percentile=80.0` = top-20% threshold. One normal candle after a wick easily sits at the 80th percentile of a 100-minute history. This is a 3-line read. Instead, the first response diagnosed a stale stream signal — plausible but wrong, and not anchored in the actual values the system was producing. **Fix: when asked "why no trades / no signals?", the mandatory first step is: (1) read the classifier/agent that makes the gate decision, (2) check what it's actually computing (Redis `hl:regime:current:{sym}`), (3) check the logs for the pattern. Theory after data, not before.**
+
+✗ **Pattern 2 — Defended a wrong hypothesis under pushback.** User challenged: "PA cannot be volatile for 11 hours straight — and trades HAVE been taken." The correct response was immediate re-examination. Instead the initial framing was defended. The user's challenge was data (observed price action, confirmed fills) beating theory. **Fix: any user pushback based on real data is a signal to re-examine, not to explain.**
+
+✗ **Pattern 3 — Missed the obvious analogical transfer in the code.** `_DEFAULT_REGIME_CONFIG` already had `"regime_adx_key": "adx_15m"` with an explicit comment: *"HL-PR-06: read the 15m ADX, not the 1m. Regime is a higher-timeframe structural concept."* The fix for ATR was the exact same logic. Seeing `adx_key=15m` alongside `atr_window=100×1m` should have been an immediate red flag — an asymmetry in the same config block. **Fix: when reading a config dict, check for internal consistency across related keys (ADX timeframe vs ATR timeframe). An asymmetry there is a bug to flag, not background noise.**
+
+✗ **Pattern 4 — Built a time-based visualization without confirming the reference frame first.** The first regime timeline chart used UTC times. The user's chart was CEST (UTC+2). This required two widget rebuilds and a round of chart comparison. **Fix: before any time-based visualization, ask one question: "what timezone is your chart/screen?" One question, zero iterations.**
+
+✗ **Pattern 5 — Estimated chart timing from memory rather than reading the image.** Even after the timezone correction, the crash timing was off by ~10 hours because the crash time was estimated from a prior context summary rather than read directly from the chart the user shared. **Fix: when a chart image is provided, read it as the primary source. Estimates from session summaries are hypotheses, not data.**
+
+✓ **The VPS logs (journalctl) contained the smoking gun.** The VOLATILE ↔ TRENDING flicker pattern was logged every cycle and was unambiguous once read. This should have been step 1 of diagnosis, not a late discovery. **The live system's own logs are ground truth; code is theory.**
+
+➜ **Diagnosis protocol for "why no trades?" going forward:**
+1. Read the classifier file (`regime_classifier.py`) — what gate, what window, what key?
+2. Check Redis live values: `hl:regime:current:{sym}` (what is the system actually saying?)
+3. Check logs for the pattern: `journalctl -u hl-trading-bot | grep -i regime | tail -50`
+4. Cross-check internal config consistency (ADX tf vs ATR tf — must match)
+5. Only THEN form a hypothesis.
+
+---
+
 ## Dynamic Workflows — AUDIT-2026-05-28 7-item roadmap (2026-05-29)
 
 📖 **First dynamic-workflow run on this repo**: a verify→implement pipeline, one isolated git worktree per audit item, schema'd structured returns, human-gated merge. 14 agents, ~1.3M tokens, ~16 min. All 7 items landed green (`make test` 1493 passed/1 skipped; frontend 314 passed). Routes 1139→272 (+7 services), executor 1088→643, CommandCenter 542→135, PolymarketView 366→83, `Signal.price` added (3 ignores gone), `CostModelEvaluator` extracted, PDF→git-lfs.
