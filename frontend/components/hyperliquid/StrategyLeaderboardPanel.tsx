@@ -240,7 +240,10 @@ export function StrategyLeaderboardPanel({
             No strategies recorded yet.
           </p>
         ) : (
-          <table className="w-full text-xs">
+          // The 9-column table out-measures the narrow right rail (~280–430px);
+          // scroll it horizontally INSIDE the card instead of overflowing the layout.
+          <div className="overflow-x-auto" data-testid="leaderboard-scroll">
+          <table className="w-full min-w-[34rem] text-xs">
             <thead>
               <tr className="border-b border-[var(--color-border)]">
                 <th className="px-3 py-2 text-left text-[10px] uppercase tracking-[0.18em] text-[var(--color-text-faint)] w-8">
@@ -316,6 +319,7 @@ export function StrategyLeaderboardPanel({
               })}
             </tbody>
           </table>
+          </div>
         )}
       </CardContent>
     </Card>

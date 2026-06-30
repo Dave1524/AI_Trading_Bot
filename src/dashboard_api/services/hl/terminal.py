@@ -22,13 +22,19 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from allocator.config import AllocationConfig
 from dashboard_api.hl_remote_info import HLRemoteInfo
 from dashboard_api.models.hl_terminal_models import HLSnapshotResponse
 from dashboard_api.services.hl import fills, order_book, positions, snapshot_views, status
-from dashboard_api.services.hl._safe import safe_float, safe_int
+from dashboard_api.services.hl._safe import safe_float, safe_int, safe_json
 from dashboard_api.services.hl.manual_orders import list_orders
+from dashboard_api.services.hl.readiness import (
+    active_setups_for,
+    derive_readiness_state,
+    is_stub_confidence,
+)
 from dashboard_api.services.hl.status import HL_FEATURE_STALE_MS, HL_STALE_SIGNAL_AGE_SEC
-from redis_layer.keys import hl_risk_feedback, hl_signals
+from redis_layer.keys import hl_allocator_config, hl_risk_feedback, hl_signals, regime_current
 from redis_layer.operations import RedisOperations
 
 DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h"]
@@ -44,32 +50,68 @@ def ensure_symbol(symbol: str | None, symbols: list[str]) -> str:
     return normalized
 
 
+def _load_risk_feedback(ops: RedisOperations | None, symbol: str) -> dict[str, Any]:
+    """One-way Risk→TA feedback hash (hl:risk:feedback); {} on miss/error."""
+    if ops is None:
+        return {}
+    try:
+        return ops.hash_get(hl_risk_feedback(symbol)) or {}
+    except Exception:
+        return {}
+
+
+def _read_regime(ops: RedisOperations | None, symbol: str) -> dict[str, Any]:
+    """Real classifier regime (hl:regime:current); {} when absent/unparseable.
+
+    Replaces the old ``adx_1m > 25`` hack: regime is a higher-timeframe structural
+    concept owned by RegimeClassifierAgent (15m ADX / ATR-percentile), never a 1m
+    derivation.
+    """
+    if ops is None:
+        return {}
+    try:
+        return safe_json(ops.string_get(regime_current(symbol)))
+    except Exception:
+        return {}
+
+
+def _active_setups(ops: RedisOperations | None, symbol: str) -> list[str]:
+    """Allocator's explicitly-active setups for a symbol; [] on miss/floor/error."""
+    if ops is None:
+        return []
+    try:
+        alloc = AllocationConfig.from_json(ops.string_get(hl_allocator_config()))
+    except Exception:
+        return []
+    return active_setups_for(alloc, symbol)
+
+
 def _latest_signal(
     ops: RedisOperations | None,
     symbol: str,
     feature_snapshot: dict[str, Any],
     now_ms: int,
+    has_position: bool,
+    system_status: dict[str, Any],
 ) -> dict[str, Any]:
     entry = order_book.stream_entries(ops, hl_signals(symbol), count=1)
     fields = entry[0][1] if entry else {}
     updated_ts = feature_snapshot.get("updated_ts_ms")
     entry_conditions = _parse_entry_conditions(fields.get("entry_conditions"))
     metrics = status.load_monitoring_metrics(ops)
-    risk_feedback: dict[str, Any] = {}
-    if ops is not None:
-        try:
-            risk_feedback = ops.hash_get(hl_risk_feedback(symbol)) or {}
-        except Exception:
-            pass
-    return {
+    risk_feedback = _load_risk_feedback(ops, symbol)
+    regime = _read_regime(ops, symbol)
+    active_setups = _active_setups(ops, symbol)
+    confidence = safe_float(fields.get("confidence"))
+    summary: dict[str, Any] = {
         "setupId": fields.get("setup_id"),
         "side": str(fields.get("side", "")).lower() if fields.get("side") else None,
-        "confidence": safe_float(fields.get("confidence")),
+        "confidence": confidence,
         "signalAgeSec": ((now_ms - int(fields.get("exchange_ts"))) / 1000.0) if fields and fields.get("exchange_ts") else None,
         "feedLatencyMs": (now_ms - int(updated_ts)) if updated_ts is not None else None,
         "riskState": "halted" if status.is_halted(ops, feature_snapshot, now_ms) else "ready",
         "executionStatus": "monitoring",
-        "regime": "trend" if safe_float(feature_snapshot.get("adx_1m")) and (safe_float(feature_snapshot.get("adx_1m")) or 0) > 25 else "range",
+        "regime": str(regime.get("regime")) if regime.get("regime") else "unknown",
         "metrics": {
             "spreadBps": safe_float(feature_snapshot.get("spread_bps")),
             "l2Imbalance": safe_float(feature_snapshot.get("l2_imbalance")),
@@ -81,6 +123,19 @@ def _latest_signal(
         "lastRejectTsMs": int(risk_feedback["ts_ms"]) if risk_feedback.get("ts_ms") else None,
         "entryConditions": entry_conditions,
     }
+    summary["activeSetups"] = active_setups
+    summary["regimeConfidence"] = safe_float(regime.get("confidence"))
+    summary["confidenceIsStub"] = is_stub_confidence(confidence)
+    summary["readinessState"] = derive_readiness_state(
+        system_status=system_status,
+        has_position=has_position,
+        regime=regime,
+        active_setups=active_setups,
+        signal=summary,
+        now_ms=now_ms,
+        stale_age_sec=HL_STALE_SIGNAL_AGE_SEC,
+    )
+    return summary
 
 
 def _parse_entry_conditions(raw: str | None) -> list[dict[str, Any]] | None:
@@ -210,7 +265,10 @@ def build_snapshot(
     )
     day_start_ms = int(today.timestamp() * 1000)
     realized_pnl = fills.day_realized_pnl_usd(day_start_ms)
-    signals = _latest_signal(ops, symbol, feature_snapshot, now_ms)
+    signals = _latest_signal(
+        ops, symbol, feature_snapshot, now_ms,
+        has_position=position is not None, system_status=system_status,
+    )
     metrics = status.load_monitoring_metrics(ops)
     terminal_hints = _terminal_hints(symbol, trades, signals, metrics, fill_counts)
     manual_orders = list_orders(symbol)

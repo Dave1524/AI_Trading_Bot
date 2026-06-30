@@ -111,6 +111,13 @@ describe('StrategyLeaderboardPanel', () => {
     expect(container.innerHTML).toMatch(/color-danger/)
   })
 
+  it('wraps the wide table in a horizontal-scroll container so it never overflows the rail', () => {
+    render(<StrategyLeaderboardPanel data={_fixture} loading={false} error={null} />)
+    const scroll = screen.getByTestId('leaderboard-scroll')
+    expect(scroll).toHaveClass('overflow-x-auto')
+    expect(scroll.querySelector('table')).not.toBeNull()
+  })
+
   it('shows an empty state when rows is empty', () => {
     const empty: HLScorecardResponse = { rows: [], total_trades: 0, since_ts: null, variant: 'live' }
     render(<StrategyLeaderboardPanel data={empty} loading={false} error={null} />)

@@ -117,3 +117,79 @@ class TestBuildSnapshot:
         assert snapshot.position is not None
         assert snapshot.position.entryPrice == 64000.0
         assert snapshot.position.source == "hl_executor_positions"
+
+
+class TestReadinessIntegration:
+    """build_snapshot wires the readiness state machine end to end.
+
+    Reproduces the live 2026-06-30 scenario: a 12.9h-old, allocator-suppressed
+    hl_mean_reversion signal under a TRENDING classifier whose active set is
+    {hl_ewmac, hl_v_reversal} only — the screenshot that mislabeled as READY.
+    """
+
+    def _seed_suppressed_scenario(self, redis_ops) -> int:
+        now_ms = _seed_minimal(redis_ops, "BTC")
+        redis_ops.string_set(
+            "hl:regime:current:BTC",
+            json.dumps({"regime": "TRENDING", "adx": 56.7, "confidence": 1.0, "symbol": "BTC"}),
+        )
+        redis_ops.string_set(
+            "hl:allocator:current_config",
+            json.dumps(
+                {
+                    "allocator_id": "t",
+                    "ts_ms": now_ms,
+                    "source": "deterministic",
+                    "regime_by_symbol": {"BTC": "TRENDING"},
+                    "active": {"hl_ewmac": True, "hl_v_reversal": True, "hl_mean_reversion": False},
+                    "active_by_symbol": {
+                        "BTC": {"hl_ewmac": True, "hl_v_reversal": True, "hl_mean_reversion": False}
+                    },
+                    "weights": {},
+                    "families": {},
+                }
+            ),
+        )
+        # 12.9h-old mean_reversion signal at the fixed 0.65 stub confidence.
+        redis_ops.stream_add(
+            "hl:signals:BTC",
+            {
+                "exchange_ts": str(now_ms - int(12.9 * 3600 * 1000)),
+                "setup_id": "hl_mean_reversion",
+                "side": "BUY",
+                "confidence": "0.65",
+                "symbol": "BTC",
+            },
+        )
+        return now_ms
+
+    def test_suppressed_signal_renders_as_suppressed_not_ready(self, redis_ops) -> None:
+        now_ms = self._seed_suppressed_scenario(redis_ops)
+        snapshot = build_snapshot("BTC", redis_ops, ["BTC"], _FakeRemote(), now_ms)
+        assert snapshot.signals.readinessState == "suppressed"
+
+    def test_regime_is_real_classifier_not_adx_1m(self, redis_ops) -> None:
+        now_ms = self._seed_suppressed_scenario(redis_ops)
+        snapshot = build_snapshot("BTC", redis_ops, ["BTC"], _FakeRemote(), now_ms)
+        assert snapshot.signals.regime == "TRENDING"
+
+    def test_active_setups_exclude_suppressed_setup(self, redis_ops) -> None:
+        now_ms = self._seed_suppressed_scenario(redis_ops)
+        snapshot = build_snapshot("BTC", redis_ops, ["BTC"], _FakeRemote(), now_ms)
+        assert snapshot.signals.activeSetups == ["hl_ewmac", "hl_v_reversal"]
+
+    def test_confidence_is_flagged_as_stub(self, redis_ops) -> None:
+        now_ms = self._seed_suppressed_scenario(redis_ops)
+        snapshot = build_snapshot("BTC", redis_ops, ["BTC"], _FakeRemote(), now_ms)
+        assert snapshot.signals.confidenceIsStub is True
+        assert snapshot.signals.regimeConfidence == pytest.approx(1.0)
+
+    def test_warming_up_when_regime_absent(self, redis_ops) -> None:
+        # No regime published → classifier not warm → warming_up (not a green READY).
+        now_ms = _seed_minimal(redis_ops, "BTC")
+        redis_ops.stream_add(
+            "hl:signals:BTC",
+            {"exchange_ts": str(now_ms), "setup_id": "hl_ewmac", "side": "BUY", "confidence": "0.65"},
+        )
+        snapshot = build_snapshot("BTC", redis_ops, ["BTC"], _FakeRemote(), now_ms)
+        assert snapshot.signals.readinessState == "warming_up"

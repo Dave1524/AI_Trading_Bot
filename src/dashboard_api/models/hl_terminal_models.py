@@ -88,6 +88,22 @@ class HLSignalSummary(BaseModel):
     # field is present but malformed (fail-safe, never 500). Optional + default
     # None → flows through /hl/bootstrap and the SSE snapshot automatically.
     entryConditions: list[HLConditionCheck] | None = None
+    # hl-readiness-state-machine — one honest posture enum derived in
+    # services/hl/readiness.py from sources that already exist (regime classifier,
+    # allocator active-set, signal freshness, risk feedback, halt/pause/feed-stale,
+    # open-position presence). Typed str (not the Literal) so models stays free of a
+    # services import; the closed value set is enforced on the wire by the frontend
+    # zod enum. Safe defaults keep /hl/bootstrap + the SSE snapshot back-compatible.
+    readinessState: str = "watching"
+    # Setups the allocator has explicitly enabled for this symbol (the "Active now"
+    # list). [] under a floor / cold-start allocator config.
+    activeSetups: list[str] = []
+    # Confidence reported by the real regime classifier (hl:regime:current), NOT the
+    # per-signal stub. None when the classifier has not published.
+    regimeConfidence: float | None = None
+    # True when the surfaced ``confidence`` is the known fixed 0.65 strategy stub —
+    # the UI must mark it "(stub)" and never render it as a trustworthy number.
+    confidenceIsStub: bool = False
 
 
 class HLEventLogEntry(BaseModel):
