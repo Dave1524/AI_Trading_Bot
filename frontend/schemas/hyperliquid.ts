@@ -98,6 +98,21 @@ export const hlConditionCheckSchema = z.object({
   met: z.boolean(),
 })
 
+// hl-readiness-state-machine: the one honest posture enum. Closed value set is
+// enforced here on the wire (the backend model types it as a plain str). The
+// precedence that produces it lives in services/hl/readiness.py.
+export const hlReadinessStateSchema = z.union([
+  z.literal('feed_stale'),
+  z.literal('halted'),
+  z.literal('paused'),
+  z.literal('in_position'),
+  z.literal('warming_up'),
+  z.literal('armed'),
+  z.literal('blocked'),
+  z.literal('suppressed'),
+  z.literal('watching'),
+])
+
 export const hlSignalSummarySchema = z.object({
   setupId: z.string().nullable(),
   side: z.string().nullable(),
@@ -115,6 +130,13 @@ export const hlSignalSummarySchema = z.object({
   // Absent when the stream entry carries no entry_conditions field (back-compat).
   // [] when the backend produced an empty list; populated list when conditions present.
   entryConditions: z.array(hlConditionCheckSchema).nullish(),
+  // hl-readiness-state-machine — all optional (.nullish/.optional) so a cached or
+  // pre-deploy payload still validates; the card defaults a missing state to
+  // 'watching'. The backend always populates these.
+  readinessState: hlReadinessStateSchema.optional(),
+  activeSetups: z.array(z.string()).optional(),
+  regimeConfidence: z.number().nullish(),
+  confidenceIsStub: z.boolean().optional(),
 })
 
 export const hlPositionStateSchema = z.object({
@@ -467,6 +489,7 @@ export type HLRecentTrade = z.infer<typeof hlRecentTradeSchema>
 export type HLSignalMetrics = z.infer<typeof hlSignalMetricsSchema>
 // M2.3-UI — per-condition diagnostic leaf (check/x icon, computed vs target)
 export type HLConditionCheck = z.infer<typeof hlConditionCheckSchema>
+export type HLReadinessState = z.infer<typeof hlReadinessStateSchema>
 export type HLSignalSummary = z.infer<typeof hlSignalSummarySchema>
 export type HLPositionState = z.infer<typeof hlPositionStateSchema>
 export type HLOpenOrder = z.infer<typeof hlOpenOrderSchema>

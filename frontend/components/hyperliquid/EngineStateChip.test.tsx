@@ -9,6 +9,7 @@ describe('EngineStateChip', () => {
     ['STOP_VERIFIED', 'Protected'],
     ['ACTIVE', 'Protected'],
     ['TRAILING', 'Trailing'],
+    ['PARTIAL_EXIT', 'Scaling out'],
     ['FULL_EXIT', 'Closed'],
   ])('maps lifecycle %s to %s', (lifecycle, label) => {
     render(<EngineStateChip lifecycle={lifecycle} />)
