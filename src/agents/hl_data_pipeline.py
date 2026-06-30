@@ -177,7 +177,7 @@ class HLDataPipelineAgent(BaseAgent):
         for candle in candles:
             self._feature_engine.on_event(candle)
         logger.info(
-            "[hl_data_pipeline] backfilled %d 1m candles for %s (5m/15m warm)",
+            "[hl_data_pipeline] backfilled %d 1m candles for %s (5m/15m incl. adx_15m warm)",
             len(candles),
             symbol,
         )

@@ -13,7 +13,7 @@ import pytest
 
 from domain import Candle, Timeframe
 from features.online import OnlineFeatureEngine
-from venues.hyperliquid.backfill import CandleBackfiller
+from venues.hyperliquid.backfill import _DEFAULT_LOOKBACK_MIN, CandleBackfiller
 from venues.hyperliquid.config import HLConfig
 from venues.hyperliquid.info_client import HLInfoClient
 
@@ -155,3 +155,40 @@ def test_fetch_output_warms_5m_features_when_replayed(redis_ops):
     assert snap["atr_5m"] is not None
     assert snap["atr_5m"] > 0.0
     assert snap["ema21_5m"] is not None
+
+
+def test_default_lookback_warms_adx_15m(redis_ops):
+    """Regression (2026-06-30): adx_15m stayed None for ~1 h after every restart, silently
+    stalling hl:regime:current. The regime gate's HTF trend axis is StreamingADX(14) on 15m
+    bars — non-None only after ~30 closed 15m bars (2*period + 2). The old 360-min lookback
+    seeded only ~24, short of the floor; the default MUST clear it so adx_15m is warm in the
+    first hl:features snapshot after startup.
+    """
+    # The arithmetic invariant: the default lookback must seed >= the ADX warmup need.
+    assert _DEFAULT_LOOKBACK_MIN // 15 >= 30, (
+        f"_DEFAULT_LOOKBACK_MIN={_DEFAULT_LOOKBACK_MIN} seeds only "
+        f"{_DEFAULT_LOOKBACK_MIN // 15} closed 15m bars (< 30 the 15m ADX warmup needs)"
+    )
+
+    # A full default-lookback window of contiguous closed 1m rows. Each 15m bucket trends
+    # one direction and flips next bucket, so the 15m ADX accrues real directional movement
+    # (DX > 0) rather than flatlining to a degenerate zero.
+    px = 100.0
+    rows = []
+    for i in range(_DEFAULT_LOOKBACK_MIN):
+        px += 1.0 if (i // 15) % 2 == 0 else -1.0
+        open_ms = _MIN_MS * i
+        rows.append(_row(open_ms, close_ms=open_ms + _MIN_MS - 1, close=px))
+    info = MagicMock()
+    info.get_candle_snapshot.return_value = rows
+    bf = CandleBackfiller(info)  # default lookback — the production path
+
+    candles = bf.fetch("BTC", _MIN_MS * _DEFAULT_LOOKBACK_MIN)
+
+    engine = OnlineFeatureEngine(redis_ops)
+    for candle in candles:
+        engine.on_event(candle)
+
+    snap = engine.get_snapshot("BTC")
+    assert snap["adx_15m"] is not None
+    assert snap["adx_15m"] > 0.0

@@ -1,11 +1,15 @@
 """CandleBackfiller — replay recent 1m history to warm 5m/15m indicators on startup.
 
-The OnlineFeatureEngine's StreamingATR/EMA for the 5m and 15m timeframes warm only
-from live data: atr_5m needs 14 closed 5m bars (~70 min), ema21_5m needs 21 (~105
-min), and ema20_15m needs 20 closed 15m bars (~5 h) of CONTINUOUS uptime. Because the
-HL stack restarts every few hours, those indicators rarely populate, which disables
-the Trend and Breakout strategies. Replaying ~6 h of historical 1m candles through the
-feature engine before going live makes 5m/15m features available within seconds.
+The OnlineFeatureEngine's Streaming{ATR,EMA,ADX} for the 5m/15m timeframes warm only
+from live data: atr_5m needs 14 closed 5m bars (~70 min), ema21_5m needs 21 (~105 min),
+ema20_15m needs 20 closed 15m bars (~5 h), and adx_15m (StreamingADX(14) — the regime
+gate's HTF trend axis, HL-PR-06) needs ~30 closed 15m bars (~7.5 h) of CONTINUOUS uptime.
+Because the HL stack restarts every few hours, those indicators rarely populate from live
+data alone — which disables the Trend/Breakout strategies and, for adx_15m, silently
+stops hl:regime:current from publishing for ~1 h after every restart. Replaying ~10 h of
+1m candles through the feature engine before going live (the same aggregator path live
+15m bars use, so no train-serve skew) makes 5m/15m features — adx_15m included —
+available within seconds.
 """
 
 from __future__ import annotations
@@ -16,8 +20,12 @@ from venues.hyperliquid.normalize import candle_from_snapshot_row
 
 _INTERVAL = "1m"
 _MIN_MS = 60_000
-# 6 h of 1m bars → >20 closed 15m bars, enough to warm the slowest indicator (ema20_15m).
-_DEFAULT_LOOKBACK_MIN = 360
+# The binding 15m warmup constraint is StreamingADX(14): adx_15m goes non-None only after
+# ~2*period + 2 = 30 CLOSED 15m bars (= 30*15 = 450 closed 1m min). 600 min (10 h) seeds
+# ~39 closed 15m bars — comfortable headroom past the ADX floor — so the regime gate's
+# adx_15m is warm within seconds of restart instead of dark for ~1 h. ema20_15m (20 bars)
+# is no longer the slowest 15m indicator. test_default_lookback_warms_adx_15m pins this.
+_DEFAULT_LOOKBACK_MIN = 600
 
 # Milliseconds per HTF interval — used to translate a bar `depth` into a REST lookback
 # window. Mirrors CandleAggregator's bucket sizes (single source of truth there).
