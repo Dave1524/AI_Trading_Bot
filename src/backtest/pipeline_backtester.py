@@ -21,7 +21,7 @@ from typing import Any
 
 import pandas as pd
 
-from backtest.bar_exit_resolver import ExitContext, resolve_bar_exit
+from backtest.bar_exit_resolver import ExitContext, resolve_bar_exit, resolve_bar_ladder_exit
 from backtest.data_source import BacktestDataSource
 from backtest.journal_bridge import (
     DEFAULT_BACKTEST_VARIANT,
@@ -33,6 +33,7 @@ from backtest.strategy_adapter import StrategyAdapter
 from domain.events import Candle
 from domain.types import Side
 from exits.chandelier import ChandelierTrail
+from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
@@ -53,6 +54,11 @@ _DEFAULT_SLIPPAGE_BPS = 0.0  # per leg; 0 = back-compat (sim charged no slippage
 # by default; OHLC (Track B) keeps 0 slip for back-compat unless overridden.
 _DEFAULT_ARCHIVE_SLIPPAGE_BPS = 3.5
 _DEFAULT_CHANDELIER_PERIOD = 3
+# Ladder runner trail k (fix-hl-backtest-ratchet-exit-style): regime-independent,
+# mirrors live's ``tp_cfg.get("k_trail", 3.0)`` used uniformly for the runner-only
+# Chandelier (REC 2) — unlike the legacy whole-position trail, which instead reads
+# the regime-adaptive ``target_plan.trailing_atr_multiplier``.
+_DEFAULT_K_TRAIL_RUNNER = 3.0
 
 # The snapshot ``funding_rate`` is the per-8h HL rate (domain/events.py, SPEC-009 S5.1).
 # Funding accrues continuously; the backtest charges/credits it per held bar pro-rated
@@ -121,6 +127,11 @@ def default_backtest_config(bar_interval: str = "1d") -> dict[str, Any]:
         "min_stop_cost_mult": 3.0,
         "edge_vs_cost_round_trip_bps": 12.0,
         "timeframe_params": _TIMEFRAME_PARAMS,
+        # fix-hl-backtest-ratchet-exit-style: stop management once a tp_split ladder
+        # is present. "ratchet" matches current live behavior (stop -> entry after
+        # TP1, -> TP(k-1) after TPk, then Chandelier-trail the runner); "frozen"
+        # never moves the stop from its initial level (the research A/B toggle).
+        "exit_style": "ratchet",
     }
 
 
@@ -177,6 +188,20 @@ class _OpenPosition:
     mae_px: float = 0.0
     mfe_px: float = 0.0
     funding_usd: float = 0.0  # accrued funding over the hold (B2: +cost / -credit)
+    # fix-hl-backtest-ratchet-exit-style: multi-rung ladder (empty = legacy single
+    # target/trail path, untouched). Mirrors live's _OpenPosition ladder fields.
+    initial_size: float = 0.0
+    tp_targets_px: tuple[float, ...] = ()
+    tp_fractions: tuple[float, ...] = ()
+    tranches_filled: int = 0
+    closed_size: float = 0.0
+    closed_notional: float = 0.0
+    runner_trailing: bool = False
+    exit_style: str = "ratchet"
+    # Net PnL (post-fee/slippage) already realized by banked tranches — the
+    # runner's own close (_close) adds its own leg on top so the journal/ledger
+    # report the WHOLE trade's net, not just the final leg's.
+    realized_tranche_net: float = 0.0
 
 
 class PipelineBacktester:
@@ -197,6 +222,7 @@ class PipelineBacktester:
         self._slippage_frac = self._slippage_bps / _BPS
         self._chandelier_period = int(config.get("chandelier_period", _DEFAULT_CHANDELIER_PERIOD))
         self._time_stop_bars = int(config.get("time_stop_bars", 0))
+        self._k_trail_runner = float(config.get("k_trail", _DEFAULT_K_TRAIL_RUNNER))
         # Funding accrual (B2): per-bar wall-clock fraction of the per-8h funding interval.
         bar_interval = str(config.get("bar_interval", "1d"))
         self._bar_seconds = float(
@@ -341,7 +367,15 @@ class PipelineBacktester:
         regime: str,
     ) -> None:
         entry_px = float(candle.close)
-        target_px, trail = self._exit_style(signal.side, target_plan)
+        tp_targets_px = target_plan.targets_px
+        tp_fractions = target_plan.tranche_fractions
+        if tp_targets_px:
+            # Ladder present: the multi-rung scale-out (_manage_ladder) owns exits —
+            # the whole-position trail/fixed-target choice below is a no-ladder-only
+            # concern (a lazily-created runner-only trail takes over once exhausted).
+            target_px, trail = tp_targets_px[0], None
+        else:
+            target_px, trail = self._exit_style(signal.side, target_plan)
         entry_fee = entry_px * size * self._fee_frac
         entry_slippage = entry_px * size * self._slippage_frac
         self._realized_net -= entry_fee + entry_slippage
@@ -365,6 +399,10 @@ class PipelineBacktester:
             breakeven_enabled=target_plan.breakeven_enabled,
             breakeven_at_r=target_plan.breakeven_at_r,
             trail=trail,
+            initial_size=size,
+            tp_targets_px=tp_targets_px,
+            tp_fractions=tp_fractions,
+            exit_style=str(self._config.get("exit_style", "ratchet")),
         )
         self._record_row(candle.exchange_ts, signal.side, size, entry_px, entry_fee, 0.0)
 
@@ -389,6 +427,9 @@ class PipelineBacktester:
     def _manage_open(self, candle: Candle, snapshot: dict[str, Any]) -> None:
         pos = self._pos
         assert pos is not None
+        if pos.tp_targets_px:
+            self._manage_ladder(pos, candle, snapshot)
+            return
         ctx = ExitContext(
             side=pos.side,
             stop_px=pos.stop_px,
@@ -407,6 +448,100 @@ class PipelineBacktester:
             return
         self._advance_breakeven(pos)
         self._advance_trail(pos, candle, snapshot)
+
+    # --- Multi-rung ladder management (fix-hl-backtest-ratchet-exit-style) ---
+
+    def _manage_ladder(
+        self, pos: _OpenPosition, candle: Candle, snapshot: dict[str, Any]
+    ) -> None:
+        """Multi-rung ladder position management, mirroring live's per-cycle
+        order: stop checked before the scale-out, every crossed rung fills at
+        its own price, the stop ratchets between fills (unless frozen), then
+        the runner Chandelier-trails once the ladder is exhausted."""
+        remaining = pos.tp_targets_px[pos.tranches_filled :]
+        ctx = ExitContext(side=pos.side, stop_px=pos.stop_px, stop_reason=pos.stop_reason)
+        ladder_exit = resolve_bar_ladder_exit(ctx, candle, remaining)
+        if ladder_exit.stop_exit is not None:
+            self._close(ladder_exit.stop_exit.exit_px, ladder_exit.stop_exit.exit_reason, candle.exchange_ts)
+            return
+        for fill_px in ladder_exit.fills:
+            if self._is_final_ladder_rung(pos):
+                self._close(fill_px, "target_hit", candle.exchange_ts)
+                return
+            self._fill_ladder_tranche(pos, fill_px)
+        pos.bars_held += 1
+        self._accrue_funding(pos, candle, snapshot)
+        self._sample_excursion(pos, candle)
+        if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
+            self._close(float(candle.close), "time_stop", candle.exchange_ts)
+            return
+        self._advance_ladder_runner(pos, candle, snapshot)
+
+    @staticmethod
+    def _is_final_ladder_rung(pos: _OpenPosition) -> bool:
+        """Last priced rung with no runner fraction closes the WHOLE remainder —
+        mirrors live's ``_is_final_full_close_rung``."""
+        is_last = pos.tranches_filled == len(pos.tp_targets_px) - 1
+        has_runner = sum(pos.tp_fractions) < 1.0 - 1e-9
+        return is_last and not has_runner
+
+    def _fill_ladder_tranche(self, pos: _OpenPosition, fill_px: float) -> None:
+        """Bank one tranche at its rung: realize net PnL on the tranche size
+        (fraction of INITIAL size, clamped to remaining), then ratchet the stop
+        (unless frozen) — mirrors live's ``_fill_tranche``/``_maybe_ratchet_stop``."""
+        idx = pos.tranches_filled
+        fraction = pos.tp_fractions[idx]
+        closed = min(pos.initial_size * fraction, pos.size)
+        gross = _excursion(pos.side, pos.entry_px, fill_px) * closed
+        fee = fill_px * closed * self._fee_frac
+        slippage = fill_px * closed * self._slippage_frac
+        net = gross - fee - slippage
+        self._realized_net += net
+        pos.realized_tranche_net += net
+        pos.size -= closed
+        pos.closed_size += closed
+        pos.closed_notional += closed * fill_px
+        pos.tranches_filled = idx + 1
+        pos.target_px = (
+            pos.tp_targets_px[pos.tranches_filled]
+            if pos.tranches_filled < len(pos.tp_targets_px)
+            else 0.0
+        )
+        if pos.exit_style != "frozen":
+            self._maybe_ratchet_ladder_stop(pos)
+
+    def _maybe_ratchet_ladder_stop(self, pos: _OpenPosition) -> None:
+        rung = next_ratchet_stop_px(pos.entry_px, pos.tp_targets_px, pos.tranches_filled, pos.side)
+        if rung is None:
+            return
+        tightened = _tighter(pos.side, pos.stop_px, rung)
+        if tightened != pos.stop_px:
+            pos.stop_px = tightened
+            pos.stop_reason = "ratchet_stop"
+
+    def _advance_ladder_runner(
+        self, pos: _OpenPosition, candle: Candle, snapshot: dict[str, Any]
+    ) -> None:
+        """REC 2 runner-only Chandelier: trail the surviving runner once every
+        priced rung has filled — mirrors live's ``_maybe_advance_runner_trail``.
+        A no-op under ``exit_style="frozen"`` (the stop never moves)."""
+        if pos.exit_style == "frozen":
+            return
+        if not is_runner_phase(pos.tp_targets_px, pos.tranches_filled, pos.size, _dust_threshold(pos)):
+            return
+        if pos.trail is None:
+            pos.trail = ChandelierTrail(
+                period=self._chandelier_period, k=self._k_trail_runner, side=pos.side.value
+            )
+        extreme = float(candle.high) if pos.side == Side.LONG else float(candle.low)
+        level = pos.trail.update(extreme, snapshot.get("atr_1m"))
+        if level is None:
+            return
+        tightened = _tighter(pos.side, pos.stop_px, level)
+        if tightened != pos.stop_px:
+            pos.stop_px = tightened
+            pos.stop_reason = "runner_trail_stop"
+            pos.runner_trailing = True
 
     def _accrue_funding(
         self, pos: _OpenPosition, candle: Candle, snapshot: dict[str, Any]
@@ -476,18 +611,23 @@ class PipelineBacktester:
         exit_slippage = exit_px * pos.size * self._slippage_frac
         # funding_usd is signed (positive = credit collected, negative = cost paid).
         self._realized_net += gross - exit_fee - exit_slippage + pos.funding_usd
+        # Whole-trade accounting: any banked tranches already realized their net
+        # PnL at their own prices (realized_tranche_net, 0.0 on the legacy no-ladder
+        # path) — added here so the journal/ledger report the true blended trade.
         net = (
-            gross
+            pos.realized_tranche_net
+            + gross
             - pos.entry_fee
             - pos.entry_slippage
             - exit_fee
             - exit_slippage
             + pos.funding_usd
         )
+        vwap_px = _blended_exit_px(pos, exit_px)
         if pos.r_distance > 0:
-            self._total_r += _excursion(pos.side, pos.entry_px, exit_px) / pos.r_distance
+            self._total_r += _excursion(pos.side, pos.entry_px, vwap_px) / pos.r_distance
         self._closed_count += 1
-        self._write_journal(pos, exit_px, exit_reason, exit_ts_ms)
+        self._write_journal(pos, vwap_px, exit_reason, exit_ts_ms, n_exits=pos.tranches_filled + 1)
         self._record_row(
             exit_ts_ms,
             _closing_side(pos.side),
@@ -500,7 +640,13 @@ class PipelineBacktester:
         self._pos = None
 
     def _write_journal(
-        self, pos: _OpenPosition, exit_px: float, exit_reason: str, exit_ts_ms: int
+        self,
+        pos: _OpenPosition,
+        exit_px: float,
+        exit_reason: str,
+        exit_ts_ms: int,
+        *,
+        n_exits: int = 1,
     ) -> None:
         if self._db is None:
             return
@@ -521,6 +667,7 @@ class PipelineBacktester:
             regime=pos.regime,
             setup_id=pos.setup_id,
             variant=self._variant,
+            n_exits=n_exits,
         )
         record_backtest_trade(self._db, closed)
 
@@ -600,6 +747,21 @@ def _tighter(side: Side, current_stop: float, candidate: float) -> float:
 
 def _closing_side(side: Side) -> Side:
     return Side.SHORT if side == Side.LONG else Side.LONG
+
+
+def _blended_exit_px(pos: _OpenPosition, final_px: float) -> float:
+    """Volume-weighted average exit across all banked tranches + the final
+    close — mirrors live's ``_blended_exit_px``. Returns ``final_px`` unchanged
+    when nothing was banked (``closed_size == 0.0``, always true on the legacy
+    no-ladder path), so R/journal accounting there is untouched."""
+    total = pos.closed_size + pos.size
+    if pos.closed_size <= 0 or total <= 0:
+        return final_px
+    return (pos.closed_notional + pos.size * final_px) / total
+
+
+def _dust_threshold(pos: _OpenPosition) -> float:
+    return max(pos.initial_size, 1.0) * 1e-9
 
 
 def _empty_ledger() -> pd.DataFrame:

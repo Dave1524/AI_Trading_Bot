@@ -2204,3 +2204,27 @@ Research-only (§9); never imported by live, no `contracts`. The secondary (meta
 
 ### research/evaluate_meta_label.py — CLI (under src/research/, NOT scripts/ — §9 isolation)
 - `main(argv=None) -> int` — `python -m research.evaluate_meta_label --labels <jsonl> [--n-groups 16 --k 8 --p-min 0.55 --out <json>]`. Reads the labeled JSONL, runs `cpcv_oos_proba` → `veto_report`, prints the H2 summary and writes the JSON report under `data/research/`. Guards `len(rows) < n_groups` (returns 1). Canonical `data/hl_trading.db` untouched. Tests: `tests/unit/test_hl_research_evaluate_cli.py` (2).
+
+---
+
+## exits/ratchet.py + backtest ratchet/frozen ladder exits  [2026-07-01]
+
+Ports the live executor's tranche-ratchet + runner-Chandelier stop management into `PipelineBacktester`, behind a single source of truth in `src/exits/`, plus a `frozen`-stop A/B toggle. Track: HL (live executor refactor is byte-identical; backtest is purely additive when no `tp_split` ladder is present).
+
+### exits/ratchet.py — shared pure rung-selection + runner-phase logic
+- `next_ratchet_stop_px(entry_px: float, tp_targets_px: Sequence[float], tranches_filled: int, side: Side) -> float | None` — TP1 fill → `entry_px` exactly; TPk fill (k≥2) → `tp_targets_px[tranches_filled-2]`; `None` before the first tranche fills. `side` is accepted for signature parity but currently unused (rung selection has no direction dependence once prices are resolved). Caller owns the tighten-only comparison + the `stop_style`/`exit_style` gate.
+- `is_runner_phase(tp_targets_px, tranches_filled, size, dust_threshold) -> bool` — True once every priced rung has filled and `size > dust_threshold`.
+- Extracted from `agents/hl_executor_agent.py::_maybe_ratchet_stop`/`_is_runner_phase`, now thin wrappers calling this module — zero test diff in `test_hl_executor_tranches.py`/`test_hl_executor_agent.py`/`test_hl_executor_lifecycle.py`/`test_hl_stop_ratchet.py`/`test_hl_runner_trail.py`. Tests: `tests/unit/test_exits_ratchet.py` (11).
+
+### backtest/bar_exit_resolver.py additions
+- `@dataclass(frozen=True) LadderBarExit(fills: tuple[float,...] = (), stop_exit: BarExit | None = None)`.
+- `resolve_bar_ladder_exit(ctx: ExitContext, bar: Candle, remaining_rungs: Sequence[float]) -> LadderBarExit` — N-rung generalization of `resolve_bar_exit`'s pessimistic stop-wins tie-break: if the bar touches the CURRENT stop at all, the stop closes the WHOLE position (`fills=()`); else every touched rung fires in order at its own price (`fills` — a gap through two rungs banks both). Existing `resolve_bar_exit`/`ExitContext`/`BarExit` untouched.
+
+### backtest/pipeline_backtester.py — multi-rung ladder + `exit_style`
+- `default_backtest_config()`/`default_archive_config()` gain `"exit_style": "ratchet"` (default) | `"frozen"`.
+- `_OpenPosition` gains: `initial_size`, `tp_targets_px: tuple[float,...] = ()`, `tp_fractions: tuple[float,...] = ()`, `tranches_filled: int = 0`, `closed_size/closed_notional: float = 0.0`, `runner_trailing: bool = False`, `exit_style: str = "ratchet"`, `realized_tranche_net: float = 0.0`.
+- `_open_position` populates the ladder from `target_plan.targets_px`/`tranche_fractions` when non-empty (no-ladder path unchanged, still routed through `_exit_style`).
+- `_manage_open` branches to `_manage_ladder` when `pos.tp_targets_px` is non-empty; the no-ladder path is byte-for-byte unchanged.
+- `_manage_ladder`/`_fill_ladder_tranche`/`_maybe_ratchet_ladder_stop`/`_advance_ladder_runner`/`_is_final_ladder_rung` mirror live's `_scale_out_crossed_tranches`/`_fill_tranche`/`_maybe_ratchet_stop`/`_maybe_advance_runner_trail`/`_is_final_full_close_rung` over OHLC bars. `exit_style="frozen"` skips both the ratchet and the runner trail — the stop only ever moves via the legacy breakeven/trail path, which the ladder path doesn't touch.
+- `_close`/`_write_journal` now compute a blended VWAP exit price (`_blended_exit_px`, mirrors live) across banked tranches + the final leg for R/journal accounting, and pass `n_exits=pos.tranches_filled + 1` to `journal_bridge.build_closed_trade`. Both are no-ops on the legacy no-ladder path (`closed_size` stays `0.0`).
+- `scripts/run_backtest.py` gains `--exit-style {ratchet,frozen}` (default `ratchet`), plumbed into the config dict. Tests: `tests/unit/test_backtest_ratchet_exit.py` (8).

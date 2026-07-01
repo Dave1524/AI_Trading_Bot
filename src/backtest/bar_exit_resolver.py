@@ -13,6 +13,7 @@ fills at the trigger price (zero slippage, mirroring ``PaperSim``).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from domain.events import Candle
@@ -75,3 +76,40 @@ def _target_touched(side: Side, target_px: float | None, bar: Candle) -> bool:
     if side == Side.LONG:
         return bar.high >= target_px
     return bar.low <= target_px
+
+
+@dataclass(frozen=True)
+class LadderBarExit:
+    """Every ladder rung crossed within one bar, plus a stop close if it fired.
+
+    ``fills`` is empty whenever ``stop_exit`` is set (the pessimistic tie-break
+    below means the stop and a ladder fill never both fire in the same bar).
+    """
+
+    fills: tuple[float, ...] = ()
+    stop_exit: BarExit | None = None
+
+
+def resolve_bar_ladder_exit(
+    ctx: ExitContext, bar: Candle, remaining_rungs: Sequence[float]
+) -> LadderBarExit:
+    """Resolve a bar against a position's stop + its ordered pending TP ladder.
+
+    Mirrors live's per-cycle order (the stop is checked BEFORE the ladder
+    scale-out every cycle, ``_exit_on_stop_or_target``): when the bar touches
+    the CURRENT stop at all, it wins pessimistically and closes the WHOLE
+    position — no rung fills this bar. This is the N-rung generalization of
+    ``resolve_bar_exit``'s stop-wins tie-break: we cannot know the intrabar
+    order, so we assume the adverse outcome.
+
+    Otherwise every rung in ``remaining_rungs`` whose price is touched fires,
+    in order, each at its OWN price (a gap through two rungs banks both, not
+    at the bar's mark). Touch is monotonic in distance from entry (rungs are
+    laddered outward), so a plain per-rung filter yields exactly the touched
+    PREFIX with no need to break early.
+    """
+    if _stop_touched(ctx.side, ctx.stop_px, bar):
+        stop_exit = BarExit(exit_px=ctx.stop_px, exit_reason=ctx.stop_reason)
+        return LadderBarExit(fills=(), stop_exit=stop_exit)
+    fills = tuple(rung for rung in remaining_rungs if _target_touched(ctx.side, rung, bar))
+    return LadderBarExit(fills=fills, stop_exit=None)

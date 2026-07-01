@@ -75,6 +75,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--gates-off", action="store_true",
                         help="force require_microstructure_gates=False (the gates-OFF/OHLC-only "
                              "proxy for the Track-A approximation-error comparison)")
+    parser.add_argument(
+        "--exit-style", default="ratchet", choices=["ratchet", "frozen"],
+        help="stop management once a tp_split ladder is present: ratchet (default, "
+             "matches live: stop -> entry after TP1, -> TP(k-1) after TPk, then "
+             "Chandelier-trail the runner) or frozen (stop never moves from entry-time level)",
+    )
     parser.add_argument("--db", default=_DEFAULT_DB, help="SQLite path for the trade journal")
     parser.add_argument("--report", action="store_true", help="print the equity-curve report")
     return parser.parse_args(argv)
@@ -125,6 +131,7 @@ def _build_config(args: argparse.Namespace, interval: str) -> dict:
         config["slippage_bps"] = args.slippage_bps
     if args.gates_off:
         config["require_microstructure_gates"] = False
+    config["exit_style"] = args.exit_style
     return config
 
 
@@ -142,7 +149,8 @@ def _print_summary(
     gates = "ON" if config.get("require_microstructure_gates") else "OFF"
     print(
         f"Backtest {args.strategy} on {args.symbols} {interval} ({args.source}, "
-        f"gates {gates}) [{args.start} → {args.end}] variant={variant}\n"
+        f"gates {gates}, exit_style={args.exit_style}) "
+        f"[{args.start} → {args.end}] variant={variant}\n"
         f"  cost:        {fee_bps:.2f} fee + {slippage_bps:.2f} slip bps/leg "
         f"→ {round_trip_bps:.1f} bps round trip\n"
         f"  trades:      {backtester.closed_trades}\n"
