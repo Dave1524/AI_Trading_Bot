@@ -35,6 +35,7 @@ from domain.types import Side
 from execution.lifecycle import LifecycleManager, TradeLifecycle
 from execution.paper_sim import Order, PaperSim, check_maker_fill
 from exits.chandelier import chandelier_level
+from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.shadow_exit import ShadowBookkeeper, ShadowOutcome
 from exits.stop_styles import STOP_STYLE_RATCHET
 from exits.trade_journal import ClosedTrade, TradeJournal
@@ -1121,12 +1122,11 @@ class HLExecutorAgent(BaseAgent):
         an operator stop tighter than the rung is never loosened back to it. The
         rung after TP1 is EXACTLY entry (the 0.1·ATR buffer belongs to the
         MFE-breakeven path, which the ratchet style disables)."""
-        if pos.stop_style != STOP_STYLE_RATCHET or pos.tranches_filled < 1:
+        if pos.stop_style != STOP_STYLE_RATCHET:
             return
-        if pos.tranches_filled == 1:
-            rung = pos.entry_px
-        else:
-            rung = pos.tp_targets_px[pos.tranches_filled - 2]
+        rung = next_ratchet_stop_px(pos.entry_px, pos.tp_targets_px, pos.tranches_filled, pos.side)
+        if rung is None:
+            return
         if self._is_more_favorable_stop(pos, rung):
             pos.stop_loss_px = rung
 
@@ -1274,9 +1274,9 @@ class HLExecutorAgent(BaseAgent):
     def _is_runner_phase(self, pos: _OpenPosition) -> bool:
         """True once a ratchet ladder's priced rungs are all filled and a runner
         fraction is still open (size above dust)."""
-        if not pos.tp_targets_px or pos.tranches_filled < len(pos.tp_targets_px):
-            return False
-        return pos.size > self._dust_threshold(pos)
+        return is_runner_phase(
+            pos.tp_targets_px, pos.tranches_filled, pos.size, self._dust_threshold(pos)
+        )
 
     def _apply_chandelier_trail(self, pos: _OpenPosition) -> None:
         """Advance the stop to the live Chandelier level when it tightens the stop.
