@@ -33,6 +33,7 @@ from backtest.strategy_adapter import StrategyAdapter
 from domain.events import Candle
 from domain.types import Side
 from exits.chandelier import ChandelierTrail
+from exits.default_management_profiles import DEFAULT_MANAGEMENT_PROFILES
 from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
@@ -132,6 +133,12 @@ def default_backtest_config(bar_interval: str = "1d") -> dict[str, Any]:
         # TP1, -> TP(k-1) after TPk, then Chandelier-trail the runner); "frozen"
         # never moves the stop from its initial level (the research A/B toggle).
         "exit_style": "ratchet",
+        # fix-hl-backtest-ratchet-exit-style-parity: without this, no strategy ever
+        # gets a tp_split ladder in the harness (management_profile_for() resolves to
+        # None), so --exit-style ratchet/frozen has nothing to act on and silently
+        # replays as identical single-target trades — not the as-deployed behavior
+        # the harness exists to measure. Same source live uses (run_hl.py).
+        "management_profiles": DEFAULT_MANAGEMENT_PROFILES,
     }
 
 

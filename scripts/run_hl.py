@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from redis_layer.client import RedisClient
 from config.loader import load_config
+from exits.default_management_profiles import DEFAULT_MANAGEMENT_PROFILES
 from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
@@ -142,28 +143,10 @@ _DEFAULT_STRATEGY_CONFIG = {
     "pre_trade_min_fields": 5,
     "pre_trade_blocking": True,
     # North Star M0.5 — per-strategy management profile (stop style + TP split).
-    # DoopieCash mapping: mean-reversion + breakout bank fast (40/40/20 — counter-
-    # trend / retrace-prone), trend continuation rides a bigger runner (30/30/40).
-    # V-Reversal uses the scalp-fast profile (40/40/20 + ratchet stop).
-    # All use the M0.3 manual ratchet (stop → entry after TP1, → TP(k-1) after TPk).
-    # Remove an entry to revert that strategy to the legacy single-TP + trail engine.
-    "management_profiles": {
-        "hl_trend_continuation": {"stop_style": "ratchet", "tp_split": "30_30_40"},
-        "hl_mean_reversion": {"stop_style": "ratchet", "tp_split": "40_40_20"},
-        # Range Reversion: counter-trend fade → bank fast (40/40/20 + ratchet stop),
-        # matching hl_mean_reversion and hl_v_reversal's scalp-fast profile.
-        "hl_range_reversion": {"stop_style": "ratchet", "tp_split": "40_40_20"},
-        "hl_breakout": {"stop_style": "ratchet", "tp_split": "40_40_20"},
-        "hl_v_reversal": {"stop_style": "ratchet", "tp_split": "40_40_20"},
-        "hl_abrupte_ontsnapping": {"stop_style": "ratchet", "tp_split": "40_40_20"},
-        "hl_onderbreking": {"stop_style": "ratchet", "tp_split": "30_30_40"},
-        # EWMAC rides a bigger runner (30/30/40) — a slow systematic trend wants the
-        # fat tail, not a fast scalp bank (mirrors trend_continuation's profile).
-        "hl_ewmac": {"stop_style": "ratchet", "tp_split": "30_30_40"},
-        # Funding Carry rides a slow runner (30/30/40) — carry P&L accrues over a long
-        # hold, so it banks the price leg slowly and lets funding compound. DORMANT (B2).
-        "hl_funding_carry": {"stop_style": "ratchet", "tp_split": "30_30_40"},
-    },
+    # Derived from the single canonical source (src/exits/default_management_profiles.py),
+    # shared with the backtest harness so live and research can't drift apart — see
+    # that module's docstring for the DoopieCash mapping rationale.
+    "management_profiles": DEFAULT_MANAGEMENT_PROFILES,
     # A3 Per-interval strategy params — mirrors DEFAULT_HL_RISK_CONFIG["timeframe_params"]
     # (src/risk/hl_default_risk_config.py).  This copy lives in _DEFAULT_STRATEGY_CONFIG
     # (the TA-agent config dict); the corresponding risk-config copy is derived automatically

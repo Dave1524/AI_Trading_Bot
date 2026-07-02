@@ -18,10 +18,13 @@ import pytest
 from backtest.pipeline_backtester import (
     PipelineBacktester,
     _OpenPosition,
+    default_archive_config,
     default_backtest_config,
 )
 from domain.events import Candle
 from domain.types import Side, Timeframe
+from exits.default_management_profiles import DEFAULT_MANAGEMENT_PROFILES
+from exits.management_profile import resolve_management_profile
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 
@@ -236,3 +239,27 @@ class TestJournalNExits:
         row = rows[0]
         assert row["n_exits"] == 3
         assert row["exit_reason"] == "ratchet_stop"
+
+
+class TestManagementProfileParity:
+    """fix-hl-backtest-ratchet-exit-style-parity.
+
+    ``--exit-style`` only branches once a tp_split ladder is attached to a
+    position (``_manage_ladder`` is a no-op with no ladder). That ladder comes
+    from ``resolve_management_profile(config, setup_id)``, which reads
+    ``config["management_profiles"]`` — the same dict run_hl.py wires up live.
+    If the harness preset omits it, ratchet vs. frozen silently replay as
+    identical single-target trades: a CLI smoke test would show byte-identical
+    output for both exit styles, with zero ratchet_stop/runner_trail_stop
+    exits in either variant, and never surface the discrepancy.
+    """
+
+    def test_backtest_config_carries_the_live_management_profiles(self):
+        assert default_backtest_config()["management_profiles"] is DEFAULT_MANAGEMENT_PROFILES
+        assert default_archive_config()["management_profiles"] is DEFAULT_MANAGEMENT_PROFILES
+
+    def test_a_laddered_strategy_resolves_a_real_tp_split_in_the_harness(self):
+        profile = resolve_management_profile(default_archive_config(), "hl_mean_reversion")
+        assert profile is not None
+        assert profile.stop_style == "ratchet"
+        assert profile.tp_split is not None
