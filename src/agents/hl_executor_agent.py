@@ -226,6 +226,11 @@ class HLExecutorAgent(BaseAgent):
         self._risk_pct = float(risk_config.get("risk_pct", 0.01))
         self._journal = TradeJournal(risk_pct=self._risk_pct)
         self._realized_pnl_usd: float = 0.0
+        # Cumulative trade fees (USD) counted at trade close, alongside realized
+        # PnL. The session drawdown guard reads NET equity — on 2026-07-02 the
+        # gross-only guard let ~$81 of fees bleed past the 2% pause threshold.
+        self._session_fees_usd: float = 0.0
+        self._pause_warned_day: str | None = None
         # SPEC-009 S8/S9 protective-exit timings.
         self._stop_verify_timeout_sec = float(
             risk_config.get("stop_verify_timeout_sec", 5.0)
@@ -254,6 +259,14 @@ class HLExecutorAgent(BaseAgent):
         self._min_hold_sec = float(risk_config.get("min_hold_sec", 0.0) or 0.0)
         self._entry_cooldown_sec = float(risk_config.get("entry_cooldown_sec", 0.0) or 0.0)
         self._last_exit_ts: dict[str, float] = {}
+        # Post-stop same-side cooldown (2026-07-02 drawdown root cause): a genuine
+        # stop-out is the market rejecting that fade — re-fading the same side
+        # seconds later (12-32s holds observed) compounds the loss. 7-day live
+        # replay: blocked re-entries were net-negative at every window from 5 to
+        # 60 min (15 min kept-R +3.34 -> +11.41). Profit-protective stops
+        # (ratchet/breakeven/runner-trail) never arm it. 0 = disabled.
+        self._stop_cooldown_sec = float(risk_config.get("stop_cooldown_sec", 900.0) or 0.0)
+        self._last_stop_exit_ts: dict[tuple[str, str], float] = {}
         # Shadow A/B exit experiment (hl-shadow-exit-ab-test.md). Passive bookkeeping
         # only — never places orders or mutates live PnL.
         self._shadow: ShadowBookkeeper | None = (
@@ -707,6 +720,9 @@ class HLExecutorAgent(BaseAgent):
             min_hold_sec is whipsaw — keep the position, let stop/target exit it.
           - entry_cooldown: re-entry within entry_cooldown_sec of this symbol's
             last exit (only when the cooldown is enabled, i.e. > 0).
+          - stop_cooldown: same symbol+side re-entry within stop_cooldown_sec of
+            a GENUINE stop-out (rung-0 stop_hit only — profit-protective
+            ratchet/breakeven/runner-trail exits never arm it).
         """
         pos = self._open_positions.get(signal.symbol)
         if pos is not None:
@@ -718,6 +734,10 @@ class HLExecutorAgent(BaseAgent):
             last_exit = self._last_exit_ts.get(signal.symbol)
             if last_exit is not None and (time.time() - last_exit) < self._entry_cooldown_sec:
                 return "entry_cooldown"
+        if self._stop_cooldown_sec > 0:
+            last_stop = self._last_stop_exit_ts.get((signal.symbol, signal.side.value))
+            if last_stop is not None and (time.time() - last_stop) < self._stop_cooldown_sec:
+                return "stop_cooldown"
         return None
 
     # --- Maker execution spike (TAKER_IOC default; MAKER_POST_ONLY behind flag) ---
@@ -1176,6 +1196,8 @@ class HLExecutorAgent(BaseAgent):
         # not a regime failure, and must never halt trading.
         if exit_reason != "stop_hit":
             return
+        if self._stop_cooldown_sec > 0:
+            self._last_stop_exit_ts[(sym, pos.side.value)] = time.time()
         if self._stop_hit_monitor is not None and self._stop_hit_monitor.record_stop_hit(sym):
             # Anomalous stop-hit burst (SPEC-009 S9.3) — halt all trading.
             if self._kill_switch is not None:
@@ -1775,6 +1797,10 @@ class HLExecutorAgent(BaseAgent):
             accounting = self._paper_close_accounting(
                 trade_id, exit_vwap_px if exit_vwap_px is not None else exit_px
             )
+            # fee_usd is the full trade fee (entry + exit legs), counted once at
+            # terminal close — same cadence as realized PnL, so the session
+            # drawdown guard sees NET equity.
+            self._session_fees_usd += float(accounting.get("fee_usd", 0.0) or 0.0)
             self.redis_ops.hash_set(
                 hl_trade_log(trade_id),
                 {
@@ -2118,8 +2144,12 @@ class HLExecutorAgent(BaseAgent):
         return total
 
     def _session_equity(self) -> float:
-        """Current session equity (USD) = realized + unrealized PnL."""
-        return self._realized_pnl_usd + self._session_unrealized_pnl()
+        """Current session equity (USD) = realized + unrealized PnL - trade fees."""
+        return (
+            self._realized_pnl_usd
+            + self._session_unrealized_pnl()
+            - self._session_fees_usd
+        )
 
     def _seconds_to_trading_midnight(self) -> int:
         """Seconds until the next Amsterdam trading-day boundary (TTL for pause/baseline keys).
@@ -2198,14 +2228,19 @@ class HLExecutorAgent(BaseAgent):
                 self.redis_ops.string_set(
                     hl_executor_paused(), "1", ttl=self._seconds_to_trading_midnight()
                 )
-                logger.warning(
-                    "[hl_executor] Session drawdown %.2f >= %.2f (%.2f%% of %.2f) — "
-                    "trading paused until Amsterdam trading-day midnight",
-                    drawdown,
-                    self._session_drawdown_pause_pct * self._capital_usd,
-                    self._session_drawdown_pause_pct * 100.0,
-                    self._capital_usd,
-                )
+                # The guard runs every 1s cycle — warn once per trading day, not
+                # once per cycle (the 2026-07-02 pause emitted ~1 line/sec).
+                today = str(current_trading_day())
+                if self._pause_warned_day != today:
+                    self._pause_warned_day = today
+                    logger.warning(
+                        "[hl_executor] Session drawdown %.2f >= %.2f (%.2f%% of %.2f) — "
+                        "trading paused until Amsterdam trading-day midnight",
+                        drawdown,
+                        self._session_drawdown_pause_pct * self._capital_usd,
+                        self._session_drawdown_pause_pct * 100.0,
+                        self._capital_usd,
+                    )
         except Exception:
             logger.error("[hl_executor] Session drawdown guard failed", exc_info=True)
 
