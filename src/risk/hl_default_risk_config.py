@@ -66,6 +66,13 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # stop/target/flatten exits.
     "min_hold_sec": 30,
     "entry_cooldown_sec": 0,
+    # Post-stop same-side cooldown (2026-07-02 -$300 drawdown fix): after a
+    # GENUINE stop-out (rung-0 stop_hit), block the same symbol+side re-entry
+    # for this window. Live observed 12-32s re-short-into-strength churn; 7-day
+    # replay showed blocked re-entries net-negative at every window 5-60 min
+    # (15 min: kept-R +3.34 -> +11.41). Profit-protective ratchet/breakeven/
+    # runner-trail exits never arm it. 0 = off.
+    "stop_cooldown_sec": 900,
     # Phase 3 Slice C manual intents: stop edits are tighten-only by default. A
     # widen needs this knob AND a non-halted system AND a passing daily-loss gate.
     "manual_stop_widen_allowed": False,
