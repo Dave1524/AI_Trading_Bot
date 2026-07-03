@@ -10,6 +10,8 @@ AFML (López de Prado) family:
     as the maximum across ``N`` independent trials under the null (multiple-testing deflation).
   - ``deflated_sharpe_ratio`` (DSR) — PSR evaluated against that deflated benchmark.
   - ``sharpe_lower_bound`` — the one-sided confidence floor on the true SR.
+  - ``min_track_record_length`` — the inverse of PSR: the minimum sample length ``n`` at which
+    an ``sr`` first clears ``benchmark`` at ``confidence`` (Bailey & López de Prado MinTRL).
 
 Per-trade Sharpe units (one return per routed trade). Pure, stdlib-only (``statistics.NormalDist``).
 """
@@ -23,6 +25,7 @@ from statistics import NormalDist, fmean
 __all__ = [
     "deflated_sharpe_ratio",
     "expected_max_sharpe",
+    "min_track_record_length",
     "probabilistic_sharpe_ratio",
     "return_moments",
     "sharpe_lower_bound",
@@ -107,6 +110,27 @@ def deflated_sharpe_ratio(
     """
     benchmark = expected_max_sharpe(_variance(trial_sharpes), len(trial_sharpes))
     return probabilistic_sharpe_ratio(sr, n, skew, kurt, benchmark=benchmark)
+
+
+def min_track_record_length(
+    sr: float, skew: float, kurt: float, *, benchmark: float = 0.0, confidence: float = 0.95
+) -> float | None:
+    """Minimum sample length ``n`` at which ``sr`` clears ``benchmark`` at ``confidence`` (AFML).
+
+    The analytic inverse of :func:`probabilistic_sharpe_ratio`: solving ``PSR(sr, n) = confidence``
+    for ``n`` gives ``n = 1 + (Φ⁻¹(confidence)·SE / (sr − benchmark))²`` with the same non-normal
+    Sharpe standard-error factor. ``benchmark`` is the (optionally multiple-testing-deflated)
+    Sharpe to beat — pass :func:`expected_max_sharpe` to deflate. Returns ``None`` when the target
+    does not exceed the benchmark (``sr ≤ benchmark``) or the SE factor is degenerate — i.e. no
+    finite sample can distinguish the edge.
+    """
+    if sr <= benchmark:
+        return None
+    se = _sharpe_se_factor(sr, skew, kurt)
+    if se <= 0.0:
+        return None
+    z = _NORM.inv_cdf(confidence)
+    return 1.0 + (z * se / (sr - benchmark)) ** 2
 
 
 def sharpe_lower_bound(
