@@ -172,11 +172,17 @@ it is logged here. This is the programmatic form of "record every parameter choi
 | VPIN toxicity threshold | `τ` | **0.8** | S5 |
 | VPIN acceptance test | — | dropping the **top-10% VPIN windows** improves **Net-R ≥ 15%** in replay | S5 |
 | Live net_R reject gate | `k` | reject live if rolling **Paper Net-R < 2.0 × cost** over the last **500 trades** | DEV-E |
-| Min training/promotion sample | — | **3,000 trades** (archive + replay); challenger ≤ **10% notional** | spike / M5 |
+| Min training/promotion sample | — | **DSR-power MinTRL sized to bar cadence** (ADR-007 §3 — supersedes the flat 3,000-trade floor, which was a 1m artifact; `src/research/sample_sufficiency.py`); challenger ≤ **10% notional** | spike / M5 |
 | DSR confidence | — | 95% | fixed |
 | Profit Factor floor | — | **1.5** (raised from 1.3, 2026-06-26) | fixed |
 | Ruin threshold | `ε` | 1% (of breaching 5% DD), verified by MC trade-shuffle | fixed |
 | M6 hard bounds | — | max **5×** leverage (account-wide); max daily turnover **3.0×** notional; kill-switch flatten at **5% DD** | M6 |
+
+> **Amended by ADR-007 (2026-06-30, accepted).** The "Min training/promotion sample" row was the
+> one LOCKED parameter re-derived: the flat 3,000-trade floor is replaced by a DSR-power MinTRL
+> sized to each candidate's bar cadence (CPCV path count S=16/k=8 + stationary block-bootstrap
+> for the multiple-testing correction). ADR-007 is the authority for that change; the §5 promotion
+> bar (DSR>1@95% · PF≥1.5 · ruin≤1%) is unchanged.
 
 > **HMM is now an in-scope dependency** (it was deferred earlier): the quant spec uses it for the
 > GARCH refit trigger and for M4's HITL regime-vs-rationale check. Treated as a Phase-3 / M4
@@ -204,7 +210,7 @@ it is logged here. This is the programmatic form of "record every parameter choi
 | Phase | Scope | Gate to advance |
 |------|-------|-----------------|
 | **0 · Foundation** | S0 dedup conditioning + the shared feature/parity contract + parity test | parity test green; no live behaviour change |
-| **Spike · Meta-label veto** | S2 net-of-fee labels (harness-generated, ≥3–5k trades) on `hl_trend_continuation` + a price-feature meta-labeler under CPCV | H2 testable; veto improves net-of-fee expectancy OOS |
+| **Spike · Meta-label veto** | S2 net-of-fee labels (harness-generated, ≥ the cadence-sized DSR-power floor — ADR-007 §8, not the old ≥3–5k) on `hl_trend_continuation` + a price-feature meta-labeler under CPCV | H2 testable; veto improves net-of-fee expectancy OOS |
 | **1 · Sampling** | S1 dollar + imbalance bars; H1 comparison vs time bars | info-bar model beats time-bar model under CPCV |
 | **2 · Sizing + registry** | S4 bet sizing; S7 experiment registry; DSR wired into reports | DSR computable with real `N` |
 | **3 · Robustness** | S5 GARCH ensemble + MC ruin + VPIN gate | full §5 gate evaluable |
@@ -229,15 +235,23 @@ it is logged here. This is the programmatic form of "record every parameter choi
 
 ## 12. Open calibration items / known risks
 
-**All §8 parameters are LOCKED (quant lead, 2026-06-25)** — no remaining open calibration. Residual risks:
+**All §8 parameters are LOCKED (quant lead, 2026-06-25)**, with one subsequent amendment: the
+"Min training/promotion sample" floor was re-derived by **ADR-007 (2026-06-30)** — see §8. No other
+open calibration. Residual risks:
 
 - **Train-serve skew** is the #1 production risk → the parity test is non-negotiable.
 - **Microstructure synthesis** is out of GARCH's reach; if learned toxicity features are
   ever wanted, that needs a Hawkes/agent-based simulator (deferred, multi-month).
-- **Archive scope:** weeks, no historical bear → robustness leans on the GARCH ensemble, not
-  regime breadth. Phase A/B archive accrual is the long-run remedy (see DOC-004).
-- **Sample sufficiency** for the spike depends on harness throughput across the archive
-  (locked min = 3,000 trades).
+- **Archive scope:** *corrected by ADR-007* — the archive is a **download**, not a wait. The
+  official `hyperliquid-archive` requester-pays bucket covers L2 back to ~2023-04 (probed
+  2026-06-30), so the edge question gets years of real history (multiple drawdowns), not the
+  redundant ~18-day VPS slice. Permanent caveat: no L2 exists for the 2022 bear (HL did not
+  exist) — that regime is testable only on spot-OHLC proxy (gates-OFF). See ADR-007.
+- **Sample sufficiency:** *re-derived by ADR-007 §3* — no longer a flat 3,000-trade count (a 1m
+  artifact) but a **DSR-power MinTRL sized to bar cadence** (`src/research/sample_sufficiency.py`),
+  so a 1d HTF candidate is DSR-evaluable at ~150–300 well-separated trades instead of being
+  structurally stuck. The CPCV path count + stationary block-bootstrap supply the multiple-testing
+  correction; the §5 promotion bar is unchanged.
 - **HMM dependency (NEW):** the GARCH refit trigger and M4's HITL regime check now require a
   2-state HMM — re-scoped *in* (was deferred). It is a Phase-3 / M4 prerequisite, not a
   standalone regime engine; the `every 1,000 info-bars` cadence is the no-HMM fallback.

@@ -21,8 +21,9 @@ Two source families share the one LOCKED ``LabelGenerator`` (source-agnostic):
         --out data/research/labels_trackB.jsonl
 
 Both replay ``source.events()`` → ``LabelGenerator`` → ``write_jsonl``, then print
-entries-found / rows-written / label balance and a ``>= 3000`` throughput check (the
-LOCKED spike minimum, §8/§12). The label cost is the labeler's LOCKED 12 bps regardless of
+entries-found / rows-written / label balance and a **DSR-power sufficiency check** — the
+cadence-sized Minimum Track Record Length (:mod:`research.sample_sufficiency`, ADR-007 §3)
+that replaced the cadence-blind ``>= 3000`` floor. The label cost is the labeler's LOCKED 12 bps regardless of
 source — only the entry population differs (gates-OFF superset on Track B). Track-B runs
 also drop a sidecar ``*.manifest.json`` recording provider/symbol/population so a consumer
 can never mistake the gates-OFF superset for the as-deployed Track-A set
@@ -36,6 +37,7 @@ import argparse
 import json
 from datetime import date
 from pathlib import Path
+from statistics import fmean
 
 from backtest.archive_source import ArchiveDataSource
 from backtest.pipeline_backtester import default_archive_config, default_backtest_config
@@ -44,8 +46,8 @@ from research.label_generator import LabelGenerator
 from research.label_row import LabeledRow
 from research.label_writer import write_jsonl
 from research.ohlc_source import OHLCCandleSource
+from research.sample_sufficiency import SufficiencyFloor, min_sufficient_trades
 
-_LOCKED_MIN_TRADES = 3000
 _DEFAULT_OUT = "data/research/labels_trackA.jsonl"
 _DEFAULT_CACHE_DIR = "data/research/cache"
 _TRACK_A_VARIANT = "bt_trackA"
@@ -164,7 +166,7 @@ def _summary(args: argparse.Namespace, variant: str, rows: list[LabeledRow], wri
     censored = len(rows) - len(complete)
     wins = sum(1 for r in complete if r.y == 1)
     losses = len(complete) - wins
-    enough = "YES" if written >= _LOCKED_MIN_TRADES else f"NO (short by {_LOCKED_MIN_TRADES - written})"
+    floor = _sufficiency_floor(args.interval, complete)
     return (
         f"Label generation {args.strategy} on {args.symbols} [{args.start} -> {args.end}] "
         f"source={args.source} variant={variant}\n"
@@ -172,8 +174,33 @@ def _summary(args: argparse.Namespace, variant: str, rows: list[LabeledRow], wri
         f"  censored dropped:  {censored}\n"
         f"  rows written:      {written}  -> {args.out}\n"
         f"  label balance:     y=1 {wins} / y=0 {losses} ({_win_pct(wins, len(complete))})\n"
-        f"  >= {_LOCKED_MIN_TRADES} locked min: {enough}"
+        f"  DSR-power floor:   {_floor_line(floor)}\n"
+        f"  sufficiency:       {_sufficiency_verdict(floor, written)}"
     )
+
+
+def _sufficiency_floor(interval: str, complete: list[LabeledRow]) -> SufficiencyFloor:
+    """The cadence-sized DSR-power floor from the run's own net-R / holding (ADR-007 §3)."""
+    net_r = [r.net_r for r in complete]
+    mean_bars = fmean(r.bars_held for r in complete) if complete else None
+    return min_sufficient_trades(interval, net_r=net_r or None, mean_bars_held=mean_bars)
+
+
+def _floor_line(floor: SufficiencyFloor) -> str:
+    target = "n/a (under-powered at this cadence)" if floor.min_trades is None else str(floor.min_trades)
+    return (
+        f"{target} trades  "
+        f"[cadence={floor.bar_interval}, trades/yr~{floor.trades_per_year:.0f}, "
+        f"SR*/trade={floor.per_trade_sharpe_target:.4f}, CPCV paths={floor.cpcv_num_paths}]"
+    )
+
+
+def _sufficiency_verdict(floor: SufficiencyFloor, written: int) -> str:
+    if floor.min_trades is None:
+        return "UNDER-POWERED (per-trade target does not clear the deflated benchmark)"
+    if written >= floor.min_trades:
+        return "YES"
+    return f"NO (short by {floor.min_trades - written})"
 
 
 def _win_pct(wins: int, total: int) -> str:

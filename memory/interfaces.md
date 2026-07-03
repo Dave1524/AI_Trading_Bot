@@ -2228,3 +2228,23 @@ Ports the live executor's tranche-ratchet + runner-Chandelier stop management in
 - `_manage_ladder`/`_fill_ladder_tranche`/`_maybe_ratchet_ladder_stop`/`_advance_ladder_runner`/`_is_final_ladder_rung` mirror live's `_scale_out_crossed_tranches`/`_fill_tranche`/`_maybe_ratchet_stop`/`_maybe_advance_runner_trail`/`_is_final_full_close_rung` over OHLC bars. `exit_style="frozen"` skips both the ratchet and the runner trail — the stop only ever moves via the legacy breakeven/trail path, which the ladder path doesn't touch.
 - `_close`/`_write_journal` now compute a blended VWAP exit price (`_blended_exit_px`, mirrors live) across banked tranches + the final leg for R/journal accounting, and pass `n_exits=pos.tranches_filled + 1` to `journal_bridge.build_closed_trade`. Both are no-ops on the legacy no-ladder path (`closed_size` stays `0.0`).
 - `scripts/run_backtest.py` gains `--exit-style {ratchet,frozen}` (default `ratchet`), plumbed into the config dict. Tests: `tests/unit/test_backtest_ratchet_exit.py` (8).
+
+---
+
+## research/sample_sufficiency.py + deflated_sharpe MinTRL — DSR-power floor (ADR-007 §3)  [2026-07-03]
+
+Replaces the cadence-blind LOCKED `_LOCKED_MIN_TRADES = 3000` in `generate_labels.py` with a Minimum Track Record Length sized to each candidate's bar cadence. Research-only (§9): imports only `research.*` + stdlib; never touched by live code.
+
+### research/deflated_sharpe.py — new primitive
+- `min_track_record_length(sr, skew, kurt, *, benchmark=0.0, confidence=0.95) -> float | None` — analytic inverse of `probabilistic_sharpe_ratio`: `n = 1 + (Φ⁻¹(conf)·SE_factor / (sr − benchmark))²` (Bailey & López de Prado MinTRL). `None` when `sr ≤ benchmark` or the SE factor is degenerate (no finite sample distinguishes the edge). Reuses the existing `_sharpe_se_factor`. Round-trips: `probabilistic_sharpe_ratio(sr, ceil(n), …, benchmark) ≈ confidence`.
+
+### research/sample_sufficiency.py — cadence-sized sufficiency floor
+- Constants: `ANN_SHARPE_TARGET = 1.0` (the §5 annualised bar), `DSR_CONF = 0.95`, `DEFAULT_N_GROUPS = 16`, `DEFAULT_K = 8`, `BLOCK_BOOTSTRAP_RESAMPLES = 500`.
+- `@dataclass(frozen=True) SufficiencyFloor(min_trades: int | None, bar_interval, trades_per_year, per_trade_sharpe_target, deflated_benchmark, n_trials, cpcv_num_paths, skew, kurtosis, n_labeled)` — `min_trades=None` ⇒ under-powered at this cadence (per-trade target ≤ deflated benchmark).
+- `bar_minutes(bar_interval) -> float` — parses `1m|15m|1h|4h|1d|1w` (`^(\d+)([mhdw])$`); ValueError on bad input.
+- `trades_per_year(bar_interval, *, mean_bars_held=None) -> float` — `bars_per_year / max(1, mean_bars_held)` (well-separated non-overlapping trades); fallback holding = 1 bar (max frequency ⇒ largest floor).
+- `block_bootstrap_moments(net_r, *, resamples=500, seed=20260630, mean_block=None) -> tuple[skew, kurt]` — Politis-Romano stationary block bootstrap (geometric wrap-around blocks, mean `n**(1/3)`); deterministic under `seed`; `(0.0, 3.0)` normal fallback for `len < 8` or all-degenerate draws.
+- `min_sufficient_trades(bar_interval, *, net_r=None, mean_bars_held=None, n_trials=None, trial_sharpe_variance=0.0, ann_sharpe_target=1.0, confidence=0.95, resamples=500, seed=20260630) -> SufficiencyFloor` — `SR* = ann_target/sqrt(trades_per_year)`; `benchmark = expected_max_sharpe(trial_sharpe_variance, n_trials)` (defaults: `n_trials = num_paths(16,8) = 12_870`, variance `0.0` ⇒ benchmark `0.0`, i.e. no deflation at the single-config spike stage — deflation lands at §5). Floors: 1m≈95k, 1h≈4.7k, 1d≈332 (realized ~3-bar hold) — a 1d HTF candidate is DSR-evaluable at hundreds, not 3,000.
+
+### research/generate_labels.py — summary now reports the floor
+- `_summary` prints `DSR-power floor: N trades [cadence=…, trades/yr~…, SR*/trade=…, CPCV paths=12870]` + `sufficiency: YES | NO (short by …) | UNDER-POWERED` via new private `_sufficiency_floor`/`_floor_line`/`_sufficiency_verdict`. `_LOCKED_MIN_TRADES` removed. Tests: `tests/unit/test_hl_research_sample_sufficiency.py` (22).
