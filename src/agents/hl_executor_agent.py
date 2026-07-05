@@ -46,6 +46,7 @@ from redis_layer.keys import (
     hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
+    hl_executor_reset_request,
     hl_executor_session_baseline,
     hl_executor_shadow_exits,
     hl_features,
@@ -2209,16 +2210,61 @@ class HLExecutorAgent(BaseAgent):
         except (TypeError, ValueError):
             return
 
+    def _reset_session_day_state(self, today: str) -> None:
+        """Drop the day-scoped drawdown baseline and clear the pause latch.
+
+        Driven by the cycle clock (day rollover) or an operator reset — NOT gated
+        behind a fill. This is what lets a day that ended >2% down auto-resume: the
+        stale in-memory baseline is dropped so the next fill re-baselines, and the
+        pause flag is cleared. Without it the guard re-armed hl:executor:paused every
+        Amsterdam midnight against yesterday's baseline while risk vetoed every entry,
+        so no fill could ever re-baseline (the 2026-07-05 self-deadlock).
+        """
+        self._session_baseline_equity = None
+        self._session_trading_day = today
+        self._pause_warned_day = None
+        try:
+            self.redis_ops.delete(hl_executor_paused())
+        except Exception:
+            logger.warning(
+                "[hl_executor] Failed to clear pause flag on session-day reset",
+                exc_info=True,
+            )
+
+    def _consume_reset_request(self) -> bool:
+        """Consume the operator reset-request marker if present (return True if so).
+
+        reset_hl_trading_halt() (CLI + /hl/reset-halt route) drops the marker so a
+        running engine drops its in-memory baseline — a Redis-only DEL of the pause
+        flag alone re-arms within ~1s from that in-memory baseline. Fail-safe: any
+        Redis error is treated as "no reset requested".
+        """
+        try:
+            if self.redis_ops.string_get(hl_executor_reset_request()) is None:
+                return False
+            self.redis_ops.delete(hl_executor_reset_request())
+            return True
+        except Exception:
+            return False
+
     def _session_drawdown_guard(self) -> None:
         """Pause trading when session equity drops >= threshold below the baseline.
 
         Sets hl:executor:paused = "1" (TTL → next Amsterdam trading-day midnight,
-        ADR-006) so HLRiskAgent vetoes new entries. Never clears the flag explicitly
-        — it auto-expires at the Amsterdam trading-day boundary.
+        ADR-006) so HLRiskAgent vetoes new entries. Releases at the Amsterdam
+        trading-day boundary (or on an operator reset) by dropping the day-scoped
+        baseline on the cycle clock — see _reset_session_day_state.
         Fully fail-safe: any error is logged and swallowed so a guard failure can never
         crash the executor cycle or block exits.
         """
         try:
+            today = str(current_trading_day())
+            day_rolled_over = (
+                self._session_trading_day is not None
+                and self._session_trading_day != today
+            )
+            if self._consume_reset_request() or day_rolled_over:
+                self._reset_session_day_state(today)
             if self._session_baseline_equity is None:
                 self._load_persisted_baseline_if_same_day()
             if self._session_baseline_equity is None:
@@ -2230,7 +2276,6 @@ class HLExecutorAgent(BaseAgent):
                 )
                 # The guard runs every 1s cycle — warn once per trading day, not
                 # once per cycle (the 2026-07-02 pause emitted ~1 line/sec).
-                today = str(current_trading_day())
                 if self._pause_warned_day != today:
                     self._pause_warned_day = today
                     logger.warning(

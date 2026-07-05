@@ -7,7 +7,7 @@ from redis_layer.keys import (
     learner_baseline, learner_health, system_health,
     system_data_stale, paper_position,
     hl_bar_close,
-    hl_executor_paused, hl_executor_session_baseline,
+    hl_executor_paused, hl_executor_session_baseline, hl_executor_reset_request,
     hl_daily_analysis,
     hl_manual_intent, hl_manual_intent_ack,
     system_metrics_llm_calls,
@@ -65,6 +65,9 @@ class TestKeyGeneration:
     def test_hl_executor_session_baseline(self):
         assert hl_executor_session_baseline() == "hl:executor:session_baseline"
 
+    def test_hl_executor_reset_request(self):
+        assert hl_executor_reset_request() == "hl:executor:reset_request"
+
     def test_system_metrics_llm_calls(self):
         assert system_metrics_llm_calls() == "system:metrics:llm_calls"
 
@@ -109,6 +112,7 @@ class TestKeyRegistry:
 
     def test_hl_executor_pause_keys_in_registry(self):
         assert KEY_REGISTRY["hl:executor:paused"] == "string"
+        assert KEY_REGISTRY["hl:executor:reset_request"] == "string"
         assert KEY_REGISTRY["hl:executor:session_baseline"] == "string"
 
     def test_llm_metrics_keys_in_registry(self):
@@ -137,7 +141,7 @@ class TestKeyRegistry:
         assert KEY_REGISTRY["learner:gate:state"] == "string"
 
     def test_registry_count(self):
-        assert len(KEY_REGISTRY) == 67
+        assert len(KEY_REGISTRY) == 68
 
     def test_hl_manual_intent_keys(self):
         # Phase 3 Slice C: operator manual-intent stream + executor ack.
