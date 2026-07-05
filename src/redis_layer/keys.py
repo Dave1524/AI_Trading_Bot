@@ -371,6 +371,18 @@ def hl_executor_session_baseline() -> str:
     return "hl:executor:session_baseline"
 
 
+def hl_executor_reset_request() -> str:
+    """String: '1' = operator asked to clear the session-drawdown pause (short TTL).
+
+    Writer: reset_hl_trading_halt() (CLI + /hl/reset-halt route). Reader+consumer:
+    HLExecutorAgent — on the next cycle it drops its in-memory session baseline and
+    clears hl:executor:paused, then deletes this marker. Without it, a Redis-only
+    DEL of hl:executor:paused re-arms within ~1s from the live engine's in-memory
+    baseline, so the UI reset button was a no-op against a running engine.
+    """
+    return "hl:executor:reset_request"
+
+
 def hl_executor_shadow_exits() -> str:
     """String: JSON dict of open shadow-exit positions per symbol (written by HLExecutorAgent).
 
@@ -520,6 +532,7 @@ KEY_REGISTRY: dict[str, str] = {
     "hl:monitoring:metrics": "hash",
     "hl:executor:paused": "string",
     "hl:executor:session_baseline": "string",
+    "hl:executor:reset_request": "string",
     "hl:journal:summary": "string",
     "hl:daily_analysis:{date}": "string",
     "hl:active_trades:{symbol}": "hash",

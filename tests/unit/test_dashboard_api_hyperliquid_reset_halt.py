@@ -78,6 +78,22 @@ def test_fix_reset_halt_clears_session_drawdown_pause(redis_ops):
     assert redis_ops.string_get("hl:executor:session_baseline") is None
 
 
+def test_reset_halt_sets_reset_request_marker(redis_ops):
+    """A Redis-only DEL of hl:executor:paused re-arms within ~1s from the live
+    engine's in-memory baseline. Reset-halt drops a reset-request marker the
+    executor consumes to clear its in-memory baseline, so the pause truly releases.
+    """
+    _seed_halted_state(redis_ops)
+    redis_ops.string_set("hl:executor:paused", "1")
+    app.dependency_overrides[get_redis_ops] = lambda: redis_ops
+
+    client = TestClient(app)
+    response = client.post("/api/hl/reset-halt")
+
+    assert response.status_code == 200
+    assert redis_ops.string_get("hl:executor:reset_request") == "1"
+
+
 def test_reset_halt_is_idempotent(redis_ops):
     _seed_halted_state(redis_ops)
     app.dependency_overrides[get_redis_ops] = lambda: redis_ops

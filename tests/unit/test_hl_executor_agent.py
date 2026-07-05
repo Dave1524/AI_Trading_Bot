@@ -27,6 +27,7 @@ from redis_layer.keys import (
     hl_executor_paused,
     hl_executor_positions,
     hl_executor_realized_pnl,
+    hl_executor_reset_request,
     hl_executor_session_baseline,
     hl_features,
     hl_kill_switch,
@@ -465,6 +466,79 @@ class TestSessionDrawdownPause:
         # Stale baseline ignored → no baseline adopted → no pause.
         assert agent._session_baseline_equity is None
         assert ops.string_get(hl_executor_paused()) is None
+
+    @pytest.mark.parametrize(
+        "trading_day, expect_paused",
+        [
+            ("today", "1"),  # same-day breach → still pauses (guard must keep working)
+            ("prior", None),  # prior-day breach, no fills → auto-resumes (deadlock fixed)
+        ],
+    )
+    def test_drawdown_guard_releases_at_amsterdam_day_boundary(
+        self, global_config, trading_day, expect_paused
+    ):
+        """A session that ended >2% down must AUTO-RESUME at the next Amsterdam midnight.
+
+        The guard re-baselines on the cycle clock (not gated behind a fill), so a
+        stale prior-day baseline can no longer re-arm hl:executor:paused every
+        midnight while risk vetoes every entry (the 2026-07-05 self-deadlock).
+        """
+        client, ops = _redis()
+        agent = self._agent(client, capital=10_000.0)
+        agent._initialize()
+        today = str(current_trading_day())
+        day = today if trading_day == "today" else "2000-01-01"
+        # Simulate a pause latched from a >2%-down session, still armed at rollover.
+        ops.string_set(hl_executor_paused(), "1", ttl=3600)
+        agent._session_baseline_equity = 0.0
+        agent._session_trading_day = day
+        agent._realized_pnl_usd = -300.0  # well past the -200 (2%) breach
+        agent._session_drawdown_guard()
+        assert ops.string_get(hl_executor_paused()) == expect_paused
+
+    def test_day_rollover_resets_baseline_then_rearms_only_on_new_breach(
+        self, global_config
+    ):
+        """Rollover drops the in-memory baseline (not a permanent disable): a genuine
+        NEW same-day breach after rollover can still arm the pause."""
+        client, ops = _redis()
+        agent = self._agent(client, capital=10_000.0)
+        agent._initialize()
+        agent._session_baseline_equity = 0.0
+        agent._session_trading_day = "2000-01-01"  # stale → forces rollover
+        agent._realized_pnl_usd = -300.0
+        agent._session_drawdown_guard()
+        today = str(current_trading_day())
+        assert agent._session_trading_day == today
+        assert agent._session_baseline_equity is None
+        assert ops.string_get(hl_executor_paused()) is None
+        # A fresh same-day baseline that then breaches must still pause.
+        agent._session_baseline_equity = 0.0
+        agent._realized_pnl_usd = -250.0
+        agent._session_drawdown_guard()
+        assert ops.string_get(hl_executor_paused()) == "1"
+
+    def test_reset_request_marker_clears_active_same_day_pause(self, global_config):
+        """The operator reset-halt path drops a reset-request marker; the executor
+        consumes it and clears its in-memory baseline so a same-day pause actually
+        releases (pre-fix the guard re-armed within ~1s from the in-memory baseline)."""
+        client, ops = _redis()
+        agent = self._agent(client, capital=10_000.0)
+        agent._initialize()
+        today = str(current_trading_day())
+        ops.string_set(hl_executor_paused(), "1", ttl=3600)
+        agent._session_baseline_equity = 0.0
+        agent._session_trading_day = today
+        agent._realized_pnl_usd = -300.0
+        # Without the marker, a same-day breach re-arms (baseline still valid).
+        agent._session_drawdown_guard()
+        assert ops.string_get(hl_executor_paused()) == "1"
+        # Operator reset drops a marker → next cycle clears pause + baseline + marker.
+        ops.string_set(hl_executor_reset_request(), "1", ttl=30)
+        agent._session_drawdown_guard()
+        assert ops.string_get(hl_executor_paused()) is None
+        assert agent._session_baseline_equity is None
+        assert ops.string_get(hl_executor_reset_request()) is None  # consumed
 
     def test_heartbeat_unchanged_after_guard(self, global_config):
         client, ops = _redis()
