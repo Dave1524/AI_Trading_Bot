@@ -1412,3 +1412,24 @@ imports `src/research/` (isolation wall holds untouched).
 4. Sharpe here is the harness's equity-curve Sharpe, small-N for `hl_v_reversal` — direction,
    not promotion evidence. `hl_range_reversion` on the real perp is the standout (consistent
    with the live-book P2 verdict) and is the first candidate worth a §5 gate read.
+
+### [2026-07-08] — RESEARCH-001 DEV-C: §7 experiment registry + §5 promotion gate in reports (one PR, two briefs)
+
+The §5 promotion gate finally *prints*: an append-only trials ledger supplies the honest
+deflation `N`, and a research-side command turns any completed harness run into the
+DSR · PF · MC-ruin verdict. Research-only — zero edits under `src/backtest/`, `scripts/`,
+or the isolation test; nothing is promoted by this change (the gate correctly fail-closes
+on DSR until real registry history exists).
+
+- Spec: RESEARCH-001 §5, §7, §10 Phase 2 · Track: HL (research-only, `src/research/`)
+- Files created (src, 4): `experiment_registry.py` (JSONL ledger under `data/research/`, canonical key-order-independent `config_hash`, idempotent `append`, `read` + `n_trials`/`trial_sharpes` reader accessors, git-SHA capture degrading to `"unknown"`); `fold_sharpe.py` (per-fold OOS Sharpe from `CPCVFold.test_indices` + a net-R series); `promotion_gate.py` (`evaluate_gate` → frozen `PromotionGateReport` with per-check booleans + reasons + provenance and a `render()` text block; LOCKED constants DSR 95% / PF ≥ 1.5 / ruin ≤ 1% of breaching 5% DD / 12 bps cited); `evaluate_promotion_gate.py` (CLI `python -m research.evaluate_promotion_gate --db … --variant … --registry … --bar-interval …`, read-only sqlite over `hl_trade_journal`).
+- Files created (tests, 2): `test_hl_research_experiment_registry.py` (13), `test_hl_research_promotion_gate.py` (17).
+- Files modified: none (both briefs are clean leaves — the DSR-in-reports design constraint resolved to a research-side CLI precisely so `src/backtest/reports.py` and `scripts/run_backtest.py` stay untouched and `test_hl_research_isolation.py` stays green with no carve-outs).
+- New interfaces: see `memory/interfaces.md` 2026-07-08 "DEV-C experiment registry + promotion gate".
+- Key design calls: (1) **PINNED DSR definition** (module docstring + fixture test): pass ⟺ `PSR(sr, n, skew, kurt, benchmark = expected_max_sharpe(Var(trial_sharpes), n_trials) + 1/sqrt(trades_per_year)) ≥ 0.95` — deflation inputs ONLY from the registry reader; absent/empty registry ⇒ DSR `False` with reason, never a silently un-deflated pass. (2) **MC ruin is a NEW empirical fixed-seed trade-shuffle** (permutations of the actual trade sequence compounded at `risk_per_trade_pct`, default 0.005 per the `risk.hl_sizing` structural convention) — deliberately NOT the parametric Bernoulli in `src/validation/monte_carlo.py`, which discards the trade distribution the §5 test is about. (3) **Registry idempotence on a canonical hash** (sorted-key compact JSON → SHA-256) so re-logging a config is a no-op and `N` counts *configs*, not invocations.
+- Gate: `make test-hl` **2480 passed** · `make lint` GREEN. Harness: N/A (infrastructure briefs — the measuring stick, not a strategy). First real use: the Track-A read — feed an A1 `bt_hl_*` journal variant through the gate CLI once A1 lands.
+- **Out of scope (unchanged):** wiring the ledger into `evaluate_meta_label`, any `src/backtest/`/`scripts/` change, any live enablement; population discipline is procedural (every future CPCV eval run must log its config or its trials don't count toward `N`).
+
+### [2026-07-08] — HTF B1 residual: ewmac.py docstring drift fix (docs-only, zero behaviour change)
+- The `src/strategy/plugins/ewmac.py` module docstring still claimed "registered-but-dormant / `bar_interval="1m"` / NOT in any live `strategies_enabled`" — all false since the B1 landing commit (`b317835`, live-enabled 2026-06-23). Dangerous drift on a live strategy file: a reader could conclude EWMAC is safe to modify or "enable for the first time". Corrected to the shipped state (GO @ 1d, 64/256, bear-proxy positive both symbols, DOC-004 B1 verdict as authority) + the re-clearance bar for any future change. No executable line touched.
+- Gate: `make test-hl` 2450 passed (count unchanged — the zero-behaviour-change proof) · `make lint` GREEN. Brief `hl-htf-b1-ewmac.md` archived (its supersession record is the payload).

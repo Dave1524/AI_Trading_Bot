@@ -1023,3 +1023,9 @@ No new lessons — implementation matched brief. Single-file config fix: SPA dep
 
 ### [2026-07-08] — Track-A A1: HL-native OHLC source + edge runs
 - **When a strategy goes silent (0 trades) on a NEW data source, run the OLD source over the IDENTICAL window before suspecting the source — the control isolates window-vs-source in one command.** `hl_ewmac` produced 0 trades on the new HL perp feed, which pattern-matches "new source is broken". The same-window yahoo control also produced 0 trades (the 64/256 pair simply has no qualifying entries in a 2023→2026 window after its 256-bar warmup), while `hl_v_reversal` matched across sources to the second decimal (+3.24R vs +3.22R, 12 trades each). One control run converted a scary silence into a documented window property AND doubled as the brief's spot-vs-perp parity proof.
+
+### [2026-07-08] — RESEARCH-001 DEV-C: experiment registry + §5 promotion gate
+- **In an empirical shuffle test, ordering-independence is set by the TOTAL loss mass — a "ruin strictly between 0 and 1" fixture must engineer breach to depend on adjacency.** The first determinism fixture (30×+0.5R / 10×−2R at 2% risk) breached the 5% DD breaker in *every* permutation because the series' summed log-return already ends ~11% below its peak — no ordering can avoid it. A valid ordering-dependent fixture makes single losses individually survivable and breach possible only when losses cluster (e.g. two −3R at 1% risk: adjacent ⇒ 5.9% DD, separated by even one +1% win ⇒ 4.97% — under the breaker). Compute the guaranteed-DD floor of a fixture before asserting its ruin is non-degenerate.
+
+### [2026-07-08] — HTF B1 residual: ewmac.py docstring drift fix
+No new lessons — docs-only correction, implementation matched brief.
