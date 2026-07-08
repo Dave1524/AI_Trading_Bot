@@ -1359,6 +1359,60 @@ purely additive to `src/research/` — zero live-file edits; the §5 promotion b
 - Gate: `make test-hl` **2445 passed** · `make test` **4034 passed, 1 skipped** (pre-existing) · `make lint` GREEN. `/review` verdict **PASS** (AC1–8 PASS, 0 blockers, 0 warnings, 3 notes). Not committed by `/ship`; no VPS deploy (research-only, off the live path).
 - **Out of scope (unchanged by this brief):** the Track-A label-generation run itself, DEV-C sizing, DEV-D robustness — this changes only the sample-count gate that feeds the (unchanged) §5 promotion bar.
 
+### [2026-07-08] — Track-A A1: HL-native `--source hl` OHLC + multi-year gross-edge proof
+
+The keystone question — *does any strategy clear ~12 bps net?* — gets its first read on **real HL
+perp OHLC** (the actual instrument the bot trades), not the yahoo spot proxy. New
+`HLCandleSource` mirrors `YahooDataSource` (every HL 1d bar → one synthetic-M1 base candle, same
+non-zero base epoch and spacing) so the HL runs are apples-to-apples with the GO verdicts above
+(DOC-004 2026-06-23, "HTF re-basing Phase B1"). Fetch is the venue seam only
+(`HLInfoClient.get_candle_snapshot`, injectable for offline tests) — `src/backtest/` never
+imports `src/research/` (isolation wall holds untouched).
+
+- Spec: `hl-track-a-a1-hl-ohlc-edge-proof.md` · Phase-B sketch of `hl-backtest-harness-phase2-trackA.md` · RESEARCH-001 keystone · Track: HL (research-only in effect; no live-path change)
+- Files created: `src/backtest/hl_source.py` (`HLCandleSource` + pure `candles_from_hl_rows`; pagination ≤`MAX_BARS=4500`/call with boundary de-dup), `tests/unit/test_hl_backtest_source.py` (13 offline + 1 `hl_net` real-fetch smoke, excluded from the gate).
+- Files modified: `scripts/run_backtest.py` (`--source hl`: choices + `_DEFAULT_INTERVAL["hl"]="1d"` + `_DEFAULT_VARIANT["hl"]="bt_hl"` + `_build_source` branch; `_build_config` reuses `default_backtest_config` — gates OFF like yahoo).
+- Gate: `make test-hl` **2463 passed** · `make test` **4056 passed, 1 skipped** (pre-existing) · `make lint` GREEN · `hl_net` smoke 1 passed (live candleSnapshot).
+
+**A1 edge runs — full HL 1d history (2023-01-01 → 2026-07-08, 1,284 bars/symbol), honest 12 bps
+(`--slippage-bps 3.5`), gates OFF, `variant=bt_hl_*`, journal → `data/research/backtest_a1.db`
+(canonical db untouched):**
+
+| Candidate | Sym | Trades | Win % | Sharpe | Total R | Net P&L |
+|---|---|---|---|---|---|---|
+| `hl_range_reversion` | BTC | 84 | 56.0% | **1.709** | **+42.99** | **+$2,035** |
+| `hl_range_reversion` | ETH | 63 | 55.6% | **2.010** | **+45.92** | **+$2,211** |
+| `hl_v_reversal` | BTC | 12 | 41.7% | 0.669 | +3.24 | +$148 |
+| `hl_v_reversal` | ETH | 11 | 27.3% | −0.758 | −3.46 | −$185 |
+| `hl_ewmac` | BTC | 0 | — | — | 0 | $0 |
+| `hl_ewmac` | ETH | 0 | — | — | 0 | $0 |
+
+**Spot-vs-perp delta (same window, same cost — the controlled comparison; `variant=bt_yahoo_cmp_*`):**
+
+| Candidate | Sym | HL perp | Yahoo spot (same window) | Delta |
+|---|---|---|---|---|
+| `hl_range_reversion` | BTC | +42.99R / Sharpe 1.71 (84 t) | +20.89R / 0.88 (108 t) | **perp better** (+22.1R) — perp OHLC ranges resolve cleaner |
+| `hl_range_reversion` | ETH | +45.92R / 2.01 (63 t) | +42.94R / 2.21 (66 t) | ≈ parity |
+| `hl_v_reversal` | BTC | +3.24R / 0.67 (12 t) | +3.22R / 0.67 (12 t) | ≈ identical (source-parity proof) |
+| `hl_v_reversal` | ETH | −3.46R / −0.76 (11 t) | −4.44R / −0.95 (12 t) | same shape (negative both) |
+| `hl_ewmac` | both | 0 trades | 0 trades (same window) | window property, NOT a source defect |
+
+**Honest caveats (annotated per the brief):**
+1. **HL perp history reaches only 2023-01** — no 2022 bear. The yahoo spot proxy (2015–2024 incl.
+   the 2021-06→2023-01 bear window) remains the SOLE bear touchpoint; the B1 GO table above is
+   not re-tested here, only complemented.
+2. **`hl_ewmac` is INDETERMINATE on HL-native data, not NO-GO:** 0 trades on 2023→2026 on BOTH
+   sources — after the 256-bar warmup (~late 2023) the 64/256 pair produces no qualifying entries
+   in this mostly-one-regime window. The same-window yahoo control run isolates this as a window
+   property; the source is exonerated (`hl_v_reversal` BTC: 12 trades / +3.24R vs +3.22R,
+   Sharpe 0.669 vs 0.670 — near-byte parity).
+3. **No L2 / microstructure gates** (OHLC-only, gates OFF) — the L2-gate effect size is A2
+   (needs the A0 archive). No DSR/PF/§5 verdict printed here — that read is downstream: feed
+   `variant=bt_hl_*` through `python -m research.evaluate_promotion_gate` (PR #39) once merged.
+4. Sharpe here is the harness's equity-curve Sharpe, small-N for `hl_v_reversal` — direction,
+   not promotion evidence. `hl_range_reversion` on the real perp is the standout (consistent
+   with the live-book P2 verdict) and is the first candidate worth a §5 gate read.
+
 ### [2026-07-08] — RESEARCH-001 DEV-C: §7 experiment registry + §5 promotion gate in reports (one PR, two briefs)
 
 The §5 promotion gate finally *prints*: an append-only trials ledger supplies the honest

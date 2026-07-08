@@ -10,6 +10,10 @@ prints a metrics summary.
   --source archive — the recorded HL event archive (trade/l2book/candle/oi under
                    --data-dir), microstructure gates ON with real L2 imbalance +
                    funding. Phase-2 Track-A fidelity. variant=bt_trackA.
+  --source hl      — HL-native perp OHLC via the public candleSnapshot endpoint,
+                   microstructure gates OFF (mirrors yahoo; Track-A A1). HL perp
+                   history reaches ~2023 only. Cost honesty: pass --slippage-bps 3.5
+                   (→ 12 bps round trip with the 2.5 fee). variant=bt_hl.
 
 Running the SAME archive window under each source quantifies the approximation
 error of the gates-OFF OHLC proxy vs the as-deployed gated path.
@@ -20,6 +24,9 @@ Examples:
 
     python scripts/run_backtest.py --strategy hl_v_reversal --source archive \\
         --symbols BTC --start 2026-03-22 --end 2026-03-22 --data-dir data/raw
+
+    python scripts/run_backtest.py --strategy hl_ewmac --source hl \\
+        --symbols BTC --start 2023-01-01 --end 2026-07-01 --slippage-bps 3.5
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from backtest import reports
 from backtest.archive_source import ArchiveDataSource
+from backtest.hl_source import HLCandleSource
 from backtest.pipeline_backtester import (
     PipelineBacktester,
     default_archive_config,
@@ -43,17 +51,18 @@ from storage import hl_fills_repo
 from storage.database import DatabaseManager
 
 _DEFAULT_DB = "data/hl_trading.db"
-# Archive candles are 1m (as-deployed cadence); yfinance research defaults daily.
-_DEFAULT_INTERVAL = {"yahoo": "1d", "archive": "1m"}
-_DEFAULT_VARIANT = {"yahoo": "bt_yahoo", "archive": "bt_trackA"}
+# Archive candles are 1m (as-deployed cadence); yfinance/HL OHLC research defaults daily.
+_DEFAULT_INTERVAL = {"yahoo": "1d", "archive": "1m", "hl": "1d"}
+_DEFAULT_VARIANT = {"yahoo": "bt_yahoo", "archive": "bt_trackA", "hl": "bt_hl"}
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="PolyScalper HL strategy backtest.")
     parser.add_argument("--strategy", required=True, help="registered setup_id (e.g. hl_v_reversal)")
-    parser.add_argument("--source", default="yahoo", choices=["yahoo", "archive"], help="data source")
+    parser.add_argument("--source", default="yahoo", choices=["yahoo", "archive", "hl"],
+                        help="data source")
     parser.add_argument("--symbols", required=True,
-                        help="yahoo: ticker (BTC-USD); archive: HL symbol, single recommended (BTC)")
+                        help="yahoo: ticker (BTC-USD); archive/hl: HL coin, single recommended (BTC)")
     parser.add_argument("--start", required=True, help="ISO start date (e.g. 2026-03-22)")
     parser.add_argument("--end", required=True, help="ISO end date (e.g. 2026-03-22)")
     parser.add_argument("--interval", default=None,
@@ -114,6 +123,10 @@ def _build_source(args: argparse.Namespace, interval: str):
             start_date=date.fromisoformat(args.start),
             end_date=date.fromisoformat(args.end),
         )
+    if args.source == "hl":
+        return HLCandleSource(
+            symbol=args.symbols, start=args.start, end=args.end, interval=interval
+        )
     return YahooDataSource(
         symbol=args.symbols, start=args.start, end=args.end, interval=interval
     )
@@ -123,7 +136,7 @@ def _build_config(args: argparse.Namespace, interval: str) -> dict:
     """Source preset overlaid with any explicit cost knobs (cost-honest runs)."""
     if args.source == "archive":
         config = default_archive_config(bar_interval=interval)
-    else:
+    else:  # yahoo + hl: OHLC-only presets, microstructure gates OFF
         config = default_backtest_config(bar_interval=interval)
     if args.taker_fee_bps is not None:
         config["taker_fee_bps"] = args.taker_fee_bps
