@@ -2276,4 +2276,3 @@ Research-only (§9). The §7 append-only trials ledger (the honest DSR `N`) and 
 
 ### research/evaluate_promotion_gate.py — thin CLI
 - `python -m research.evaluate_promotion_gate --db <sqlite> --variant <bt_*> --registry <ledger.jsonl> --bar-interval <1d> [--mean-bars-held H] [--risk-per-trade F] [--mc-paths N] [--seed N] [--out report.json]` — reads `hl_trade_journal.realized_R` by variant (read-only URI connection), exit 0 = report produced (fail-closed gate included), 1 = missing db.
->>>>>>> origin/research-001-dev-c-experiment-registry
