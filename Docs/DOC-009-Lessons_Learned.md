@@ -1023,3 +1023,6 @@ No new lessons — implementation matched brief. Single-file config fix: SPA dep
 
 ### [2026-07-08] — RESEARCH-001 DEV-C: experiment registry + §5 promotion gate
 - **In an empirical shuffle test, ordering-independence is set by the TOTAL loss mass — a "ruin strictly between 0 and 1" fixture must engineer breach to depend on adjacency.** The first determinism fixture (30×+0.5R / 10×−2R at 2% risk) breached the 5% DD breaker in *every* permutation because the series' summed log-return already ends ~11% below its peak — no ordering can avoid it. A valid ordering-dependent fixture makes single losses individually survivable and breach possible only when losses cluster (e.g. two −3R at 1% risk: adjacent ⇒ 5.9% DD, separated by even one +1% win ⇒ 4.97% — under the breaker). Compute the guaranteed-DD floor of a fixture before asserting its ruin is non-degenerate.
+
+### [2026-07-08] — HTF B1 residual: ewmac.py docstring drift fix
+No new lessons — docs-only correction, implementation matched brief.

@@ -32,11 +32,15 @@ Stateful: rolling EWMA state, silent during warmup, never raises.
 Family: ``trend``. Valid regimes: TRENDING (the forecast sign gives the bidirectional
 leg). Registered as a plugin (zero kernel change to add it).
 
-VALIDATION (B1 gate — DOC-004): EWMAC must be harness-validated net-of-12bps
-multi-regime GO (the 1d-2022 bear proxy is decisive) BEFORE it is bound live. Until
-then it is registered-but-dormant: ``bar_interval="1m"`` and NOT in any live
-``strategies_enabled`` / ``allocator_regime_rules`` list. Flip to its winning interval
-and enable only on a recorded GO verdict.
+VALIDATION (B1 gate — PASSED; see DOC-004 "[2026-06-23] — HTF re-basing Phase B1 —
+EWMAC" for the verdict table): harness-validated net-of-12bps multi-regime **GO @
+``bar_interval="1d"``, speed pair 64/256** — the only pair positive on the decisive
+1d-2022 bear proxy on BOTH symbols (BTC +$236 / Sharpe +0.79; ETH OOS +$287 / +0.98).
+SHIPPED and LIVE-ENABLED since 2026-06-23: in ``strategies_enabled`` (``run_hl.py``)
+and the TRENDING/unknown ``allocator_regime_rules``, allocator-governed. Any change
+to EWMAC behaviour or config (speed pair, threshold, interval, regime rules) is a NEW
+strategy/edge brief and must re-clear the harness net of 12 bps — incl. the 1d-2022
+bear proxy on both symbols — before live enablement; the B1 pass does not lapse to it.
 """
 
 from __future__ import annotations
