@@ -2248,3 +2248,8 @@ Replaces the cadence-blind LOCKED `_LOCKED_MIN_TRADES = 3000` in `generate_label
 
 ### research/generate_labels.py — summary now reports the floor
 - `_summary` prints `DSR-power floor: N trades [cadence=…, trades/yr~…, SR*/trade=…, CPCV paths=12870]` + `sufficiency: YES | NO (short by …) | UNDER-POWERED` via new private `_sufficiency_floor`/`_floor_line`/`_sufficiency_verdict`. `_LOCKED_MIN_TRADES` removed. Tests: `tests/unit/test_hl_research_sample_sufficiency.py` (22).
+
+## backtest/hl_source.py — Track-A A1 HL-native OHLC source  [2026-07-08]
+- `HLCandleSource(symbol, start, end, interval="1d", *, info_client=None, base_ts_ms=1_577_836_800_000)` — `BacktestDataSource` over HL `candleSnapshot`; coin plain upper-cased (`BTC`, not `BTC-USD`); window `[start 00:00 UTC, end)` end-exclusive; paginates ≤`MAX_BARS=4500` bars/call with boundary de-dup; `events() -> Iterator[Candle]` (every bar → one synthetic-M1 base candle, yahoo spacing convention). `info_client` is the injectable venue seam (defaults to `HLInfoClient` over `config/hyperliquid.yaml`).
+- `candles_from_hl_rows(rows, symbol, *, base_ts_ms=…) -> list[Candle]` — pure row→Candle mapper; malformed/NaN rows skipped, synthetic ts strictly monotonic over retained bars, `trades=int(row["n"])`, `volume=float(row["v"])`.
+- CLI: `scripts/run_backtest.py --source hl` (interval default `1d`, variant default `bt_hl`; cost honesty via `--slippage-bps 3.5` → 12 bps round trip).
