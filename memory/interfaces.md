@@ -2248,3 +2248,26 @@ Replaces the cadence-blind LOCKED `_LOCKED_MIN_TRADES = 3000` in `generate_label
 
 ### research/generate_labels.py — summary now reports the floor
 - `_summary` prints `DSR-power floor: N trades [cadence=…, trades/yr~…, SR*/trade=…, CPCV paths=12870]` + `sufficiency: YES | NO (short by …) | UNDER-POWERED` via new private `_sufficiency_floor`/`_floor_line`/`_sufficiency_verdict`. `_LOCKED_MIN_TRADES` removed. Tests: `tests/unit/test_hl_research_sample_sufficiency.py` (22).
+
+## research/experiment_registry.py + fold_sharpe.py + promotion_gate.py — DEV-C experiment registry + promotion gate  [2026-07-08]
+
+Research-only (§9). The §7 append-only trials ledger (the honest DSR `N`) and the §5 promotion gate surfaced as computed booleans. Stdlib-only; never imported by live code.
+
+### research/experiment_registry.py — §7 append-only JSONL ledger
+- `config_hash(params: dict) -> str` — SHA-256 of the canonical (sorted-key, compact) JSON serialization; key-order independent.
+- `@dataclass(frozen=True) ExperimentRow(config_hash, params: dict, in_sample_sharpe: float|None, oos_fold_sharpes: list[float], n_trades: int, timestamp: str ISO-8601 UTC, git_sha: str, git_dirty: bool|None)` — `to_dict()` is the JSONL schema.
+- `append(path, params, *, in_sample_sharpe, oos_fold_sharpes, n_trades, git_sha=None, git_dirty=None, timestamp=None) -> ExperimentRow` — idempotent by `config_hash` (existing row returned, no duplicate line); git SHA resolution degrades to `"unknown"` + `git_dirty=None`, never raises.
+- `read(path) -> list[ExperimentRow]` — `[]` for an absent ledger.
+- `n_trials(rows) -> int` — count of distinct config hashes (the honest deflation `N`).
+- `trial_sharpes(rows) -> list[float]` — one mean-over-folds OOS Sharpe per distinct config; feeds `deflated_sharpe_ratio(trial_sharpes=…)` / `expected_max_sharpe(variance, n_trials)`.
+
+### research/fold_sharpe.py — per-fold OOS Sharpe glue
+- `fold_sharpe(net_r: Sequence[float], fold: CPCVFold) -> float | None` — `sharpe_ratio` over the `fold.test_indices` slice; `None` on degenerate slices (n<2, zero variance).
+
+### research/promotion_gate.py — §5 gate computation (pure)
+- Constants (LOCKED, cited): `DSR_CONFIDENCE=0.95`, `ANN_SHARPE_BAR=1.0`, `PF_FLOOR=1.5`, `RUIN_EPSILON=0.01`, `DD_BREAKER_PCT=0.05`, `COST_BPS=12.0`.
+- `evaluate_gate(net_r, *, n_trials, trial_sharpes, bar_interval, mean_bars_held=None, risk_per_trade_pct=0.005, mc_paths=2000, mc_seed=20260705, variant="") -> PromotionGateReport` — PINNED DSR: `PSR(sr, n, skew, kurt, benchmark=expected_max_sharpe(Var(trial_sharpes), n_trials) + 1/sqrt(trades_per_year)) ≥ 0.95`; fail-closed on absent/empty registry. PF: gross profit/gross loss (inf passes flagged; zero winners/trades fail). Ruin: empirical fixed-seed trade-shuffle, fraction of permutations breaching 5% DD at `risk_per_trade_pct` compounding.
+- `@dataclass(frozen=True) PromotionGateReport(dsr_pass, pf_pass, ruin_pass, overall_pass, dsr_confidence, per_trade_sharpe, deflated_benchmark, profit_factor, ruin_fraction, reasons: dict, variant, n_trades, n_trials, cost_bps, bar_interval, risk_per_trade_pct, mc_paths, mc_seed)` — `to_dict()` strictly JSON-able (PF inf → `"inf"`), `render()` human text block.
+
+### research/evaluate_promotion_gate.py — thin CLI
+- `python -m research.evaluate_promotion_gate --db <sqlite> --variant <bt_*> --registry <ledger.jsonl> --bar-interval <1d> [--mean-bars-held H] [--risk-per-trade F] [--mc-paths N] [--seed N] [--out report.json]` — reads `hl_trade_journal.realized_R` by variant (read-only URI connection), exit 0 = report produced (fail-closed gate included), 1 = missing db.
