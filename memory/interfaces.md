@@ -2276,3 +2276,14 @@ Research-only (§9). The §7 append-only trials ledger (the honest DSR `N`) and 
 
 ### research/evaluate_promotion_gate.py — thin CLI
 - `python -m research.evaluate_promotion_gate --db <sqlite> --variant <bt_*> --registry <ledger.jsonl> --bar-interval <1d> [--mean-bars-held H] [--risk-per-trade F] [--mc-paths N] [--seed N] [--out report.json]` — reads `hl_trade_journal.realized_R` by variant (read-only URI connection), exit 0 = report produced (fail-closed gate included), 1 = missing db.
+
+## research/a1_registry_seed.py — A1 journal → §7 registry seed  [2026-07-08]
+
+Research-only (§9). One-time-per-journal backfill that makes the honest DSR `N` explicit before the first §5 read: logs the 12 A1 configs (3 strategies × 2 symbols × 2 sources) to the §7 ledger. A config's full-sample per-trade Sharpe is stored as its single `oos_fold_sharpes` entry — a documented OOS **proxy** (the A1 runs had no CPCV folds), so the resulting DSR read is first-pass/directional, not a deflated verdict.
+- Constants: `A1_STRATEGIES = ("range_reversion","v_reversal","ewmac")`, `A1_SYMBOLS = ("btc","eth")`, `A1_SOURCES = ("hl","yahoo_cmp")`, `A1_WINDOW` (bar_interval 1d, window 2023-01-01→2026-07-08, cost_bps 12.0, slippage_bps 3.5, gates "off").
+- `a1_variant(source, strategy, symbol) -> str` — journal tag `bt_{source}_{strategy}_{symbol}`.
+- `a1_params(source, strategy, symbol) -> dict` — config identity (strategy/symbol/source + `A1_WINDOW`); hashed by `experiment_registry.config_hash`.
+- `a1_configs() -> list[tuple[str, dict]]` — all 12 `(variant, params)` (the honest N).
+- `net_r_for_variant(db_path, variant) -> list[float]` — per-trade `realized_R` oldest-exit-first, read-only URI connection (canonical db untouched).
+- `seed(db_path, registry_path, *, git_sha=None, git_dirty=None, timestamp=None) -> list[ExperimentRow]` — appends all 12 idempotently; traded config → `oos_fold_sharpes=[sharpe_ratio(net_r)]`, `in_sample_sharpe=sr`; <2-trade config → `[]`/`None`. Returns 12 rows.
+- CLI: `python -m research.a1_registry_seed --db data/research/backtest_a1.db --registry data/research/experiments.jsonl` (exit 0 = seeded, 1 = db not found). Tests: `tests/unit/test_hl_research_a1_registry_seed.py` (11).

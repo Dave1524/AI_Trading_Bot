@@ -1433,3 +1433,75 @@ on DSR until real registry history exists).
 ### [2026-07-08] — HTF B1 residual: ewmac.py docstring drift fix (docs-only, zero behaviour change)
 - The `src/strategy/plugins/ewmac.py` module docstring still claimed "registered-but-dormant / `bar_interval="1m"` / NOT in any live `strategies_enabled`" — all false since the B1 landing commit (`b317835`, live-enabled 2026-06-23). Dangerous drift on a live strategy file: a reader could conclude EWMAC is safe to modify or "enable for the first time". Corrected to the shipped state (GO @ 1d, 64/256, bear-proxy positive both symbols, DOC-004 B1 verdict as authority) + the re-clearance bar for any future change. No executable line touched.
 - Gate: `make test-hl` 2450 passed (count unchanged — the zero-behaviour-change proof) · `make lint` GREEN. Brief `hl-htf-b1-ewmac.md` archived (its supersession record is the payload).
+
+### [2026-07-08] — RESEARCH-001 §5: first formal promotion-gate read on the A1 real-perp journal
+
+The §5 gate finally runs on real data. A reproducible research-only seed backfills the §7
+experiment registry with the honest deflation `N`, then the gate CLI turns the A1 `bt_hl_*`
+journal into the DSR · PF · MC-ruin verdict. Research-only — no `src/backtest/`/`scripts/`/live
+change; `data/research/*` artifacts are gitignored (the seed script is the committed source of
+truth). **Nothing is promoted** — this read only *reports* the state of evidence.
+
+- Spec: RESEARCH-001 §5/§7 · Track: HL (research-only, `src/research/`) · Isolation: branch
+- Files created (src, 1): `a1_registry_seed.py` — enumerates the 12 A1 configs
+  (`bt_{source}_{strategy}_{symbol}`, source ∈ {hl, yahoo_cmp}, strategy ∈ {range_reversion,
+  v_reversal, ewmac}, symbol ∈ {btc, eth}), reads each config's net-R read-only, logs its
+  full-sample per-trade Sharpe (`deflated_sharpe.sharpe_ratio`) as the single-fold OOS proxy,
+  appends idempotently. CLI `python -m research.a1_registry_seed --db … --registry …`.
+- Files created (tests, 1): `test_hl_research_a1_registry_seed.py` (11).
+- Files modified: none under src/live — DOC/interfaces only (this entry + interfaces.md + DOC-009).
+- New interfaces: see `memory/interfaces.md` 2026-07-08 "A1 journal → §7 registry seed".
+- Artifacts (gitignored, regenerable): `data/research/experiments.jsonl` (12 rows, N=12, 8 trial
+  Sharpes); `data/research/a1_gate_range_reversion_{btc,eth}.json`.
+
+**§5 verdict — all 4 HL candidates NOT promotable** (registry N=12, 12 bps, gates OFF, 1d,
+honest `--mean-bars-held` per variant, MC seed 20260705, risk 0.5%/trade):
+
+| Candidate | Sym | n | sr/trade | DSR benchmark | DSR conf | PF (≥1.5) | ruin (≤1%) | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| `hl_range_reversion` | BTC | 84 | 0.143 | 0.563 | 0.00% FAIL | **2.16 PASS** | 3.35% FAIL | **NOT promotable** |
+| `hl_range_reversion` | ETH | 63 | 0.271 | 0.579 | 0.01% FAIL | **2.69 PASS** | 1.05% FAIL | **NOT promotable** |
+| `hl_v_reversal` | BTC | 12 | 0.155 | 0.623 | 4.73% FAIL | 1.46 FAIL | 0.00% PASS | **NOT promotable** |
+| `hl_v_reversal` | ETH | 11 | −0.261 | 0.591 | 1.00% FAIL | 0.57 FAIL | 0.00% PASS | **NOT promotable** |
+
+**Reading it honestly:**
+1. **PF is not the binding constraint** — range_reversion clears the 1.5 floor comfortably
+   (2.16 / 2.69). **DSR is what gates it out.** The per-trade Sharpe (0.14 / 0.27) is far below
+   the deflated benchmark (~0.56–0.58 = `E[max SR]` over 12 trials + the per-trade annual-1.0 bar
+   `1/√trades_per_year`). Strong total-R and win-rate do not equal a promotable *risk-adjusted*
+   edge net of fees and multiple testing.
+2. **The DSR FAIL is robust, not a knob artifact.** Sensitivity: N=6 (HL-only trials) → BTC 0.00%,
+   ETH 0.25%; anti-conservative naive holding=1 annualization → BTC 0.00%. Neither the deflation
+   `N` nor the holding assumption flips the verdict.
+3. **ETH ruin (1.05%) sits just over the 1% ε** at the default 0.5% risk/trade — sizing-sensitive
+   and worth noting, but DSR already gates ETH out regardless.
+4. **OOS-proxy caveat (loud):** the A1 runs had no IS/OOS split or CPCV folds, so the registry's
+   `trial_sharpes` are full-sample figures under-stating cross-trial variance. This read is
+   directional/first-pass. A true deflated §5 verdict needs the gates-ON Track-A CPCV run
+   (`research-001-track-a-label-generation-run`) logging real OOS fold Sharpes to the registry.
+- Gate: `make test-hl` **2504 passed** · `make test` **4097 passed, 1 skipped** (pre-existing) ·
+  `make lint` GREEN · isolation test green (research imports nothing live). /review verdict PASS.
+- **Next:** this read *does not* promote anything and confirms 1m-era/OHLC-only setups don't clear
+  §5 on real perp OHLC even where gross/PF look strong — reinforcing the keystone. The unlock stays
+  the gates-ON Track-A confirmation with CPCV fold Sharpes; re-run this gate once that registry
+  history exists.
+
+### [2026-07-08] — DECISION (ADR-008): shelve the 1m Track-A candle backfill; pivot to daily-strategy edge
+
+Planning the `hl-track-a-candle-backfill` brief surfaced two facts that redirect the keystone. **(1)**
+A live probe shows HL `candleSnapshot` is capped at **~5000 bars/interval** → 1m reaches only **~3.5
+days** back (5m ~17d, 15m ~52d, 1h ~208d, **1d back to 2020**). So real 1m candles over the L2 archive
+(2023→2026) are impossible to fetch; the only path is L2-mid **synthesis** (volume/trades=0) — a build,
+not real bars — plus a ~30 GB AWS pull and a streaming-replay/OOM fix. **(2)** The §5 read above already
+shows the binding constraint is **DSR (per-trade Sharpe ~0.14–0.27 vs a ~0.56 bar), not PF** — a
+*strategy-quality* gap, on a **paused, H2-vetoed 1m strategy**. Order-book microstructure is a
+scalping signal; the strategies we believe in are **daily**, where the entry-second book lean barely
+matters, and are **already testable over years for free** (1d candles to 2020 + yfinance pre-HL proxy).
+
+**Decision:** do NOT build the 1m candle backfill. Redirect to three L2-free levers on the DSR wall —
+(1) deepen & finalize the daily gate read with real CPCV OOS folds, (2) lift daily strategy quality
+(the binding lever), (3) apply the OHLC meta-veto to the daily book. The L2-microstructure veto stays
+dormant, revivable infra. Full rationale + probe evidence in **ADR-008**. Briefs written:
+`daily-strategy-cpcv-gate-read`, `htf-strategy-quality-lift`, `ohlc-meta-veto-on-daily-strategies`.
+The in-flight first-pass registry seed on branch `research-001-a1-promotion-gate-read` (green,
+verdict above) is unaffected — commit it via `/finish`; Lever 1 builds on it.
