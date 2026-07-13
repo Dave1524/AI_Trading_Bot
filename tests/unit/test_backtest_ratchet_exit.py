@@ -76,6 +76,7 @@ def _ladder_pos(
 ) -> _OpenPosition:
     return _OpenPosition(
         trade_id="BTC-test-1",
+        symbol="BTC",
         side=Side.LONG,
         setup_id="hl_v_reversal",
         entry_px=ENTRY,

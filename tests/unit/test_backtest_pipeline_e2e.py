@@ -114,6 +114,26 @@ def test_backtest_rows_isolated_from_live_variant(journal_db: DatabaseManager) -
     assert journal_repo.get_scorecard_rows(journal_db, variant="live") == []
 
 
+def test_two_strategies_same_variant_symbol_do_not_collide(journal_db: DatabaseManager) -> None:
+    """Two strategies run under the SAME (variant, symbol) must land distinct rows.
+
+    hl_trade_journal's UNIQUE(trade_id, variant) silently drops (INSERT OR IGNORE)
+    a colliding row, so a trade_id keyed only on (symbol, variant, seq) let a second
+    strategy's rows overwrite the first's by sequence number. Embedding the setup_id
+    in the trade_id keeps them distinct.
+    """
+    for setup_id in ("hl_v_reversal", "hl_range_reversion"):
+        bt = PipelineBacktester(config=_config(), capital_usd=10_000.0, variant="bt_shared")
+        bt.run(setup_id, _StaticSource(_v_shape_candles()), db=journal_db)
+
+    rows = journal_repo.get_journal_entries(journal_db)
+    setups = {r["setup_id"] for r in rows}
+    trade_ids = [r["trade_id"] for r in rows]
+    assert {"hl_v_reversal", "hl_range_reversion"} <= setups  # neither run was dropped
+    assert len(trade_ids) == len(set(trade_ids))  # every trade_id is unique
+    assert all(r["symbol"] == "BTC" for r in rows)  # symbol not mangled by the id parse
+
+
 def test_run_is_deterministic() -> None:
     first, first_result = _run()
     second, second_result = _run()

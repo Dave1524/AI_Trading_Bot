@@ -55,6 +55,20 @@ _DEFAULT_SLIPPAGE_BPS = 0.0  # per leg; 0 = back-compat (sim charged no slippage
 # by default; OHLC (Track B) keeps 0 slip for back-compat unless overridden.
 _DEFAULT_ARCHIVE_SLIPPAGE_BPS = 3.5
 _DEFAULT_CHANDELIER_PERIOD = 3
+# Every OHLC source (yahoo/hl) stamps synthetic uniform timestamps 60_000 ms apart —
+# one base ``Timeframe.M1`` candle per source bar regardless of ``--interval`` (see
+# yahoo_source / hl_source). A strategy that samples ONE close per bar window buckets
+# on ``updated_ts_ms // *_bar_interval_ms``; its knob must therefore equal that 60_000
+# spacing or it under-samples. hl_ewmac shipped a 86_400_000 (1d) default → a 1440×
+# under-sample → its 256-bar warmup was never reached on any OHLC run (0 trades). The
+# preset pins EVERY per-strategy bar-window knob to the synthetic spacing so one source
+# bar advances every strategy's sampler by exactly one bar.
+_SYNTHETIC_BAR_INTERVAL_MS = 60_000
+_BAR_INTERVAL_MS_KNOBS = (
+    "ewmac_bar_interval_ms",
+    "carry_bar_interval_ms",
+    "v_reversal_bar_interval_ms",
+)
 # Ladder runner trail k (fix-hl-backtest-ratchet-exit-style): regime-independent,
 # mirrors live's ``tp_cfg.get("k_trail", 3.0)`` used uniformly for the runner-only
 # Chandelier (REC 2) — unlike the legacy whole-position trail, which instead reads
@@ -111,8 +125,17 @@ def default_backtest_config(bar_interval: str = "1d") -> dict[str, Any]:
     ``bar_interval`` stamps the source interval so the stop engine overlays
     interval-appropriate stop floors (``_STOP_PARAMS_BY_INTERVAL``); the cost
     floor is enabled here too so HTF backtests match live's fee-aware sizing.
+
+    Every per-strategy bar-window knob is pinned to the OHLC sources' 60_000-ms
+    synthetic spacing (``_BAR_INTERVAL_MS_KNOBS``) so each source bar advances a
+    strategy's close sampler by exactly one bar — the parity that the hl_ewmac
+    0-trades bug (a 1d bucket over a 1m-spaced stream) violated.
     """
+    bar_interval_knobs = {
+        knob: _SYNTHETIC_BAR_INTERVAL_MS for knob in _BAR_INTERVAL_MS_KNOBS
+    }
     return {
+        **bar_interval_knobs,
         "require_microstructure_gates": False,
         "risk_per_trade_pct": 0.005,
         "max_leverage": 3.0,
@@ -173,6 +196,7 @@ class _OpenPosition:
     """Backtest-tracked state for one open position."""
 
     trade_id: str
+    symbol: str
     side: Side
     setup_id: str
     entry_px: float
@@ -388,7 +412,11 @@ class PipelineBacktester:
         self._realized_net -= entry_fee + entry_slippage
         self._trade_seq += 1
         self._pos = _OpenPosition(
-            trade_id=f"{candle.market}-{self._variant}-{self._trade_seq}",
+            # setup_id in the id keeps two strategies run under the SAME (symbol,
+            # variant) from colliding on hl_trade_journal's UNIQUE(trade_id, variant)
+            # — without it the second run's rows are silently dropped (INSERT OR IGNORE).
+            trade_id=f"{candle.market}-{signal.setup_id}-{self._variant}-{self._trade_seq}",
+            symbol=candle.market,
             side=signal.side,
             setup_id=signal.setup_id,
             entry_px=entry_px,
@@ -659,7 +687,7 @@ class PipelineBacktester:
             return
         closed = build_closed_trade(
             trade_id=pos.trade_id,
-            symbol=pos.trade_id.split("-")[0],
+            symbol=pos.symbol,
             side=pos.side,
             entry_px=pos.entry_px,
             exit_px=exit_px,
