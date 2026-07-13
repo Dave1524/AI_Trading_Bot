@@ -26,6 +26,36 @@ _1D_MS = 86_400_000
 # against this set so there is a single source of truth for valid intervals.
 KNOWN_BAR_INTERVALS: frozenset[str] = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
 
+# Single source of truth for interval -> wall-clock duration. Derived from the
+# millisecond boundary constants above so the seconds and bucketing never drift.
+_BAR_INTERVAL_SECONDS: dict[str, float] = {
+    "1m": 60.0,
+    "5m": _5M_MS / 1000.0,
+    "15m": _15M_MS / 1000.0,
+    "1h": _1H_MS / 1000.0,
+    "4h": _4H_MS / 1000.0,
+    "1d": _1D_MS / 1000.0,
+}
+
+
+def bar_interval_seconds(bar_interval: str, default: float | None = None) -> float:
+    """Wall-clock seconds in one bar of ``bar_interval`` (e.g. ``"1d"`` -> 86400.0).
+
+    The one owner of the interval->duration mapping, shared by the risk agent's
+    staleness gate, the funding pro-rater, and the research label generator. An
+    unknown interval returns ``default`` when one is given, else raises
+    ``ValueError`` — callers that already validated against ``KNOWN_BAR_INTERVALS``
+    never reach the fallback.
+    """
+    seconds = _BAR_INTERVAL_SECONDS.get(str(bar_interval))
+    if seconds is not None:
+        return seconds
+    if default is not None:
+        return default
+    raise ValueError(
+        f"bar_interval {bar_interval!r} not in {sorted(_BAR_INTERVAL_SECONDS)}"
+    )
+
 
 @dataclass
 class ClosedBar:

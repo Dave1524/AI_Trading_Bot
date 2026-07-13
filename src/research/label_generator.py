@@ -30,6 +30,7 @@ from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from features.online import OnlineFeatureEngine
+from market_data.candles import bar_interval_seconds
 from research.label_row import DEFAULT_VARIANT, LabeledRow
 from research.labeling import DEFAULT_ROUND_TRIP_BPS, barriers_from_plans, label_triple_barrier
 from research.null_redis_ops import NullRedisOps
@@ -37,9 +38,6 @@ from strategy.base import Signal
 from strategy.regime_classifier import RegimeClassifier
 
 _DEFAULT_MAX_HOLD_BARS = 60
-_BAR_INTERVAL_SECONDS: dict[str, float] = {
-    "1m": 60.0, "5m": 300.0, "15m": 900.0, "1h": 3600.0, "4h": 14400.0, "1d": 86400.0,
-}
 
 
 @dataclass
@@ -86,7 +84,7 @@ class LabelGenerator:
         self._variant = variant
         self._bar_seconds = float(
             config.get("bar_seconds")
-            or _BAR_INTERVAL_SECONDS.get(str(config.get("bar_interval", "1m")), 60.0)
+            or bar_interval_seconds(str(config.get("bar_interval", "1m")), default=60.0)
         )
 
     def generate(self, source: object) -> list[LabeledRow]:

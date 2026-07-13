@@ -39,6 +39,7 @@ from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from features.online import OnlineFeatureEngine
+from market_data.candles import bar_interval_seconds
 from risk.hl_edge_vs_cost import edge_vs_cost_reason
 from risk.hl_no_trade_zone import no_trade_zone_reason
 from risk.hl_sizing import compute_size_from_stop
@@ -66,16 +67,6 @@ _DEFAULT_K_TRAIL_RUNNER = 3.0
 # by the bar's wall-clock fraction of the funding interval.
 _FUNDING_INTERVAL_HOURS = 8.0
 _SECONDS_PER_HOUR = 3600.0
-
-# Wall-clock seconds per bar interval — pro-rates funding accrual over the hold.
-_BAR_INTERVAL_SECONDS: dict[str, float] = {
-    "1m": 60.0,
-    "5m": 300.0,
-    "15m": 900.0,
-    "1h": 3600.0,
-    "4h": 14400.0,
-    "1d": 86400.0,
-}
 
 
 # Interval-appropriate stop floors (fix-hl-interval-aware-stop-cost-floor). The 10 bps
@@ -233,7 +224,7 @@ class PipelineBacktester:
         # Funding accrual (B2): per-bar wall-clock fraction of the per-8h funding interval.
         bar_interval = str(config.get("bar_interval", "1d"))
         self._bar_seconds = float(
-            config.get("bar_seconds", _BAR_INTERVAL_SECONDS.get(bar_interval, 86400.0))
+            config.get("bar_seconds", bar_interval_seconds(bar_interval, default=86400.0))
         )
 
     def run(
