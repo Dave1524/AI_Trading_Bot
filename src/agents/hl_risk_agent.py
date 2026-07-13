@@ -25,6 +25,7 @@ from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from exits.tp_split_policy import TPSplitPolicy
+from market_data.candles import bar_interval_seconds
 from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
@@ -55,6 +56,13 @@ from venues.hyperliquid.config import HLConfig
 logger = logging.getLogger("polyscalper.agents.hl_risk")
 
 _APPROVAL_DEDUPE_TTL_SEC = 300
+
+# Staleness ceiling for an HTF signal = this multiple of one bar's duration. A
+# just-closed 1d bar's signal is legitimately ~86,400s old (the HTF snapshot is
+# stamped with the bar's open_ts_ms), so a flat 30s window rejected every HTF
+# signal (2026-07-12 B1 finding). 1.5x tolerates one late bar without admitting a
+# stale replay from an interval ago.
+_STALE_INTERVAL_MULTIPLIER = 1.5
 
 # Phase 0 risk-based sizing (HL structural-R program) — HL-isolated sizing policy.
 # These mirror config/defaults.yaml hyperliquid.exits.sizing and are the failure-safe
@@ -552,7 +560,12 @@ class HLRiskAgent(BaseAgent):
             return True
 
     def _is_stale_signal(self, unified: UnifiedSignal) -> bool:
-        """Reject real epoch-ms signals older than the configured stale-data window.
+        """Reject real epoch-ms signals older than the interval-aware stale window.
+
+        The window scales with the signal's bar interval: a 1m signal must arrive
+        within stale_data_threshold_sec (30s), but a 1d signal is legitimately
+        ~86,400s old the moment its bar closes, so a flat 30s window rejected every
+        HTF signal since the 06-23 deploy. See ``_max_signal_age_ms``.
 
         Unit tests and some synthetic adapters use tiny non-epoch timestamps; those
         are not age-checkable. Real Hyperliquid exchange_ts values are epoch
@@ -564,7 +577,24 @@ class HLRiskAgent(BaseAgent):
         if ts_ms < 1_000_000_000_000:
             return False
         age_ms = int(time.time() * 1000) - ts_ms
-        return age_ms > int(self.config.risk.stale_data_threshold_sec * 1000)
+        return age_ms > self._max_signal_age_ms(unified.setup_id)
+
+    def _max_signal_age_ms(self, setup_id: str) -> int:
+        """Interval-aware staleness ceiling (ms) for a signal from ``setup_id``.
+
+        The floor is stale_data_threshold_sec — the 1m default that catches
+        retained replays on the fast path. For an HTF strategy the ceiling widens
+        to ``_STALE_INTERVAL_MULTIPLIER`` bar durations so a just-closed bar is
+        never mistaken for stale. An unregistered setup_id falls back to the floor
+        interval, mirroring ``_stop_config_for_signal``.
+        """
+        floor_sec = float(self.config.risk.stale_data_threshold_sec)
+        try:
+            interval = get_meta(setup_id).bar_interval
+        except (StrategyNotRegisteredError, AttributeError):
+            interval = "1m"
+        interval_sec = bar_interval_seconds(interval, default=floor_sec)
+        return int(max(floor_sec, _STALE_INTERVAL_MULTIPLIER * interval_sec) * 1000)
 
     def _check_heat(
         self,

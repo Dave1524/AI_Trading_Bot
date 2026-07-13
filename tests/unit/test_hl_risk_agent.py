@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
 from adapters.interfaces import ExecutionAdapter, RiskSource
-from adapters.types import UnifiedOrder
+from adapters.types import UnifiedOrder, UnifiedSignal
 from agents.hl_risk_agent import HLRiskAgent
 from allocator.config import AllocationConfig
 from config.loader import load_config
@@ -400,6 +400,8 @@ class TestHLRiskAgent:
         )
         agent._initialize()
         ops.string_set(hl_features("BTC"), json.dumps(_features()), ttl=None)
+        # A 1m setup aged 5 minutes is well past its interval-aware window (90s),
+        # so staleness still vetoes it end-to-end.
         publish_signal(
             ops,
             Signal(
@@ -408,8 +410,7 @@ class TestHLRiskAgent:
                 size=1.0,
                 confidence=0.65,
                 setup_id="hl_trend_continuation",
-                exchange_ts=int(time.time() * 1000)
-                - ((global_config.risk.stale_data_threshold_sec + 1) * 1000),
+                exchange_ts=int(time.time() * 1000) - (300 * 1000),
             ),
         )
 
@@ -418,6 +419,49 @@ class TestHLRiskAgent:
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
         m = ops.hash_get(hl_monitoring_metrics()) or {}
         assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    @pytest.mark.parametrize(
+        "setup_id, age_sec, expected_stale",
+        [
+            # 1d strategies (HTF re-basing): a signal is ~86,400s old the instant its
+            # bar closes, so a 5-minute-old one must NOT be judged stale.
+            ("hl_ewmac", 300, False),
+            ("hl_v_reversal", 300, False),
+            ("hl_range_reversion", 300, False),
+            # 1m strategies: the window is 1.5 bars (90s), so 5 minutes IS stale.
+            ("hl_trend_continuation", 300, True),
+            ("hl_mean_reversion", 300, True),
+            # 1m fresh (10s) is not stale; 1d fresh trivially is not either.
+            ("hl_trend_continuation", 10, False),
+        ],
+    )
+    def test_stale_window_is_interval_aware(
+        self, global_config, setup_id, age_sec, expected_stale
+    ):
+        # Importing the plugin package registers every strategy so get_meta can
+        # resolve each setup's declared bar_interval.
+        import strategy.plugins  # noqa: F401
+
+        client, _ops = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        unified = UnifiedSignal(
+            venue="hyperliquid",
+            symbol="BTC",
+            direction="LONG",
+            confidence=0.65,
+            price=50_000.0,
+            size=1.0,
+            setup_id=setup_id,
+            timestamp_ms=int(time.time() * 1000) - age_sec * 1000,
+        )
+
+        assert agent._is_stale_signal(unified) is expected_stale
 
     def test_multiple_symbols(self, global_config):
         client, ops = _redis()
