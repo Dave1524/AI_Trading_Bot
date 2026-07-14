@@ -260,7 +260,11 @@ class HLRiskAgent(BaseAgent):
         # OnlineFeatureEngine and vetoes mid-range entries (side-agnostic Level 3) or
         # directional extremes (LONG at top, SHORT at bottom of the structural range).
         # Runs before sizing so a disqualified location wastes no stop/target compute.
-        nz_reason = no_trade_zone_reason(side, ref_px, features, self._risk_config)
+        # B8b: range_pct is a 1m-scale feature — pass the signal's bar interval so a
+        # 1d setup isn't vetoed for sitting mid-range on the minutes scale.
+        nz_reason = no_trade_zone_reason(
+            side, ref_px, features, self._risk_config, self._bar_interval(unified.setup_id or "")
+        )
         if nz_reason is not None:
             logger.info(
                 "[hl_risk] No-trade-zone veto symbol=%s setup=%s side=%s reason=%s",
@@ -579,6 +583,18 @@ class HLRiskAgent(BaseAgent):
         age_ms = int(time.time() * 1000) - ts_ms
         return age_ms > self._max_signal_age_ms(unified.setup_id)
 
+    def _bar_interval(self, setup_id: str) -> str:
+        """Resolve a setup's declared bar interval; '1m' for unregistered/legacy setups.
+
+        Single owner for the get_meta lookup shared by the staleness ceiling, the
+        stop-engine overlay, and the no-trade-zone interval scope — so the fallback
+        rule can never drift between them.
+        """
+        try:
+            return get_meta(setup_id).bar_interval
+        except (StrategyNotRegisteredError, AttributeError):
+            return "1m"
+
     def _max_signal_age_ms(self, setup_id: str) -> int:
         """Interval-aware staleness ceiling (ms) for a signal from ``setup_id``.
 
@@ -589,11 +605,7 @@ class HLRiskAgent(BaseAgent):
         interval, mirroring ``_stop_config_for_signal``.
         """
         floor_sec = float(self.config.risk.stale_data_threshold_sec)
-        try:
-            interval = get_meta(setup_id).bar_interval
-        except (StrategyNotRegisteredError, AttributeError):
-            interval = "1m"
-        interval_sec = bar_interval_seconds(interval, default=floor_sec)
+        interval_sec = bar_interval_seconds(self._bar_interval(setup_id), default=floor_sec)
         return int(max(floor_sec, _STALE_INTERVAL_MULTIPLIER * interval_sec) * 1000)
 
     def _check_heat(
@@ -745,10 +757,7 @@ class HLRiskAgent(BaseAgent):
         min_atr_pct scales with the bar's noise band rather than the 1m 10-bps floor.
         """
         stop_config = dict(self.config.hyperliquid.stop_engine_config())
-        try:
-            bar_interval = get_meta(signal.setup_id).bar_interval
-        except (StrategyNotRegisteredError, AttributeError):
-            bar_interval = "1m"
+        bar_interval = self._bar_interval(signal.setup_id)
         if bar_interval != "1m":
             stop_config["bar_interval"] = bar_interval
             stop_config.setdefault(

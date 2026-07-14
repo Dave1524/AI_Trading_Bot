@@ -53,6 +53,15 @@ def _config(**overrides) -> dict:
     return base
 
 
+def _config_1m(**overrides) -> dict:
+    """Config that forces the strategy onto the 1m path (falling-knife gate ACTIVE).
+
+    The live meta is bar_interval="1d" (gate OFF, B8c). Passing bar_interval="1m"
+    exercises the retained 1m-path gate so a future re-base re-enables it.
+    """
+    return _config(bar_interval="1m", **overrides)
+
+
 def _features(
     range_pct: float | None = 0.10,
     range_low: float | None = 90.0,
@@ -187,72 +196,129 @@ def test_short_fires_at_exact_short_min_boundary():
 
 
 # ---------------------------------------------------------------------------
-# 3. Confirmation gate (falling-knife prevention)
+# 3. Falling-knife gate — interval-aware (B8c)
+#
+# The gate confirms a fade with an *instantaneous* l2_imbalance. At the live 1d
+# interval that single once-per-bar sample degenerates into a permanent veto in a
+# trending book (report §3 B8c), and the backtest that validated the strategy's
+# edge ran with the gate OFF. So the gate is ACTIVE only on the 1m path; at 1d
+# (the live meta) a non-confirming / missing l2_imbalance no longer blocks.
 # ---------------------------------------------------------------------------
 
-def test_long_fires_with_positive_imbalance():
-    """LONG: buyers stepping in (l2_imbalance > imbalance_min) → fires."""
-    s = RangeReversionStrategy(_config())
+# --- 3a. 1m path: the gate still confirms and blocks (retained behaviour) -----
+
+def test_1m_long_fires_with_positive_imbalance():
+    """1m LONG: buyers stepping in (l2_imbalance > imbalance_min) → fires."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.10, l2_imbalance=0.20)
     assert sig is not None
     assert sig.side == Side.LONG
 
 
-def test_long_blocked_with_negative_imbalance():
-    """LONG: sellers still in charge (l2_imbalance < 0) → None (falling knife)."""
-    s = RangeReversionStrategy(_config())
+def test_1m_long_blocked_with_negative_imbalance():
+    """1m LONG: sellers still in charge (l2_imbalance < 0) → None (falling knife)."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.10, l2_imbalance=-0.20)
     assert sig is None
 
 
-def test_short_fires_with_negative_imbalance():
-    """SHORT: sellers stepping in → fires."""
-    s = RangeReversionStrategy(_config())
+def test_1m_short_fires_with_negative_imbalance():
+    """1m SHORT: sellers stepping in → fires."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.90, mark_px=108.0, l2_imbalance=-0.20)
     assert sig is not None
     assert sig.side == Side.SHORT
 
 
-def test_short_blocked_with_positive_imbalance():
-    """SHORT: buyers still in charge → None (rising knife)."""
-    s = RangeReversionStrategy(_config())
+def test_1m_short_blocked_with_positive_imbalance():
+    """1m SHORT: buyers still in charge → None (rising knife)."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.90, mark_px=108.0, l2_imbalance=0.20)
     assert sig is None
 
 
-def test_long_at_exactly_imbalance_min_is_blocked():
-    """l2_imbalance exactly at imbalance_min (0.10) → None (strict >)."""
-    s = RangeReversionStrategy(_config())
+def test_1m_long_at_exactly_imbalance_min_is_blocked():
+    """1m: l2_imbalance exactly at imbalance_min (0.10) → None (strict >)."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.10, l2_imbalance=0.10)
     assert sig is None
 
 
-def test_long_just_above_imbalance_min_fires():
-    """l2_imbalance just above imbalance_min → fires."""
-    s = RangeReversionStrategy(_config())
+def test_1m_long_just_above_imbalance_min_fires():
+    """1m: l2_imbalance just above imbalance_min → fires."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.10, l2_imbalance=0.11)
     assert sig is not None
 
 
-def test_short_at_exactly_minus_imbalance_min_is_blocked():
-    """l2_imbalance exactly at -imbalance_min (-0.10) → None (strict <)."""
-    s = RangeReversionStrategy(_config())
+def test_1m_short_at_exactly_minus_imbalance_min_is_blocked():
+    """1m: l2_imbalance exactly at -imbalance_min (-0.10) → None (strict <)."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.90, mark_px=108.0, l2_imbalance=-0.10)
     assert sig is None
 
 
-def test_short_just_below_minus_imbalance_min_fires():
-    """l2_imbalance just below -imbalance_min → fires."""
-    s = RangeReversionStrategy(_config())
+def test_1m_short_just_below_minus_imbalance_min_fires():
+    """1m: l2_imbalance just below -imbalance_min → fires."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.90, mark_px=108.0, l2_imbalance=-0.11)
     assert sig is not None
 
 
-def test_missing_l2_imbalance_returns_none():
-    """l2_imbalance=None → no confirmation possible → None."""
-    s = RangeReversionStrategy(_config())
+def test_1m_missing_l2_imbalance_returns_none():
+    """1m: l2_imbalance=None → no confirmation possible → None."""
+    s = RangeReversionStrategy(_config_1m())
     sig = _fire(s, range_pct=0.10, l2_imbalance=None)
     assert sig is None
+
+
+# --- 3b. 1d path (live meta): the gate is OFF — imbalance never blocks --------
+
+def test_1d_long_fires_despite_negative_imbalance():
+    """1d LONG at a support extreme fires even with an opposing (falling-knife)
+    l2_imbalance — the degenerate once/day sample no longer vetoes (B8c)."""
+    s = RangeReversionStrategy(_config())  # default → bar_interval="1d"
+    sig = _fire(s, range_pct=0.10, l2_imbalance=-0.89)
+    assert sig is not None
+    assert sig.side == Side.LONG
+
+
+def test_1d_short_fires_despite_positive_imbalance():
+    """1d SHORT at a resistance extreme fires even with an opposing imbalance."""
+    s = RangeReversionStrategy(_config())
+    sig = _fire(s, range_pct=0.90, mark_px=108.0, l2_imbalance=0.89)
+    assert sig is not None
+    assert sig.side == Side.SHORT
+
+
+def test_1d_fires_with_missing_l2_imbalance():
+    """1d: a missing l2_imbalance (no order book) no longer blocks — matches the
+    price-action harness that validated the edge."""
+    s = RangeReversionStrategy(_config())
+    sig = _fire(s, range_pct=0.10, l2_imbalance=None)
+    assert sig is not None
+    assert sig.side == Side.LONG
+
+
+def test_1d_at_imbalance_min_boundary_fires():
+    """1d: l2_imbalance at the 1m block boundary (0.10) still fires (gate inert)."""
+    s = RangeReversionStrategy(_config())
+    sig = _fire(s, range_pct=0.10, l2_imbalance=0.10)
+    assert sig is not None
+
+
+def test_1d_still_gated_by_range_band():
+    """1d: dropping the falling-knife gate does NOT open mid-range entries — the
+    structural extreme band (range_pct) is the surviving selector."""
+    s = RangeReversionStrategy(_config())
+    assert _fire(s, range_pct=0.50, l2_imbalance=-0.89) is None  # mid-range → None
+    assert _fire(s, range_pct=0.30, l2_imbalance=-0.89) is None  # shoulder → None
+
+
+def test_default_meta_bar_interval_is_1d():
+    """Guard: the live meta stays 1d — if it flips to 1m the gate re-activates and
+    the 3b assertions above must be revisited."""
+    assert get_meta(SETUP_ID).bar_interval == "1d"
 
 
 # ---------------------------------------------------------------------------

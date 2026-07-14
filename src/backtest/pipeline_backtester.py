@@ -326,7 +326,11 @@ class PipelineBacktester:
     def _entry_gates_pass(
         self, side: Side, entry_px: float, snapshot: dict[str, Any], regime: str
     ) -> bool:
-        if no_trade_zone_reason(side, entry_px, snapshot, self._config) is not None:
+        # B8b parity: the veto is 1m-scoped. self._config carries the run's
+        # bar_interval (default_backtest_config), so a 1d run is exempt exactly as
+        # the live risk agent exempts a 1d setup — no train-serve skew.
+        bar_interval = str(self._config.get("bar_interval", "1m"))
+        if no_trade_zone_reason(side, entry_px, snapshot, self._config, bar_interval) is not None:
             return False
         if volatile_regime_reason({"regime": regime}, self._config) is not None:
             return False
