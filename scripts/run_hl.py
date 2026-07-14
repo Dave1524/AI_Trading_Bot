@@ -39,10 +39,13 @@ _DEFAULT_STRATEGY_CONFIG = {
         # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
         # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-neg at every interval).
         # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
+        # hl_mean_reversion SUSPENDED 2026-07-14 (B3 — the active bleeder: live PF 0.59,
+        #   net −$1,419, $1,269 fees on −$151 gross; no 1d path (own vol_cap_bps=100 vetoes
+        #   all daily bars). Code retained (mean_reversion.py) for a meta-label SKIP re-entry.
+        # hl_breakout REMOVED 2026-07-14 (B8a — dead config: allocator-inactive everywhere
+        #   since WI-5 2026-06-29, so it only spent TA compute on always-vetoed signals).
         # Re-add a setup_id here + in allocator_regime_rules to restore it.
-        "hl_mean_reversion",
         "hl_range_reversion",
-        "hl_breakout",
         "hl_v_reversal",
         # hl_ewmac ENABLED 2026-06-23 — B1 GO @ 1d (net-of-12bps, non-negative 1d-2022
         # bear proxy on BOTH BTC and ETH at the 64/256 speed pair). See DOC-004.
