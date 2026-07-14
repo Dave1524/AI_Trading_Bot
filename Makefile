@@ -62,6 +62,16 @@ lint:
 lint-fix:
 	$(PYTHON) -m ruff check src/ tests/ --fix
 
+# Frontend TS type-check (Snag #39) — `tsc -b` type-checks the dashboard AND its
+# .test.ts files, which vitest/esbuild skip. Run this before Docker's dashboard-build
+# so a test-file type error fails here (~2s) instead of at agent-image build. Kept
+# OUT of `make lint` on purpose: lint stays fast + Python-only so node-less worktrees
+# can run it. Fails loudly if the frontend deps are missing rather than silently
+# skipping (a silent skip is the exact bug this gate closes).
+typecheck:
+	@test -d node_modules || { echo "make typecheck: node_modules missing — run 'npm ci' first" >&2; exit 1; }
+	npm run typecheck
+
 # Preflight — verify env before starting work
 preflight:
 	@bash scripts/preflight.sh
