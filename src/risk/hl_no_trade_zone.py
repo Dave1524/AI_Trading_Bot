@@ -31,7 +31,7 @@ from domain.types import Side
 
 
 def no_trade_zone_reason(
-    side: Side, price: float, features: dict, config: dict
+    side: Side, price: float, features: dict, config: dict, bar_interval: str = "1m"
 ) -> str | None:
     """Return a short veto reason, or None when the entry is allowed. Never raises.
 
@@ -46,8 +46,15 @@ def no_trade_zone_reason(
          ``range_pct <= no_trade_zone_short_min``
          → returns ``"no_trade_zone_short_extended"``.
 
-    Returns None when ``no_trade_zone_enabled`` is false or ``range_pct`` is
-    absent / None (e.g. feature engine still warming up).
+    Interval scope (B8b): ``range_pct`` is a 1m-scale structural feature (computed
+    at the most recent 1m close). Applying this veto to a signal on a coarser
+    interval vetoes a daily-extreme fade for sitting mid-range on the *minutes*
+    scale — a category error. So the veto only applies when ``bar_interval == "1m"``;
+    any other interval returns None (exempt). Defaults to "1m" so 1m callers and
+    all pre-B8b call sites are byte-identical.
+
+    Returns None when ``bar_interval`` is not "1m", ``no_trade_zone_enabled`` is
+    false, or ``range_pct`` is absent / None (e.g. feature engine still warming up).
 
     Config keys (all optional, with defaults):
       ``no_trade_zone_enabled``    bool   default False (opt-in)
@@ -56,6 +63,9 @@ def no_trade_zone_reason(
       ``no_trade_zone_long_max``   float  default 0.70
       ``no_trade_zone_short_min``  float  default 0.30
     """
+    if bar_interval != "1m":
+        return None
+
     if not config.get("no_trade_zone_enabled", False):
         return None
 

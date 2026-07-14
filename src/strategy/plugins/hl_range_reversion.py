@@ -96,6 +96,14 @@ class RangeReversionStrategy(BaseStrategy):
         self._stop_buffer_bps: float = float(config.get("range_reversion_stop_buffer_bps", 10.0))
         self._confidence: float = float(config.get("confidence", 0.65))
         self._default_size: float = float(config.get("default_size", 1.0))
+        # B8c: the falling-knife (l2_imbalance) gate confirms a fade with a single
+        # instantaneous sample. At the live 1d interval that once-per-bar sample
+        # degenerates into a permanent veto in a trending book, and the backtest
+        # that validated this strategy's edge ran with the gate OFF. So the gate is
+        # ACTIVE only at 1m; other intervals skip it. Resolved from the meta by
+        # default, overridable via config (tests / a future re-base).
+        self._bar_interval: str = str(config.get("bar_interval", _META.bar_interval))
+        self._falling_knife_gate_active: bool = self._bar_interval == "1m"
 
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate one feature snapshot; return a LONG/SHORT Range Reversion signal or None.
@@ -134,11 +142,16 @@ class RangeReversionStrategy(BaseStrategy):
         else:
             return None  # price not at a structural extreme
 
-        # 4. Falling-knife gate: l2_imbalance must be strictly beyond imbalance_min
-        #    in the fade direction (buyers stepping in for LONG; sellers for SHORT).
-        #    Skipped in price-action mode (no order book on OHLC-only data).
+        # 4. Falling-knife gate (1m only — B8c): l2_imbalance must be strictly beyond
+        #    imbalance_min in the fade direction (buyers stepping in for LONG; sellers
+        #    for SHORT). Skipped in price-action mode (no order book) AND at HTF, where
+        #    the once-per-bar l2_imbalance sample degenerates into a permanent veto in
+        #    a trending book — the harness that validated the edge ran this gate OFF, so
+        #    at 1d selection falls to structure + the future meta-veto.
         imbalance = features.get("l2_imbalance")
-        if not self.imbalance_confirms(imbalance, side, self._imbalance_min):
+        if self._falling_knife_gate_active and not self.imbalance_confirms(
+            imbalance, side, self._imbalance_min
+        ):
             return None
         imbalance = 0.0 if imbalance is None else float(imbalance)
 
@@ -173,7 +186,6 @@ class RangeReversionStrategy(BaseStrategy):
         targets: list[float] = [range_mid]
 
         # Entry conditions for M2.3 diagnostics (mirroring abrupte_ontsnapping).
-        imbalance_target = self._imbalance_min if side == Side.LONG else -self._imbalance_min
         entry_conditions = [
             ConditionStatus(
                 name="range_pct_extreme",
@@ -181,20 +193,28 @@ class RangeReversionStrategy(BaseStrategy):
                 target=self._long_max if side == Side.LONG else self._short_min,
                 met=True,
             ),
-            ConditionStatus(
-                name="l2_imbalance",
-                computed=imbalance,
-                target=imbalance_target,
-                met=True,
-            ),
         ]
+        # l2_imbalance is only a met entry condition when it actually gated entry (1m).
+        # At HTF the gate is inert (B8c), so it is not listed as a satisfied condition.
+        if self._falling_knife_gate_active:
+            imbalance_target = self._imbalance_min if side == Side.LONG else -self._imbalance_min
+            entry_conditions.append(
+                ConditionStatus(
+                    name="l2_imbalance",
+                    computed=imbalance,
+                    target=imbalance_target,
+                    met=True,
+                )
+            )
 
         direction = "LONG" if side == Side.LONG else "SHORT"
         anchor = f"range_low={range_low:.4f}" if side == Side.LONG else f"range_high={range_high:.4f}"
+        confirm_txt = (
+            f"l2_imbalance={imbalance:.3f} confirms, " if self._falling_knife_gate_active else ""
+        )
         rationale = (
             f"Range Reversion {direction}: range_pct={range_pct:.3f} at extreme "
-            f"({anchor}), l2_imbalance={imbalance:.3f} confirms, "
-            f"stop={stop_px:.4f}, target(mid)={range_mid:.4f}"
+            f"({anchor}), {confirm_txt}stop={stop_px:.4f}, target(mid)={range_mid:.4f}"
         )
 
         mark_px = features.get("mark_px")

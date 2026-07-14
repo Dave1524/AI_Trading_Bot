@@ -294,3 +294,44 @@ class TestTunability:
         # range_pct=0.50 would normally be vetoed but mid_low > mid_high → no mid veto.
         # It's also < long_max (0.70) and > short_min (0.30) for LONG → None.
         assert no_trade_zone_reason(Side.LONG, 0.0, _feat(0.50), cfg) is None
+
+
+# ── B8b: interval-aware — the veto only applies to 1m-interval signals ─────────
+
+class TestIntervalAware:
+    """`range_pct` is a 1m-scale structural feature (most recent 1m close). Applying
+    the veto to a 1d signal vetoes a daily-extreme fade for sitting mid-range on the
+    *minutes* scale — a category error (report §3 B8b). The veto is exempt for any
+    setup whose bar interval is not 1m; 1m stays byte-identical.
+    """
+
+    @pytest.mark.parametrize("pct", [0.40, 0.50, 0.55, 0.60])
+    def test_daily_signal_not_vetoed_in_mid_range(self, pct):
+        # Would be no_trade_zone_mid_range at 1m; at 1d the gate is exempt.
+        assert no_trade_zone_reason(Side.LONG, 0.0, _feat(pct), _ON, "1d") is None
+
+    def test_daily_long_not_vetoed_at_top_of_range(self):
+        # range_pct=0.90 → long_extended at 1m; None at 1d.
+        assert no_trade_zone_reason(Side.LONG, 0.0, _feat(0.90), _ON, "1d") is None
+
+    def test_daily_short_not_vetoed_at_bottom_of_range(self):
+        # range_pct=0.10 → short_extended at 1m; None at 1d.
+        assert no_trade_zone_reason(Side.SHORT, 0.0, _feat(0.10), _ON, "1d") is None
+
+    @pytest.mark.parametrize("interval", ["5m", "15m", "1h", "4h", "1d"])
+    def test_all_non_1m_intervals_exempt(self, interval):
+        assert no_trade_zone_reason(Side.LONG, 0.0, _feat(0.50), _ON, interval) is None
+
+    def test_explicit_1m_still_vetoes(self):
+        # Passing "1m" explicitly is identical to the default.
+        assert (
+            no_trade_zone_reason(Side.LONG, 0.0, _feat(0.50), _ON, "1m")
+            == "no_trade_zone_mid_range"
+        )
+
+    def test_default_interval_is_1m(self):
+        # Omitting the arg keeps the pre-B8b behaviour (veto fires at 1m).
+        assert (
+            no_trade_zone_reason(Side.LONG, 0.0, _feat(0.50), _ON)
+            == "no_trade_zone_mid_range"
+        )

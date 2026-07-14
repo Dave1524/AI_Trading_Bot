@@ -1520,3 +1520,22 @@ re-entry. Contract pinned by `test_hl_mean_reversion_suspended_allocator.py` (mi
 - Gate: `make test-hl` **2513 passed** · `make test-unit` **3990 passed, 1 skipped** · `make lint` GREEN.
 - **Next (report backlog):** B2 (harness bar-binding parity) is in flight as PR #43; then a paper soak +
   gate re-read on the unblocked HTF book before trusting it.
+
+### [2026-07-14] — Report §3 B8b + B8c: interval-aware 1d entry gates (complete the B1 unblock)
+
+With B1 (#42) unblocking HTF signals at the staleness gate, the next two 1d-incoherent entry gates in the
+same path are fixed together. **B8b — no-trade-zone is now 1m-scoped:** `no_trade_zone_reason` takes a
+`bar_interval` param and exempts any non-1m signal, because its `range_pct` input is a 1m-close feature —
+a daily-extreme fade was being vetoed for sitting mid-range on the minutes scale. Threaded from a new
+single `_bar_interval(setup_id)` helper in the risk agent (which also now owns the get_meta lookup for the
+staleness ceiling and the stop overlay — three sites collapsed to one) and, for parity, from
+`PipelineBacktester`'s run config. **B8c — falling-knife gate is 1m-scoped:** `hl_range_reversion` applies
+its `l2_imbalance` confirmation only at 1m; at its live 1d meta the once-per-bar sample degenerates into a
+permanent veto in a trending book, and the backtest that validated its +43R edge ran the gate OFF — so
+skipping it at HTF restores live↔harness parity. Gate kept (not deleted), guarded by interval, pinned by a
+parametrized test across both branches. **B8c changes live trade selection** → ships behind the merge gate
++ a separate `/deploy`, not auto-deployed. Class lesson (1m assumptions silently break re-based HTF
+strategies — B1/B8b/B8c are one bug class) captured in DOC-009 [2026-07-14].
+- Gate: `make test-hl` **2532 passed** · `make test-unit` **4009 passed, 1 skipped** · `make lint` GREEN.
+- **Next (report backlog):** after this, a paper soak + §5 gate re-read on the now-fully-unblocked HTF book
+  (B1+B8b+B8c) before trusting it; B2 (harness bar-binding parity, PR #43) remains the cloud agent's.
