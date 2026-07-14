@@ -52,6 +52,39 @@ def _block_real_websockets():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _no_live_ws_threads():
+    """No test may spawn a live exchange-WebSocket background thread.
+
+    ``PriceFeedClient`` (Binance, thread ``price-feed-ws``) and ``ClobWsClient``
+    (Polymarket, thread ``clob-ws``) each start a daemon thread from ``_run_loop``
+    that calls ``websockets.connect``. A test that starts one via an agent's
+    ``_initialize()`` and doesn't ``stop()`` it leaks that thread; on geo-blocked
+    CI (US runners) the loop 451-floods and starves the runner, flaking wall-clock
+    timing tests (DOC-009 2026-07-14). The ``_block_real_websockets`` guard stops
+    the *connection*, but the thread still spins on the error and 451-floods once
+    the session-level patch lifts at teardown.
+
+    The stubbed ``_run_loop`` parks on the client's own ``_stop`` event instead of
+    connecting: the thread stays alive after ``start()`` (so start/stop lifecycle
+    tests still pass) and exits the instant ``stop()`` sets the event — but it
+    opens no socket and burns no CPU. A leaked one just parks harmlessly. Tests
+    that exercise the loop patch ``_run_loop`` on their own instance; that stacks
+    on top of this class-level patch. Belt (this) + braces (``_block_real_websockets``).
+    """
+    from unittest.mock import patch
+
+    from data_pipeline.price_feed_client import PriceFeedClient
+    from data_pipeline.clob_ws_client import ClobWsClient
+
+    def _park(self) -> None:
+        self._stop.wait()
+
+    with patch.object(PriceFeedClient, "_run_loop", _park), \
+         patch.object(ClobWsClient, "_run_loop", _park):
+        yield
+
+
 @pytest.fixture
 def fake_redis_server():
     """Create a fakeredis server (shared across client instances in a test)."""
