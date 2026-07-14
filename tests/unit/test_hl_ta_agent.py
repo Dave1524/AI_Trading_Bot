@@ -863,24 +863,24 @@ class TestM1ZeroKernelProperty:
     dict changes. This is the zero-kernel-change criterion.
     """
 
-    def test_all_four_strategies_enabled_by_default(self, global_config):
+    def test_default_enabled_strategies(self, global_config):
         """The default run_hl config enables the live fee-surviving strategies.
 
-        Book state as of 2026-06-23:
+        Book state as of 2026-07-14:
         - hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
         - hl_abrupte_ontsnapping PRUNED 2026-06-23 (net-neg at every interval).
         - hl_onderbreking PRUNED 2026-06-23 (NO-GO A2 — fails OOS + bear at 1d).
         - hl_ewmac ADDED 2026-06-23 (B1 GO @ 1d — net-of-12bps, non-negative bear proxy).
-        Default set is the four fee-surviving structural setups + the EWMAC trend sleeve.
+        - hl_mean_reversion SUSPENDED 2026-07-14 (B3 — live PF 0.59, net −$1,419, no 1d path).
+        - hl_breakout REMOVED 2026-07-14 (B8a — dead config, allocator-inactive since WI-5).
+        Default set is the validated structural book + the EWMAC trend sleeve.
         """
         import strategy.plugins  # noqa: F401 — ensures registry is populated
         from scripts.run_hl import _DEFAULT_STRATEGY_CONFIG  # type: ignore[import]
 
         enabled = _DEFAULT_STRATEGY_CONFIG.get("strategies_enabled", [])
         assert set(enabled) == {
-            "hl_mean_reversion",
             "hl_range_reversion",
-            "hl_breakout",
             "hl_v_reversal",
             "hl_ewmac",
         }

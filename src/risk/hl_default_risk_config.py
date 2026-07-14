@@ -260,15 +260,16 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         # + still in run_hl strategies_enabled; re-enable ONLY on a recorded harness GO
         # by re-adding "hl_breakout" here.
         "TRENDING": ["hl_v_reversal", "hl_ewmac"],
-        # hl_range_reversion is a range-extreme fade — valid in RANGE; also added to "unknown"
-        # for cold-start coverage alongside hl_mean_reversion (both in the "reversion" family,
-        # sharing the allocator_max_family_heat_R cap).
-        "RANGE":    ["hl_mean_reversion", "hl_range_reversion"],
+        # hl_range_reversion is a range-extreme fade — the validated RANGE fade. It now
+        # serves RANGE alone: hl_mean_reversion was SUSPENDED 2026-07-14 (B3 — live PF 0.59,
+        # net −$1,419, no 1d path; code retained for a meta-label SKIP re-entry).
+        "RANGE":    ["hl_range_reversion"],
         # VOLATILE stays [] on purpose: volatile_regime_mode="veto" hard-rejects ALL entries
         # in VOLATILE at the risk agent BEFORE this allocator gate is consulted.
         "VOLATILE": [],
         # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23);
-        # hl_breakout removed (DORMANT 2026-06-29, WI-5 — see TRENDING note above).
-        "unknown":  ["hl_mean_reversion", "hl_range_reversion", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_breakout removed (DORMANT 2026-06-29, WI-5 — see TRENDING note above);
+        # hl_mean_reversion removed (SUSPENDED 2026-07-14, B3 — the active bleeder).
+        "unknown":  ["hl_range_reversion", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }

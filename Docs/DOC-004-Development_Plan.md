@@ -1505,3 +1505,18 @@ dormant, revivable infra. Full rationale + probe evidence in **ADR-008**. Briefs
 `daily-strategy-cpcv-gate-read`, `htf-strategy-quality-lift`, `ohlc-meta-veto-on-daily-strategies`.
 The in-flight first-pass registry seed on branch `research-001-a1-promotion-gate-read` (green,
 verdict above) is unaffected — commit it via `/finish`; Lever 1 builds on it.
+
+### [2026-07-14] — Live-book cleanup from the 07-12 report: B1 landed (#42), B3 + B8a shipped
+
+Working the 2026-07-12 deep-research report's P0 backlog. **B1 (interval-aware signal staleness)** landed
+via PR #42 (`bar_interval_seconds()` owner in `market_data.candles`; staleness window =
+`max(stale_data_threshold_sec, 1.5 × bar)`) — the HTF book is no longer dead-on-arrival at the risk
+layer. **This PR — B3 + B8a:** `hl_mean_reversion` SUSPENDED (the active bleeder: live N=188, PF 0.59,
+net −$1,419, $1,269 fees on −$151 gross; no 1d path — its own `vol_cap_bps=100` vetoes all daily bars)
+and `hl_breakout` REMOVED from `strategies_enabled` (dead config, allocator-inactive since WI-5). Both
+removed from `allocator_regime_rules` where present (RANGE + unknown now served by the validated
+`hl_range_reversion` / `hl_v_reversal` / `hl_ewmac`); strategy code retained for a meta-label SKIP
+re-entry. Contract pinned by `test_hl_mean_reversion_suspended_allocator.py` (mirrors the breakout guard).
+- Gate: `make test-hl` **2513 passed** · `make test-unit` **3990 passed, 1 skipped** · `make lint` GREEN.
+- **Next (report backlog):** B2 (harness bar-binding parity) is in flight as PR #43; then a paper soak +
+  gate re-read on the unblocked HTF book before trusting it.
