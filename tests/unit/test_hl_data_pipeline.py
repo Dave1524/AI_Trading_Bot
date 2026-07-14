@@ -216,10 +216,14 @@ class TestHLDataPipelineAgent:
         pipe._initialize()
         pipe._clock = SystemClock(ops)
 
-        now = int(time.time() * 1000)
+        # Stamp exchange_ts relative to the CURRENT time at each emission (1.2s of
+        # typical WS transport latency), not a single pre-loop `now`. Otherwise a
+        # slow/saturated runner lets real time drift during the loop, ageing the
+        # fixed-timestamp events past the 30s staleness threshold and flaking the
+        # halt assertion (DOC-009 2026-07-14).
         for i in range(40):
             tr = Trade(
-                exchange_ts=now - 1200,
+                exchange_ts=int(time.time() * 1000) - 1200,
                 market="BTC",
                 side=Side.LONG,
                 price=100.5,

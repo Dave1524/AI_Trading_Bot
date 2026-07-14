@@ -10,27 +10,12 @@ from redis_layer.client import RedisClient
 from redis_layer.keys import market_odds, market_liquidity, price_feed, system_data_stale
 from redis_layer.operations import RedisOperations
 
-from unittest.mock import patch
-
 from data_pipeline.pipeline_agent import PipelineAgent
 from data_pipeline.polymarket_client import MarketOddsData
 from data_pipeline.price_feed_client import PriceFeedClient, PricePoint
 
-
-@pytest.fixture(autouse=True)
-def _no_live_price_feed_thread():
-    """Stop these pipeline tests from opening a real Binance WebSocket.
-
-    Every test here passes a ``PriceFeedClient`` (pre-seeded via ``mock_price_feed``
-    or empty) and calls ``agent._initialize()``, which does ``_multi_price_feed.start()``
-    → a live ``wss://stream.binance.com`` thread. On geo-blocked CI that thread 451-floods
-    and starves the runner (DOC-009 2026-07-14). The tests read the pre-seeded price via
-    ``get_latest()``, never the live stream, so no-op the WS loop: ``start()`` spawns a
-    thread that exits immediately, no socket opened. The conftest ``websockets.connect``
-    guard is the belt; this is the braces (no thread at all).
-    """
-    with patch.object(PriceFeedClient, "_run_loop", lambda self: None):
-        yield
+# Live price-feed / CLOB WS threads are no-op'd globally by the autouse
+# `_no_live_ws_threads` fixture in tests/conftest.py — no per-file guard needed.
 
 
 @pytest.fixture
