@@ -70,10 +70,21 @@ make test         # or: make test-hl
 # Lint clean
 make lint
 
-# Type check (only if the repo has a configured type checker — check pyproject.toml /
+# Python type check (only if the repo has a configured type checker — check pyproject.toml /
 # mypy.ini / pyrightconfig.json. If none configured, skip and note it in the checklist.)
 # .venv/bin/python -m mypy src/   # uncomment when mypy is wired up
 # .venv/bin/python -m pyright src/  # uncomment when pyright is wired up
+
+# Frontend TS type check (Snag #39) — run ONLY if this brief touched a frontend file
+# (*.ts / *.tsx / package.json / tsconfig*). `tsc -b` type-checks the dashboard AND its
+# .test.ts files that vitest skips, so it catches errors that would otherwise only fail
+# Docker's dashboard-build. Skip (and note it) for Python-only briefs — it needs
+# node_modules, which node-less worktrees don't have. Diff from the merge-base against the
+# WORKING TREE so it detects changes that aren't committed yet (this gate runs pre-commit).
+BASE="$(git merge-base master HEAD)"
+if git diff --name-only "$BASE" | grep -qE '\.tsx?$|(^|/)package\.json$|(^|/)tsconfig'; then
+  make typecheck
+fi
 
 # Optional preflight (env + deps sanity)
 make preflight

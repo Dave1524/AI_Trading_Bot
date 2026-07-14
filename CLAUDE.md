@@ -144,9 +144,10 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
   - `make test-hl` — HL-only subset
   - `make test-slow` — Polymarket e2e (500-trade sims, docker, heartbeats); run before merge
   - `make test-all` — full suite (CI)
-  - `make lint` — fast syntax/import check (~1s)
+  - `make lint` — fast syntax/import check (~1s; Python-only, no `node_modules` needed)
+  - `make typecheck` — frontend TS type-check (`tsc -b`; Snag #39). Catches `.test.ts` type errors that vitest/esbuild skip, **before** Docker's dashboard-build. Run it for frontend-touching work; needs `node_modules`.
 - Backend tests live in `tests/unit/` parallel tree (deviation from plugin's co-located default — intentional, do not migrate).
-- Frontend tests are co-located (plugin default) — run via `npm run test:ui` from repo root.
+- Frontend tests are co-located (plugin default) — run via `npm run test:ui` from repo root; type-check with `make typecheck`.
 - Fixtures: `fakeredis` for Redis, `tmp_path` for SQLite, stubbed HTTP/WS clients for venues.
 
 ## Verification (gate contract)
@@ -156,7 +157,7 @@ Deterministic "done = green" gate for this repo. Shared format across my repos
 repo's own `.claude/commands/` already enforce it. Targets are listed under `## Testing` above.
 
 - verify:      `make test-hl`     # default gate for HL work (active track); Polymarket briefs use `make test`
-- extra-gates: `make lint`        # fast syntax/import check (~1s)
+- extra-gates: `make lint`        # fast syntax/import check (~1s). Frontend-touching briefs ALSO run `make typecheck` (tsc -b; Snag #39) — `/finish` auto-runs it when the diff includes *.ts(x)/package.json/tsconfig*.
 - harness:     `python scripts/run_backtest.py --strategy <id> --source yahoo|archive`  # STRATEGY/EDGE briefs only — prove net-of-fee edge on the backtest harness, not just live paper (Roadmap cadence). Self-inserts src/ on path; no make wrapper. Code-only briefs skip this.
 - pre-merge:   `make test-slow`   # Polymarket e2e — before merge, not every loop
 - smoke:       none               # live health is manual (`/e2e`, `/monitor`)
