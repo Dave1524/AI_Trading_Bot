@@ -26,6 +26,18 @@ _1D_MS = 86_400_000
 # against this set so there is a single source of truth for valid intervals.
 KNOWN_BAR_INTERVALS: frozenset[str] = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
 
+# Single source of truth for a bar interval's duration in milliseconds.  Consumers that
+# reason about a signal's age relative to its bar (e.g. interval-aware staleness in the
+# risk agent) read this rather than re-deriving the arithmetic.
+BAR_INTERVAL_MS: dict[str, int] = {
+    "1m": 60_000,
+    "5m": _5M_MS,
+    "15m": _15M_MS,
+    "1h": _1H_MS,
+    "4h": _4H_MS,
+    "1d": _1D_MS,
+}
+
 
 @dataclass
 class ClosedBar:

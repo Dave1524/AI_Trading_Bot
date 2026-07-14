@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
 from adapters.interfaces import ExecutionAdapter, RiskSource
-from adapters.types import UnifiedOrder
+from adapters.types import UnifiedOrder, UnifiedSignal
 from agents.hl_risk_agent import HLRiskAgent
 from allocator.config import AllocationConfig
 from config.loader import load_config
@@ -418,6 +418,45 @@ class TestHLRiskAgent:
         assert ops.stream_len(hl_risk_approved("BTC")) == 0
         m = ops.hash_get(hl_monitoring_metrics()) or {}
         assert int(m.get("rejects_total", 0) or 0) >= 1
+
+    @pytest.mark.parametrize(
+        "setup_id, age_sec, expect_stale",
+        [
+            # 1m signal aged 5 min -> stale (strict 30s gate preserved, anti-replay).
+            ("hl_trend_continuation", 300, True),
+            # 1m signal fresh -> not stale.
+            ("hl_trend_continuation", 10, False),
+            # 1d HTF signal aged 5 min -> NOT stale (bar-open ts is ~24h old at close;
+            # the ceiling widens to ~1.5 bars). This is the P0 fix — pre-fix it rejected.
+            ("hl_range_reversion", 300, False),
+            # 1d HTF signal aged 40h (> 1.5x the 24h bar = 36h) -> stale (replay still caught).
+            ("hl_range_reversion", 40 * 3600, True),
+        ],
+    )
+    def test_is_stale_signal_is_interval_aware(
+        self, global_config, setup_id, age_sec, expect_stale
+    ):
+        import strategy.plugins  # noqa: F401 — registers strategy metas (bar_interval)
+
+        client, _ = _redis()
+        agent = HLRiskAgent(
+            global_config,
+            _hl_config(),
+            client,
+            _risk_config(),
+            _strategy_config(),
+        )
+        unified = UnifiedSignal(
+            venue="hyperliquid",
+            symbol="BTC",
+            direction="long",
+            confidence=0.65,
+            price=50_000.0,
+            size=1.0,
+            setup_id=setup_id,
+            timestamp_ms=int(time.time() * 1000) - int(age_sec * 1000),
+        )
+        assert agent._is_stale_signal(unified) is expect_stale
 
     def test_multiple_symbols(self, global_config):
         client, ops = _redis()

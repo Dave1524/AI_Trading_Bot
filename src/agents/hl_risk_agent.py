@@ -25,6 +25,7 @@ from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from exits.tp_split_policy import TPSplitPolicy
+from market_data.candles import BAR_INTERVAL_MS
 from monitoring.metrics import MetricsEmitter
 from pre_trade import PreTradeContextValidator, build_context_from_signal
 from redis_layer.client import RedisClient
@@ -552,7 +553,7 @@ class HLRiskAgent(BaseAgent):
             return True
 
     def _is_stale_signal(self, unified: UnifiedSignal) -> bool:
-        """Reject real epoch-ms signals older than the configured stale-data window.
+        """Reject real epoch-ms signals older than their interval-aware stale window.
 
         Unit tests and some synthetic adapters use tiny non-epoch timestamps; those
         are not age-checkable. Real Hyperliquid exchange_ts values are epoch
@@ -564,7 +565,27 @@ class HLRiskAgent(BaseAgent):
         if ts_ms < 1_000_000_000_000:
             return False
         age_ms = int(time.time() * 1000) - ts_ms
-        return age_ms > int(self.config.risk.stale_data_threshold_sec * 1000)
+        return age_ms > self._max_signal_age_ms(unified)
+
+    def _max_signal_age_ms(self, unified: UnifiedSignal) -> int:
+        """Interval-aware staleness ceiling in milliseconds.
+
+        1m signals keep the strict SPEC-000 ``stale_data_threshold_sec`` gate (30s) so
+        the anti-replay intent is unchanged. HTF signals carry a bar-OPEN exchange_ts
+        that is up to one full bar interval old the instant the bar closes (e.g. a 1d
+        signal is ~24h "old" seconds after close), so the ceiling widens to 1.5x the
+        bar interval — a fresh HTF signal passes, while a genuinely retained replay
+        (older than ~1.5 bars) still rejects.
+        """
+        base_ms = int(self.config.risk.stale_data_threshold_sec * 1000)
+        try:
+            bar_interval = get_meta(unified.setup_id).bar_interval
+        except (StrategyNotRegisteredError, AttributeError):
+            bar_interval = "1m"
+        if bar_interval == "1m":
+            return base_ms
+        bar_ms = BAR_INTERVAL_MS.get(bar_interval, BAR_INTERVAL_MS["1m"])
+        return max(base_ms, int(1.5 * bar_ms))
 
     def _check_heat(
         self,

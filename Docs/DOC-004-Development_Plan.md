@@ -1505,3 +1505,20 @@ dormant, revivable infra. Full rationale + probe evidence in **ADR-008**. Briefs
 `daily-strategy-cpcv-gate-read`, `htf-strategy-quality-lift`, `ohlc-meta-veto-on-daily-strategies`.
 The in-flight first-pass registry seed on branch `research-001-a1-promotion-gate-read` (green,
 verdict above) is unaffected — commit it via `/finish`; Lever 1 builds on it.
+
+### [2026-07-14] — P0 fix (B1): interval-aware signal staleness — unblocks the HTF book
+
+The 2026-07-12 deep-research report (§3 B1, adversarially CONFIRMED §7) found that **every HTF (1d)
+signal since the 06-23 deploy was rejected at `HLRiskAgent._is_stale_signal`**: HTF signals carry the
+daily **bar-open** `exchange_ts` (~24h old at bar close) while the gate rejected anything older than the
+1m-era `stale_data_threshold_sec = 30`. Result: zero HTF trades ever; the live book degenerated to 100%
+`hl_mean_reversion` (1m, below the fee floor). Fix (risk-side, single site — chosen over strategy-side
+close-time stamping, which hides real staleness): `_max_signal_age_ms` resolves the signal's
+`StrategyMeta.bar_interval` (the same source `_stop_config_for_signal` already uses) and widens the
+ceiling to `max(threshold, 1.5 × bar)` for non-1m intervals; **1m stays byte-identical at 30s**. Added
+`BAR_INTERVAL_MS` to `market_data/candles.py` as the single-owner interval→ms map. Parametrized
+regression: 1d aged 5min PASSES, 1m aged 5min REJECTS, 1d aged 40h (>1.5 bars) REJECTS.
+- Gate: `make test-hl` **2508 passed** · `make test-unit` **3985 passed, 1 skipped** · `make lint` GREEN.
+- **Next:** B3 (suspend `hl_mean_reversion` + remove `hl_breakout` from `strategies_enabled`) and B2
+  (harness bar-binding parity) are the follow-on P0/P0b PRs; then a 1-week paper soak + gate re-read on
+  live-journal HTF rows before trusting the unblocked book.
