@@ -71,14 +71,27 @@ def test_check_budgets_risk_ok(redis_ops):
 
 # ── LatencyTracker: record overhead ─────────────────────────────────────────
 
-def test_record_overhead_under_1s(redis_ops):
-    """1000 record() calls must complete in under 1.0 second."""
+# Coarse regression guard, NOT a benchmark. 1000 record() calls are two in-memory
+# fakeredis ops each — tens of ms on real hardware. A genuine per-call regression
+# (a network round-trip, or O(n) work per record()) would blow past 10s. The
+# generous ceiling only catches that class while tolerating the CPU variance of
+# shared CI runners, so runner noise alone can't red the build. A hard 1.0s bound
+# flaked exactly that way when the runner was saturated (DOC-009 2026-07-14).
+_RECORD_OVERHEAD_CEILING_S = 5.0
+
+
+def test_record_overhead_is_bounded(redis_ops):
+    """1000 record() calls stay well under the coarse regression ceiling."""
     tracker = LatencyTracker(redis_ops)
     start = time.perf_counter()
     for i in range(1000):
         tracker.record("oms", float(i % 50))
     elapsed = time.perf_counter() - start
-    assert elapsed < 1.0, f"1000 record() calls took {elapsed:.3f}s (limit: 1.0s)"
+    assert elapsed < _RECORD_OVERHEAD_CEILING_S, (
+        f"1000 record() calls took {elapsed:.3f}s "
+        f"(ceiling {_RECORD_OVERHEAD_CEILING_S}s) — likely a per-call regression "
+        "(network / O(n) work), not runner noise"
+    )
 
 
 # ── LatencyTracker: unknown stage returns zero ───────────────────────────────

@@ -23,6 +23,35 @@ from redis_layer.client import RedisClient
 from redis_layer.operations import RedisOperations
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _block_real_websockets():
+    """Fail-fast guard: no test may open a REAL WebSocket connection.
+
+    GitHub's US-hosted runners get HTTP 451 (geo-block) from Binance, so a test
+    that opens a live ``wss://stream.binance.com`` price feed leaks a reconnect
+    thread that floods the logs and starves the runner — which then tips flaky
+    wall-clock tests (e.g. test_hl_latency) over their budget. See DOC-009
+    [2026-07-14]. Every WS caller (price feed, CLOB WS, HL ws_client) reaches
+    ``websockets.connect`` at call time, so one patch covers all of them.
+
+    Any unmocked connect raises loudly, making the network access impossible
+    rather than merely discouraged. Tests that exercise WS code patch
+    ``websockets.connect`` themselves; those patches stack on top of this one and
+    win within their own scope.
+    """
+    from unittest.mock import patch
+
+    def _blocked(*args, **kwargs):
+        target = args[0] if args else (kwargs.get("uri") or kwargs.get("url") or "?")
+        raise RuntimeError(
+            f"Real WebSocket connection blocked in tests: {target}. "
+            "Inject a stub or patch websockets.connect in the test."
+        )
+
+    with patch("websockets.connect", side_effect=_blocked):
+        yield
+
+
 @pytest.fixture
 def fake_redis_server():
     """Create a fakeredis server (shared across client instances in a test)."""
