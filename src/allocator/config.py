@@ -37,6 +37,14 @@ class AllocationConfig:
                       symbol is present; otherwise it falls back to ``active``.
                       Empty {} on OLD configs (pre-WI-3) and on the floor config.
     weights         : Per-setup_id weight ≥ 0 (default 1.0 when unknown).
+                      Flat portfolio-level split built from the dominant regime —
+                      back-compat map for symbol-less callers (e.g. dashboard).
+    weights_by_symbol: Per-symbol weight map: symbol → {setup_id → weight}.
+                      ``weight_for(setup_id, symbol)`` routes against this when
+                      the symbol is present — a setup active for ONE symbol's
+                      regime carries that symbol's capital split even when the
+                      dominant-regime flat map zeroes it (the weight-0 trap).
+                      Empty {} on OLD configs and on the floor config.
     families        : Per-setup_id family tag (default "unknown" when unknown).
     """
 
@@ -50,6 +58,7 @@ class AllocationConfig:
     # WI-3 per-symbol routing. Defaulted so OLD callers / configs that never set
     # it keep working unchanged (back-compat is mandatory).
     active_by_symbol: dict[str, dict[str, bool]] = field(default_factory=dict)
+    weights_by_symbol: dict[str, dict[str, float]] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     # Fail-safe accessors — always return a usable value
@@ -73,12 +82,22 @@ class AllocationConfig:
                 return per_symbol.get(setup_id, True)
         return self.active.get(setup_id, True)
 
-    def weight_for(self, setup_id: str) -> float:
-        """Return the allocation weight for setup_id. Defaults to 1.0 for unknown IDs.
+    def weight_for(self, setup_id: str, symbol: str | None = None) -> float:
+        """Return the allocation weight for setup_id, optionally for a symbol.
 
-        1.0 default = full weight, no attenuation. Unknown setups are unaffected
-        by the allocator until they appear in the published config.
+        Per-symbol routing (mirrors ``is_active``): when ``symbol`` is supplied
+        AND that symbol's weight map lists the setup, THAT weight wins — the
+        flat map only reflects the dominant regime's split, so it reads 0.0 for
+        a setup funded exclusively by a non-dominant symbol's regime.
+
+        Fallback chain: per-symbol entry → flat map → 1.0. The 1.0 default =
+        full weight, no attenuation: unknown setups are unaffected by the
+        allocator until they appear in the published config.
         """
+        if symbol is not None:
+            per_symbol = self.weights_by_symbol.get(symbol)
+            if per_symbol is not None and setup_id in per_symbol:
+                return per_symbol[setup_id]
         return self.weights.get(setup_id, 1.0)
 
     def family_for(self, setup_id: str) -> str:
@@ -100,6 +119,7 @@ class AllocationConfig:
                 "active": self.active,
                 "active_by_symbol": self.active_by_symbol,
                 "weights": self.weights,
+                "weights_by_symbol": self.weights_by_symbol,
                 "families": self.families,
             },
             separators=(",", ":"),
@@ -152,6 +172,23 @@ class AllocationConfig:
                             k: bool(v) for k, v in m.items() if isinstance(k, str)
                         }
 
+            # weights_by_symbol is OPTIONAL with the same degradation contract:
+            # bad entries (wrong-type symbol map or non-numeric weight) are
+            # skipped — weight_for falls back to the flat map for those — so a
+            # stale-shape per-symbol map can never wedge the sizing path.
+            raw_wbs = data.get("weights_by_symbol")
+            weights_by_symbol: dict[str, dict[str, float]] = {}
+            if isinstance(raw_wbs, dict):
+                for sym, m in raw_wbs.items():
+                    if isinstance(sym, str) and isinstance(m, dict):
+                        weights_by_symbol[sym] = {
+                            k: float(v)
+                            for k, v in m.items()
+                            if isinstance(k, str)
+                            and isinstance(v, (int, float))
+                            and not isinstance(v, bool)
+                        }
+
             return cls(
                 allocator_id=allocator_id,
                 ts_ms=ts_ms,
@@ -161,6 +198,7 @@ class AllocationConfig:
                 weights=weights,
                 families=families,
                 active_by_symbol=active_by_symbol,
+                weights_by_symbol=weights_by_symbol,
             )
         except Exception:
             return cls.floor()

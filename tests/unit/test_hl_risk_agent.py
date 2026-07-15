@@ -1445,7 +1445,7 @@ class TestAllocatorWeighting:
             ),
         )
 
-    def _write_config(self, ops, *, active=None, weights=None) -> None:
+    def _write_config(self, ops, *, active=None, weights=None, weights_by_symbol=None) -> None:
         cfg = AllocationConfig(
             allocator_id="test",
             ts_ms=1,
@@ -1454,6 +1454,7 @@ class TestAllocatorWeighting:
             active=active or {},
             weights=weights or {},
             families={},
+            weights_by_symbol=weights_by_symbol or {},
         )
         ops.string_set(hl_allocator_config(), cfg.to_json(), ttl=None)
 
@@ -1485,6 +1486,25 @@ class TestAllocatorWeighting:
         agent._initialize()
         # base 0.0004 (below the 0.6u leverage cap) → 0.5x = 0.0002, clamp is a no-op.
         self._write_config(ops, weights={self._SETUP: 0.5})
+        self._publish(ops)
+        with patch(
+            "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004
+        ):
+            agent.run_cycle()
+        assert self._approved_size(ops) == pytest.approx(0.0002)
+
+    def test_per_symbol_weight_wins_over_flat_zero(self, global_config):
+        # The live weight-0 trap (VPS 2026-07-15), inverted: the dominant-regime
+        # flat map zeroes this setup, but BTC's own per-symbol map funds it —
+        # sizing must route through the symbol, not the portfolio-global weight.
+        client, ops = _redis()
+        agent = self._agent(client)
+        agent._initialize()
+        self._write_config(
+            ops,
+            weights={self._SETUP: 0.0},
+            weights_by_symbol={"BTC": {self._SETUP: 0.5}},
+        )
         self._publish(ops)
         with patch(
             "agents.hl_risk_agent.compute_size_from_stop", return_value=0.0004

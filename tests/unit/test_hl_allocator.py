@@ -447,3 +447,68 @@ class TestPerSymbolRegimeRouting:
             {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
         )
         assert set(result.active_by_symbol.keys()) == {"BTC", "ETH"}
+
+
+# ---------------------------------------------------------------------------
+# Per-symbol weights (weights_by_symbol) — the weight-0 trap fix
+# ---------------------------------------------------------------------------
+
+class TestPerSymbolWeightsFromKernel:
+    """A per-symbol-ACTIVE setup must carry a usable per-symbol WEIGHT.
+
+    The live trap (VPS 2026-07-15): BTC=RANGE activated hl_range_reversion via
+    active_by_symbol, but the flat `weights` map — built only from the dominant
+    regime's survivor set — carried 0.0, so risk sized every signal to zero.
+    """
+
+    def test_mixed_regime_off_dominant_setup_gets_nonzero_symbol_weight(self):
+        # Dominant regime is TRENDING (lexicographic tie-break), so the RANGE-only
+        # setup has flat weight 0.0 — but BTC's own map must fund it.
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        assert result.weights.get("hl_mean_reversion") == 0.0  # flat map unchanged
+        assert result.active_by_symbol["BTC"]["hl_mean_reversion"] is True
+        assert result.weights_by_symbol["BTC"]["hl_mean_reversion"] == pytest.approx(1.0)
+        # weight_for routes per symbol: BTC funds it, ETH does not.
+        assert result.weight_for("hl_mean_reversion", symbol="BTC") == pytest.approx(1.0)
+        assert result.weight_for("hl_mean_reversion", symbol="ETH") == 0.0
+
+    def test_per_symbol_weights_sum_to_one_over_survivors(self):
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        for symbol in ("BTC", "ETH"):
+            survivors = [
+                w for sid, w in result.weights_by_symbol[symbol].items()
+                if result.active_by_symbol[symbol].get(sid)
+            ]
+            assert sum(survivors) == pytest.approx(1.0)
+
+    def test_inactive_setups_listed_explicitly_at_zero(self):
+        # Mirrors active_by_symbol's explicit-False: every known setup appears
+        # in each symbol's weight map, 0.0 when inactive there.
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        assert result.weights_by_symbol["ETH"]["hl_mean_reversion"] == 0.0
+        assert result.weights_by_symbol["BTC"]["hl_trend_continuation"] == 0.0
+        for symbol, active_map in result.active_by_symbol.items():
+            assert set(result.weights_by_symbol[symbol].keys()) == set(active_map.keys())
+
+    def test_dominant_symbol_weights_match_flat_map(self):
+        # ETH is in the dominant regime → its per-symbol split must equal the
+        # portfolio-global one (same tilt, same normalize/floor/cap rules).
+        result = compute_allocation(
+            {"BTC": "RANGE", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        for sid, weight in result.weights_by_symbol["ETH"].items():
+            assert weight == pytest.approx(result.weights.get(sid, 0.0))
+
+    def test_uniform_regime_per_symbol_maps_equal_flat(self):
+        result = compute_allocation(
+            {"BTC": "TRENDING", "ETH": "TRENDING"}, {}, _base_config(), ts_ms=1000
+        )
+        for symbol in ("BTC", "ETH"):
+            for sid, weight in result.weights_by_symbol[symbol].items():
+                assert weight == pytest.approx(result.weights.get(sid, 0.0))

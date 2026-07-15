@@ -294,3 +294,136 @@ class TestPerSymbolBackCompat:
             families={},
         )
         assert cfg.active_by_symbol == {}
+
+
+# ---------------------------------------------------------------------------
+# Per-symbol weights (weights_by_symbol) + symbol-aware weight_for
+# ---------------------------------------------------------------------------
+
+class TestPerSymbolWeights:
+    def _per_symbol_config(self) -> AllocationConfig:
+        return AllocationConfig(
+            allocator_id="test-psw",
+            ts_ms=1718400000000,
+            source="deterministic",
+            regime_by_symbol={"BTC": "RANGE", "ETH": "TRENDING"},
+            active={"hl_mean_reversion": True, "hl_ewmac": True},
+            # Flat split reflects the dominant regime only — the trap shape.
+            weights={"hl_mean_reversion": 0.0, "hl_ewmac": 1.0},
+            families={},
+            active_by_symbol={
+                "BTC": {"hl_mean_reversion": True, "hl_ewmac": False},
+                "ETH": {"hl_mean_reversion": False, "hl_ewmac": True},
+            },
+            weights_by_symbol={
+                "BTC": {"hl_mean_reversion": 1.0, "hl_ewmac": 0.0},
+                "ETH": {"hl_mean_reversion": 0.0, "hl_ewmac": 1.0},
+            },
+        )
+
+    def test_weight_for_routes_per_symbol(self):
+        cfg = self._per_symbol_config()
+        # BTC funds mean_reversion even though the flat map carries 0.0.
+        assert cfg.weight_for("hl_mean_reversion", symbol="BTC") == 1.0
+        assert cfg.weight_for("hl_mean_reversion", symbol="ETH") == 0.0
+        assert cfg.weight_for("hl_ewmac", symbol="ETH") == 1.0
+
+    def test_weight_for_no_symbol_uses_flat_map(self):
+        cfg = self._per_symbol_config()
+        assert cfg.weight_for("hl_mean_reversion") == 0.0
+        assert cfg.weight_for("hl_ewmac") == 1.0
+
+    def test_weight_for_unknown_symbol_falls_back_to_flat(self):
+        cfg = self._per_symbol_config()
+        assert cfg.weight_for("hl_ewmac", symbol="SOL") == 1.0
+        assert cfg.weight_for("hl_mean_reversion", symbol="SOL") == 0.0
+
+    def test_weight_for_unknown_setup_in_known_symbol_defaults_to_one(self):
+        # Unknown setups stay unaffected by the allocator — same 1.0 default
+        # as the flat map, so a new strategy is never silently zeroed.
+        cfg = self._per_symbol_config()
+        assert cfg.weight_for("hl_brand_new", symbol="BTC") == 1.0
+
+    def test_per_symbol_weights_round_trip_through_json(self):
+        cfg = self._per_symbol_config()
+        restored = AllocationConfig.from_json(cfg.to_json())
+        assert restored.weights_by_symbol == cfg.weights_by_symbol
+        assert restored.weight_for("hl_mean_reversion", symbol="BTC") == 1.0
+
+    def test_to_json_includes_weights_by_symbol(self):
+        cfg = self._per_symbol_config()
+        parsed = json.loads(cfg.to_json())
+        assert parsed["weights_by_symbol"]["BTC"]["hl_mean_reversion"] == 1.0
+
+
+class TestPerSymbolWeightsBackCompat:
+    def test_old_config_without_field_parses_and_falls_back_to_flat(self):
+        old_json = json.dumps({
+            "allocator_id": "old-002",
+            "ts_ms": 1718400000000,
+            "source": "deterministic",
+            "regime_by_symbol": {"BTC": "TRENDING"},
+            "active": {"hl_ewmac": True},
+            "weights": {"hl_ewmac": 0.7},
+            "families": {},
+        })
+        cfg = AllocationConfig.from_json(old_json)
+        assert cfg.weights_by_symbol == {}
+        assert cfg.weight_for("hl_ewmac", symbol="BTC") == 0.7
+        assert cfg.weight_for("hl_ewmac") == 0.7
+
+    def test_malformed_weights_by_symbol_degrades_per_entry(self):
+        # A stale-shape per-symbol map must never wedge the risk path: bad
+        # entries are skipped (flat fallback), valid siblings are kept — the
+        # same degradation contract as active_by_symbol.
+        bad_json = json.dumps({
+            "allocator_id": "bad-001",
+            "ts_ms": 1718400000000,
+            "source": "deterministic",
+            "regime_by_symbol": {},
+            "active": {},
+            "weights": {"hl_ewmac": 0.7},
+            "families": {},
+            "weights_by_symbol": {"BTC": "not-a-dict", "ETH": {"hl_ewmac": 0.2}},
+        })
+        cfg = AllocationConfig.from_json(bad_json)
+        assert cfg.weights_by_symbol == {"ETH": {"hl_ewmac": 0.2}}
+        assert cfg.weight_for("hl_ewmac", symbol="BTC") == 0.7  # skipped → flat
+        assert cfg.weight_for("hl_ewmac", symbol="ETH") == 0.2
+
+    def test_whole_field_wrong_type_degrades_to_empty(self):
+        bad_json = json.dumps({
+            "allocator_id": "bad-003",
+            "ts_ms": 1718400000000,
+            "source": "deterministic",
+            "regime_by_symbol": {},
+            "active": {},
+            "weights": {"hl_ewmac": 0.7},
+            "families": {},
+            "weights_by_symbol": "not-a-dict",
+        })
+        cfg = AllocationConfig.from_json(bad_json)
+        assert cfg.weights_by_symbol == {}
+        assert cfg.weight_for("hl_ewmac", symbol="BTC") == 0.7
+
+    def test_non_numeric_weight_entries_dropped(self):
+        bad_json = json.dumps({
+            "allocator_id": "bad-002",
+            "ts_ms": 1718400000000,
+            "source": "deterministic",
+            "regime_by_symbol": {},
+            "active": {},
+            "weights": {},
+            "families": {},
+            "weights_by_symbol": {"BTC": {"hl_ewmac": "high", "hl_v_reversal": 0.4}},
+        })
+        cfg = AllocationConfig.from_json(bad_json)
+        assert cfg.weights_by_symbol == {"BTC": {"hl_v_reversal": 0.4}}
+        # Dropped entry → falls back to flat → 1.0 default.
+        assert cfg.weight_for("hl_ewmac", symbol="BTC") == 1.0
+
+    def test_floor_config_full_weight_with_or_without_symbol(self):
+        cfg = AllocationConfig.floor()
+        assert cfg.weights_by_symbol == {}
+        assert cfg.weight_for("anything") == 1.0
+        assert cfg.weight_for("anything", symbol="BTC") == 1.0

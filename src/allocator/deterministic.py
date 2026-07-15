@@ -76,11 +76,12 @@ def compute_allocation(
     # portfolio-dominant regime — so a RANGE symbol and a TRENDING symbol each
     # get their correct setups instead of one symbol's regime overriding both.
     #
-    # The portfolio-dominant regime is still used to build the GLOBAL weight
-    # tilt + the flat fallback `active` map: weights are a single portfolio-level
-    # capital split (family-heat / weight-cap logic stays global per the brief),
-    # and the flat map is the union of every symbol's active set so symbol-less
-    # callers (and OLD consumers) never wrongly suppress a setup live somewhere.
+    # The portfolio-dominant regime still builds the flat back-compat maps:
+    # `weights` (portfolio-level split for symbol-less consumers, e.g. the
+    # dashboard) and the flat `active` union, so OLD consumers never wrongly
+    # suppress a setup live somewhere. SIZING consumers route per symbol via
+    # `weights_by_symbol` (built in the loop below) — the flat split reads 0.0
+    # for setups funded only by a non-dominant symbol's regime.
     dominant = _pick_dominant_regime(regime_by_symbol, regime_rules)
     base_active_set: list[str] = regime_rules.get(dominant, regime_rules.get("unknown", _ALL_KNOWN_SETUPS[:]))
 
@@ -94,20 +95,24 @@ def compute_allocation(
         raw_weights, min_weight_floor, max_concurrent
     )
 
-    # Per-symbol active map: each configured symbol → {setup_id → active?} for
-    # ITS regime's active set. The same normalize/floor/cap rules apply so the
-    # set is consistent with the global weight split.
+    # Per-symbol active + weight maps: each configured symbol → its OWN regime's
+    # active set and normalized capital split (same normalize/floor/cap rules as
+    # the global pass). Publishing the weights per symbol closes the weight-0
+    # trap: a setup active only for a non-dominant symbol's regime would read
+    # 0.0 from the flat map and size every signal to zero.
     active_by_symbol: dict[str, dict[str, bool]] = {}
+    weights_by_symbol: dict[str, dict[str, float]] = {}
     union_active: set[str] = set()
     for symbol, regime in regime_by_symbol.items():
         label = (regime or "unknown").strip() or "unknown"
         sym_set: list[str] = regime_rules.get(label, regime_rules.get("unknown", _ALL_KNOWN_SETUPS[:]))
         sym_raw = {sid: _tilt_weight(sid, metrics, min_sample, tilt_min, tilt_max) for sid in sym_set}
-        sym_active_ids, _ = _normalize_and_filter(sym_raw, min_weight_floor, max_concurrent)
-        # Every known setup is listed explicitly (False when inactive) so callers
-        # never fall through to the is_active=True default for a known setup.
+        sym_active_ids, sym_weights = _normalize_and_filter(sym_raw, min_weight_floor, max_concurrent)
+        # Every known setup is listed explicitly (False / 0.0 when inactive) so
+        # callers never fall through to the fail-safe defaults for a known setup.
         all_for_symbol = set(_ALL_KNOWN_SETUPS) | set(sym_set)
         active_by_symbol[symbol] = {sid: (sid in sym_active_ids) for sid in all_for_symbol}
+        weights_by_symbol[symbol] = {sid: sym_weights.get(sid, 0.0) for sid in all_for_symbol}
         union_active |= sym_active_ids
 
     # Build flat active dict — back-compat fallback. Union across symbols so a
@@ -136,6 +141,7 @@ def compute_allocation(
         weights=weights,
         families=families,
         active_by_symbol=active_by_symbol,
+        weights_by_symbol=weights_by_symbol,
     )
 
 
