@@ -47,8 +47,8 @@ def test_mean_reversion_not_active_in_unknown_cold_start() -> None:
     )
     assert result.active.get("hl_mean_reversion") is False
     # Cold-start still covers the validated structural + trend book.
+    # (hl_v_reversal PARKED 2026-07-16 — pinned in test_hl_v_reversal_parked_allocator.py.)
     assert result.active.get("hl_range_reversion") is True
-    assert result.active.get("hl_v_reversal") is True
     assert result.active.get("hl_ewmac") is True
 
 
