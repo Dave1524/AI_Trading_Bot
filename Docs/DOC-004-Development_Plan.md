@@ -1539,3 +1539,153 @@ strategies — B1/B8b/B8c are one bug class) captured in DOC-009 [2026-07-14].
 - Gate: `make test-hl` **2532 passed** · `make test-unit` **4009 passed, 1 skipped** · `make lint` GREEN.
 - **Next (report backlog):** after this, a paper soak + §5 gate re-read on the now-fully-unblocked HTF book
   (B1+B8b+B8c) before trusting it; B2 (harness bar-binding parity, PR #43) remains the cloud agent's.
+
+### [2026-07-16] — Lever 2 (`htf-strategy-quality-lift`) answered NULL — reverted, no code shipped
+
+ADR-008 Lever 2 (raise daily `hl_range_reversion` per-trade Sharpe 0.143 → ~0.56 bar) tested to a clean
+negative on the `--source hl` harness (BTC/ETH 2023→2026, 12 bps, gates-off). Baseline reproduced exactly:
+84 trades, +42.99R, **mean_R/std_R = 0.512/3.566 = 0.1435**, PF 2.16; the edge is **2 `runner_trail_stop`
+trades = 79% of P&L**, 77 `stop_hit` scalps net +3R (effective winner-N ≈ 2 — a dispersion problem, not
+thin data, confirming the 07-09 read).
+- **2b entry selectivity (DoopieCash rejection-wick, built + TDD'd behind a default-OFF flag):** full-window
+  0.143→0.180 but the held-out split **flips sign** (BTC-train 0.186→**0.135 worse**, BTC-confirm
+  0.197→0.282, ETH 0.271→0.323) and concentration *worsens* to top-2 ≥ 107% of P&L. Non-robust → NULL.
+- **2a exit model (scoped knobs, no shared-planner surgery):** `--exit-style frozen` 0.144 (wash);
+  `tp_split` 30_30_40 0.137, 5X20 0.128, 50_50 0.151 — all within noise of 0.143, none near the bar. The
+  exit engine already has full ratchet+Chandelier-trail; the limiter is structural (fade-to-mid + daily
+  pessimistic stop-wins tie-break), so scoped entry/exit knobs only **reshuffle around the 2 runners**.
+- **Verdict:** Lever 2 = NO with quality levers. Per the brief AC #2/#3 the wick code was **reverted**
+  (`hl_range_reversion.py`, `pipeline_backtester.py` bar_high/bar_low, `run_backtest.py --rejection-wick`,
+  7 tests) — clean tree, `make test-hl` **2549 passed**, `make lint` GREEN. Remaining paths: (a) shared
+  **target-geometry / planner surgery** (change *where* targets sit, not just fractions — its own brief,
+  high blast radius), or (b) the keystone redirect to **Structural-Edge Pivot (350) / Mechanism Edges
+  (400)** per the Notion roadmap. Full A/B numbers: this session's transcript.
+
+### [2026-07-16] — Target-geometry screen run to a verdict: 3R-minimum loses — "reachable" stands, geometry lever CLOSED
+
+Path (a) from the entry above, executed same day. The 3R-vs-reachable screen
+(`scripts/run_target_geometry_screen.py`, built 2026-06-28 commit 6388796, never executed until today)
+ran its full matrix: Rule A = shipped reachable targets (planner defaults `min_net_r 0.5 / min_r 1.5 /
+min_r_range 2.0`) vs Rule B = 3R-minimum overlay (`min_net_r/min_r/min_r_range = 3.0`), on
+`hl_range_reversion` + `hl_v_reversal` × 1d/4h × 12/16 bps × BTC/ETH. Yahoo gates-OFF — **THESIS SCREEN,
+zero promotion weight** (RESEARCH-001 §5). Windows: 1d 2018-01-01→2026-06-28; 4h
+**2024-08-01**→2026-06-28 (the brief's 2024-01-01 start aged out of yfinance's rolling 730-day 4h
+ceiling and returned no data — slid forward, so 4h is bull-flattered and bear-blind). All cells
+UNDERPOWERED (N 13–115 vs 3000 floor); pre-registered caveats: winner-N ≈ 2 dispersion makes every Δ
+noisy, and the daily pessimistic stop-wins tie-break structurally penalizes far targets — magnitudes are
+soft, but sign + mechanism are consistent enough to rule.
+
+**Paired Δ(3R − reachable), net USD on $10k: KEEP-3R 4 · NO-DIFF 2 · WORSE 10.**
+
+| Strategy | TF | Δ net 12bps BTC / ETH | Δ net 16bps BTC / ETH | Verdict |
+|---|---|---|---|---|
+| hl_range_reversion | 1d | −343 / −430 | −325 / −430 | WORSE ×4 |
+| hl_range_reversion | 4h | +25 / −585 | +24 / −554 | NO-DIFF ×2 (BTC) · WORSE ×2 (ETH) |
+| hl_v_reversal | 1d | −146 / −1794 | −146 / −1791 | WORSE ×4 (B cell net negative on ETH: −9.7/−14.9) |
+| hl_v_reversal | 4h | +1115 / +1024 | +1133 / +1032 | KEEP-3R ×4 — reclassified below |
+
+- **Primary subject (`hl_range_reversion` — the bottom-of-range + longer-TP thesis): 3R never wins a
+  cell.** Mechanism measured, exactly the historical prediction: the 3R floor sheds trades (N BTC 1d
+  115→76; ETH 1d 99→94; ETH 4h 74→43) and lowers TP-fill rate (THR 8.7→7.9% / 11.1→7.4% @1d); avg
+  R/trade rises (+0.17/+0.18) but the unfilled far targets give back more than the bigger winners add.
+  On BTC 4h the floor never binds (N 106=106, THR/WR identical — NO-DIFF). "Nearest reachable level"
+  stands confirmed.
+- **The v_reversal 4h KEEP-3R pocket = bull-window runner concentration, not evidence:** N=13 (BTC) / 23
+  (ETH) in a ≤696-day bear-blind window; on ETH, B wins net while WR −6pt and THR −10pt — a few huge
+  arithmetic-3R winners carry it, the same 2-runner pathology diagnosed this morning. Worth one
+  pre-registered Tier-0 cell only if v_reversal@4h ever becomes a candidate; not grounds to reopen.
+- **Screen runtime fixes (never-run script; TDD'd, +6 tests → 31 in the screen suite):** journal read
+  assumed SQLAlchemy against the sqlite3 `DatabaseManager` and a bare `except` swallowed it → THR/regime
+  were silently empty; rewritten on `db.execute`, except narrowed to `sqlite3.Error`. THR redefined for
+  ratchet management: TP fills are partial exits, so count journal `n_exits > 1` (= tranches_filled + 1)
+  OR final `target_hit`, not final exit_reason alone. Empty-vs-empty pairs now verdict `NO-DATA` instead
+  of a false `NO-DIFF`. 4h window made ceiling-safe. Zero live-code change (research script + tests only).
+- **Ruling on the [2026-07-16] fork: geometry lever CLOSED.** Scoped exit knobs (Lever 2, above) and
+  first-target geometry (this) are both measured dead on the current book → proceed to path (b):
+  **Structural-Edge Pivot (350) / Mechanism Edges (400)**. The un-simulatable half ("bank partials, let a
+  runner run past 3R") stays a live-paper-soak question only — Track-B treats scale-out as a non-goal
+  (`pipeline_backtester.py:374`); do not fake it in the harness.
+- Gate: `make test-hl` **2555 passed** · `make lint` GREEN. Artifacts (data/ gitignored — this entry is
+  the record): `data/research/target_geometry/{matrix,delta}_20260716T104457Z.csv` + `journal.db`; 1d
+  rows reproduced byte-identically across two runs today (deterministic).
+
+**Addendum [same day] — 1h frequency-extension cells (Dave: "do lower timeframes change the outcome?").**
+16 pre-registered cells via `--timeframes 1h` (Yahoo 2024-08-01→2026-06-28; `1h` added to
+`YAHOO_WINDOWS`, window notes single-sourced through `_window_note`, +4 tests → 33 in the screen suite):
+
+- **Geometry verdict unchanged, at the largest N in the program: WORSE ×4 on `hl_range_reversion`**
+  (Δ −1176 … −1666 USD). At 1h the 3R floor sheds 60–116 trades for **zero per-trade R gain**
+  (Δ avg R +0.002/+0.004). First-target geometry stays CLOSED — now on real sample sizes.
+- **The v_reversal 4h KEEP-3R pocket is adjudicated: mirage confirmed.** At 1h (N 71–111 vs 13–23) the
+  strategy collapses to PF 0.69–1.09 with the control rule outright negative on BTC (−835/−970). The
+  ×4 "KEEP-3R" flags at 1h mean "loses less than a dead control," not edge — the family's PF fell from
+  4.2 (N=13) toward 1.0 as N grew, the textbook mirage signature.
+- **The real finding — `hl_range_reversion`@1h under the SHIPPED rule is the healthiest cell yet
+  observed in this program:** BTC N=330 PF 2.10 (2.01 @16 bps) maxDD 4.7%; ETH N=378 PF 1.63 (1.57)
+  maxDD ~7%. And the blocker pathology dilutes: **top-2 winner share of total R = 12% (BTC) / 24% (ETH)
+  at 1h vs 41% / 93% on the same screen's 1d cells** (journal query, reachable/12bps variants), with
+  ~8× the trades per year. Both historical promotion blockers — tiny N and 2-runner dispersion — look
+  materially better at 1h. Fee sensitivity 12→16 bps costs only ~0.06–0.09 PF (the "1h dies to fees"
+  pre-registered prediction was WRONG for range_reversion; it held for v_reversal).
+- **Boundaries (unchanged):** bull-flattered ≤696-day window, Yahoo 1h bars, gates OFF, ZERO promotion
+  weight (RESEARCH-001 §5). Yahoo cannot see past the rolling 730-day ceiling at 1h, so the follow-up —
+  if ranked at re-rank — is an **hl-source 1h read (2023→now) under K pre-registration**
+  (promotion-track: trial budget applies), then the standard Tier-2 machinery. This adds a third option
+  to the open re-rank fork: mechanism pivot · park · **range_reversion@1h promotion attempt**.
+- Gate: `make test-hl` **2557 passed** · `make lint` GREEN. CSVs:
+  `{matrix,delta}_20260716T111608Z.csv` (same research dir + journal DB).
+
+### [2026-07-16] — K pre-registration: `hl_range_reversion`@1h promotion attempt (Tier-2 track) + book park
+
+Dave's call on today's screens: "implement the strategies that survived this test, park the rest."
+Survivor = `hl_range_reversion`@1h (sole survivor); park = `hl_v_reversal` (dead at 1h under both rules,
+4h pocket adjudicated mirage; already FAILED the 07-08 daily gate read). Per RESEARCH-001 §5 the Yahoo
+thesis cell earns exactly ONE pre-registered promotion attempt — declared here BEFORE the hl-source runs:
+
+- **Configs (4 registry trials):** `hl_range_reversion` × {BTC, ETH} × `--source hl --interval 1h`,
+  requested window 2023-01-01 → 2026-07-16 (actual = first/last served bar, recorded with results),
+  gates OFF, ratchet exits (live parity). Costs: **12 bps honest (2.5 fee + 3.5 slip per leg) = gate
+  basis** (parity with the 07-08 read); 16 bps (4.5 + 3.5) = SME sensitivity, reported alongside.
+- **Gate (LOCKED, unchanged):** DSR @95% · PF ≥ 1.5 net · MC ruin ≤ 1%, via
+  `python -m research.evaluate_promotion_gate` on the journal net-R series; deflation inputs from
+  `data/research/experiments.jsonl` (A1-convention seeding: full-sample per-trade Sharpe as the trial
+  entry — same OOS-proxy caveat as the 07-08 first-pass; real-CPCV-fold upgrade remains the follow-up).
+- **Kill criteria (pre-stated):** any gate leg FAILS on either symbol at 12 bps → the 1h thesis is
+  spent — no threshold shopping, no window shopping, no third cost tier. PASS on both symbols → live
+  migration becomes its own /deploy-gated brief (meta bar_interval, allocator rules, sizing — NOT
+  auto-enabled from a backtest).
+- **Trial-budget honesty:** +4 rows in the ledger raise the deflation bar for every future read. Accepted.
+- **Park (live paper book):** `hl_v_reversal` removed from `strategies_enabled` with the house dated
+  annotation (plugin code retained; research status PARKED). Ships via merge gate + /deploy like every
+  live trade-selection change (B8c precedent) — not hot-applied.
+
+**Results [same day] — gate read complete: NOT promotable, attempt SPENT — nearest miss on record, blocker named.**
+
+- **Data-reach finding first (frames everything below):** the HL candles API retains only ~5000
+  intraday bars (`hl_source.py` MAX_BARS comment, confirmed empirically) — the requested 2023→2026
+  window served ≈ the most recent **205 days** (~4,929 1h bars; journal timestamps are synthetic 60s
+  spacing by design). The N advantage that motivated 1h (Yahoo: 330–378 trades over 696d) is therefore
+  **not reachable on promotable data today**: the serve produced N=86 (BTC) / 88 (ETH).
+- **Gate verdicts @ 12 bps (ledger N trials = 16 after seeding):**
+  - **BTC: DSR FAIL** — confidence 24.6% (need ≥95%), sr/trade **0.3284** vs deflated benchmark 0.3843 ·
+    **PF PASS 2.43** · **ruin PASS 0.15%** → NOT promotable. The program's highest per-trade Sharpe and
+    first PF+ruin double-pass at a gate read; missed on DSR alone at 85% of the bar on a 205-day serve.
+  - **ETH: FAIL all three legs** — DSR 1.75% (sr 0.1727) · PF 1.485 (< 1.5) · ruin 7.6% (> 1%). ETH's
+    Yahoo-1h strength did not carry to real perp data.
+  - 16 bps sensitivity: journal realized_R identical across cost tiers (fees bite the USD prints — BTC
+    net +1907→+1804, ETH +676→+579); the R-space gate is identical by construction.
+  - Concentration on the real serve: top-2 winner share BTC **35%** / ETH **44%** — between Yahoo-1h
+    health (12/24%) and the daily pathology (79–93%).
+- **Kill criterion applied as pre-registered: the attempt is SPENT.** No re-runs, no shopping. Recorded
+  distinction per the recorded-window clause: this is a **data-limited FAIL** — under-power by API cap,
+  not a sign flip (BTC passed everything DSR-power could not fix). The 1h thesis is neither promoted nor
+  refuted. Any NEW pre-registration first requires 1h data with real reach: (a) start recording HL 1h
+  candles forward via the archive (cheap; every week recorded = future N), (b) the AWS L2 replay (the
+  standing Tier-2 item), or (c) proxy-class deep history (Binance/Yahoo — stays zero-weight per
+  RESEARCH-001 §5). Infrastructure-vs-value is a re-rank decision.
+- **Book after today:** `strategies_enabled = ["hl_range_reversion", "hl_ewmac"]` (v_reversal PARKED,
+  dated annotation; `test_default_enabled_strategies` pin updated to book state 2026-07-16). Ships via
+  merge gate + /deploy as usual.
+- Gate: `make test-hl` **2563 passed** · `make lint` GREEN. New: `src/research/promo_1h_registry_seed.py`
+  (A1-sibling seeder, +6 tests). Artifacts: `data/research/promo_1h/{journal.db, gate_btc_12.json,
+  gate_eth_12.json}`; ledger `experiments.jsonl` +4 rows (N 12→16).

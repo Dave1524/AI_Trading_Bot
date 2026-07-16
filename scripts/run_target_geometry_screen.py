@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import os
+import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,10 +63,14 @@ STRATEGIES = ["hl_range_reversion", "hl_v_reversal"]
 TIMEFRAMES = ["1d", "4h"]
 SYMBOLS = ["BTC-USD", "ETH-USD"]
 
-# yfinance 4h window ceiling ~730 days; daily goes back to exchange inception.
+# yfinance rejects intraday requests starting >730 days before *request time*,
+# so intraday starts must stay inside that rolling ceiling; daily goes back years.
+# 1h is not part of the briefed default matrix (TIMEFRAMES) — it is the
+# frequency-extension cell set, run explicitly via --timeframes 1h.
 YAHOO_WINDOWS = {
     "1d": ("2018-01-01", "2026-06-28"),
-    "4h": ("2024-01-01", "2026-06-28"),  # ~730-day yfinance 4h ceiling
+    "4h": ("2024-08-01", "2026-06-28"),  # inside the rolling 730-day ceiling
+    "1h": ("2024-08-01", "2026-06-28"),  # inside the rolling 730-day ceiling
 }
 
 CAPITAL_USD = 10_000.0
@@ -100,13 +105,21 @@ def apply_target_preset(name: str, base_config: dict[str, Any]) -> dict[str, Any
 
 
 def target_hit_rate(closed_trades: list[dict[str, Any]]) -> float:
-    """Fraction of closed trades whose exit reason is a take-profit target hit.
+    """Fraction of closed trades in which a take-profit target filled.
 
+    Counts a trade when its final exit reason is ``target_hit`` (single-target
+    path) OR when ``n_exits > 1`` — under ratchet management TP fills are
+    partial exits (journal ``n_exits`` = tranches_filled + 1), so the final
+    reason is the ratcheted stop, never ``target_hit``.
     Returns 0.0 on an empty list (no divide-by-zero).
     """
     if not closed_trades:
         return 0.0
-    hits = sum(1 for t in closed_trades if t.get("exit_reason") in _TARGET_HIT_REASONS)
+    hits = sum(
+        1
+        for t in closed_trades
+        if t.get("exit_reason") in _TARGET_HIT_REASONS or int(t.get("n_exits") or 1) > 1
+    )
     return hits / len(closed_trades)
 
 
@@ -153,10 +166,14 @@ def paired_verdict(
     """Compare B (runner_3r) against A (reachable) by net P&L.
 
     Returns:
+        ``NO-DATA``  — both cells have zero trades (e.g. the data source
+                       failed); absence of evidence must not read as NO-DIFF
         ``KEEP-3R``  — B net P&L beats A by > margin
         ``NO-DIFF``  — |Δ| ≤ margin
         ``WORSE``    — B net P&L < A by > margin
     """
+    if int(row_a.get("n", 1) or 0) == 0 and int(row_b.get("n", 1) or 0) == 0:
+        return "NO-DATA"
     delta = float(row_b["net_pnl"]) - float(row_a["net_pnl"])
     if delta > margin:
         return "KEEP-3R"
@@ -267,24 +284,31 @@ def _read_journal_rows(
 ) -> list[dict[str, Any]]:
     """Read closed trade rows from hl_trade_journal for this cell."""
     try:
-        with db._engine.connect() as conn:
-            import sqlalchemy as sa
-            result = conn.execute(
-                sa.text(
-                    "SELECT exit_reason, regime FROM hl_trade_journal "
-                    "WHERE variant = :variant AND setup_id = :setup_id AND symbol LIKE :symbol "
-                ),
-                {"variant": variant, "setup_id": strategy, "symbol": f"{symbol.split('-')[0]}%"},
-            )
-            return [{"exit_reason": row[0], "regime": row[1]} for row in result]
-    except Exception:
-        # If journal is unavailable or table doesn't exist yet, return empty.
+        cursor = db.execute(
+            "SELECT exit_reason, regime, n_exits FROM hl_trade_journal "
+            "WHERE variant = ? AND setup_id = ? AND symbol LIKE ?",
+            (variant, strategy, f"{symbol.split('-')[0]}%"),
+        )
+        return [
+            {"exit_reason": row[0], "regime": row[1], "n_exits": row[2]}
+            for row in cursor.fetchall()
+        ]
+    except sqlite3.Error:
+        # Journal table not initialized yet — cell reports empty diagnostics, run continues.
         return []
 
 
 # ---------------------------------------------------------------------------
 # Output / reporting
 # ---------------------------------------------------------------------------
+
+
+def _window_note(timeframe: str) -> str:
+    """Render the Yahoo window line for one timeframe; intraday flags the ceiling."""
+    start, end = YAHOO_WINDOWS[timeframe]
+    if timeframe == "1d":
+        return f"{start} → {end} (multi-year, BTC/ETH)"
+    return f"{start} → {end} (rolling 730-day yfinance ceiling, bull-flattered window)"
 
 
 def _format_regime_mix(regime_mix: dict[str, float]) -> str:
@@ -309,8 +333,11 @@ def _print_summary(
 
     print(
         "\nNote: N < 3000 = UNDERPOWERED (expected for HTF/Yahoo cells — screen only).\n"
-        "      4h window is bull-flattered (2024-01-01 to 2026-06-28, ~730-day ceiling).\n"
+        "      Intraday windows are bull-flattered (rolling 730-day yfinance ceiling —\n"
+        "      per-timeframe windows listed above).\n"
         "      TRENDING cells: fixed-target geometry matters less; k_trail is the lever.\n"
+        "      THR = TP-fill rate: final reason target_hit OR n_exits > 1 (ratchet\n"
+        "      management fills TPs as partials, so the final reason is the stop).\n"
     )
 
     # Full matrix
@@ -498,13 +525,7 @@ def run_screen(
                         "verdict": verdict,
                     })
 
-    window_notes = {
-        "1d": f"{YAHOO_WINDOWS['1d'][0]} → {YAHOO_WINDOWS['1d'][1]} (multi-year, BTC/ETH)",
-        "4h": (
-            f"{YAHOO_WINDOWS['4h'][0]} → {YAHOO_WINDOWS['4h'][1]} "
-            "(~730-day yfinance ceiling, bull-flattered window)"
-        ),
-    }
+    window_notes = {tf: _window_note(tf) for tf in timeframes if tf in YAHOO_WINDOWS}
 
     _print_summary(all_rows, delta_rows, window_notes)
     _write_csv(all_rows, delta_rows, out_dir, ts)

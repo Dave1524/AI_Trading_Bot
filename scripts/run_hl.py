@@ -46,7 +46,11 @@ _DEFAULT_STRATEGY_CONFIG = {
         #   since WI-5 2026-06-29, so it only spent TA compute on always-vetoed signals).
         # Re-add a setup_id here + in allocator_regime_rules to restore it.
         "hl_range_reversion",
-        "hl_v_reversal",
+        # hl_v_reversal PARKED 2026-07-16 (target-geometry + 1h screens: dead at 1h under
+        #   both target rules — PF ≤ 1.1, control net-negative on BTC; the 4h KEEP-3R pocket
+        #   adjudicated as bull-window runner mirage (PF 4.2 @ N=13 → ~1.0 @ N=71–111); already
+        #   FAILED the 07-08 daily gate read. Plugin retained (v_reversal.py); re-entry requires
+        #   a new pre-registered read. See DOC-004 [2026-07-16].
         # hl_ewmac ENABLED 2026-06-23 — B1 GO @ 1d (net-of-12bps, non-negative 1d-2022
         # bear proxy on BOTH BTC and ETH at the 64/256 speed pair). See DOC-004.
         "hl_ewmac",
