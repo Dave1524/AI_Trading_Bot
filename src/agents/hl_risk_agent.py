@@ -354,7 +354,10 @@ class HLRiskAgent(BaseAgent):
 
         # M3.4: scale the stop-derived size by this strategy's capital weight
         # (clamp to the HL max_leverage notional cap happens inside _size_signal).
-        strategy_weight = allocation.weight_for(setup_id)
+        # Routed per symbol: the flat weight map only reflects the dominant
+        # regime's split and reads 0.0 for a setup funded by THIS symbol's
+        # regime alone (the weight-0 trap, VPS 2026-07-15).
+        strategy_weight = allocation.weight_for(setup_id, symbol=symbol)
         signal.size = self._size_signal(signal, stop_plan, atr, strategy_weight)
 
         # reduce mode: apply a further size multiplier on top of SPEC-009's
@@ -507,9 +510,10 @@ class HLRiskAgent(BaseAgent):
             "price": str(ref_px),
             "pre_trade_score": str(pre_trade_score),
             "pre_trade_context": pre_trade_ctx.to_json(),
-            # M3.4 decision visibility: why the size is what it is.
+            # M3.4 decision visibility: why the size is what it is. Both fields
+            # route per symbol so the audit record matches the sizing decision.
             "strategy_weight": str(strategy_weight),
-            "allocator_active": str(allocation.is_active(setup_id)),
+            "allocator_active": str(allocation.is_active(setup_id, symbol=symbol)),
         }
         if not self._claim_approval_once(symbol, fields):
             self._metrics.increment("risk_duplicate_approvals_suppressed_total")
