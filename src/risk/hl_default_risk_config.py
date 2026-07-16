@@ -259,7 +259,16 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         # TRENDING book with un-vetted signals. Code retained (src/strategy/breakout.py)
         # + still in run_hl strategies_enabled; re-enable ONLY on a recorded harness GO
         # by re-adding "hl_breakout" here.
-        "TRENDING": ["hl_v_reversal", "hl_ewmac"],
+        # ── hl_v_reversal PARKED (2026-07-16) ─────────────────────────────────────
+        # Removed from TRENDING (and "unknown") in the SAME change that removed it from
+        # run_hl strategies_enabled: dead at 1h under both target rules, 4h KEEP-3R
+        # pocket adjudicated bull-window mirage, FAILED the 07-08 daily gate read.
+        # Leaving it here after the TA park was the WI-5 trap inverted — the first
+        # post-deploy heartbeat showed 46% of TRENDING weight parked on a strategy
+        # that can never signal, starving the live sleeves. Code retained
+        # (v_reversal.py); re-enable ONLY on a new pre-registered gate read by
+        # re-adding it here + strategies_enabled. See DOC-004 [2026-07-16].
+        "TRENDING": ["hl_ewmac"],
         # hl_range_reversion is a range-extreme fade — the validated RANGE fade. It now
         # serves RANGE alone: hl_mean_reversion was SUSPENDED 2026-07-14 (B3 — live PF 0.59,
         # net −$1,419, no 1d path; code retained for a meta-label SKIP re-entry).
@@ -269,7 +278,8 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         "VOLATILE": [],
         # hl_abrupte_ontsnapping / hl_onderbreking removed (PRUNED 2026-06-23);
         # hl_breakout removed (DORMANT 2026-06-29, WI-5 — see TRENDING note above);
-        # hl_mean_reversion removed (SUSPENDED 2026-07-14, B3 — the active bleeder).
-        "unknown":  ["hl_range_reversion", "hl_v_reversal", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
+        # hl_mean_reversion removed (SUSPENDED 2026-07-14, B3 — the active bleeder);
+        # hl_v_reversal removed (PARKED 2026-07-16 — see TRENDING note above).
+        "unknown":  ["hl_range_reversion", "hl_ewmac"],  # hl_trend_continuation PAUSED 2026-06-20
     },
 }

@@ -35,8 +35,9 @@ def test_breakout_not_active_in_trending_regime() -> None:
         ts_ms=1_000,
     )
     assert result.active.get("hl_breakout") is False
-    # The validated TRENDING book is still live — guards against an over-broad edit.
-    assert result.active.get("hl_v_reversal") is True
+    # The surviving TRENDING sleeve is still live — guards against an over-broad edit.
+    # (hl_v_reversal PARKED 2026-07-16 — its pin moved to
+    # test_hl_v_reversal_parked_allocator.py; TRENDING book is now hl_ewmac alone.)
     assert result.active.get("hl_ewmac") is True
 
 

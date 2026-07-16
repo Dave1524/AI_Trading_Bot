@@ -1686,6 +1686,14 @@ thesis cell earns exactly ONE pre-registered promotion attempt — declared here
 - **Book after today:** `strategies_enabled = ["hl_range_reversion", "hl_ewmac"]` (v_reversal PARKED,
   dated annotation; `test_default_enabled_strategies` pin updated to book state 2026-07-16). Ships via
   merge gate + /deploy as usual.
+- **Post-deploy correction [same day] — the WI-5 trap, inverted:** the first deploy's heartbeat showed
+  the TA park alone leaves `hl_v_reversal` in `allocator_regime_rules` — the allocator assigned **46% of
+  TRENDING weight to a strategy that can never signal**, starving the live sleeves (phantom weight out,
+  vs WI-5's un-vetted signals in). Removed from TRENDING + unknown in `hl_default_risk_config.py`;
+  pinned by `test_hl_v_reversal_parked_allocator.py` (3 pins, breakout-dormant pattern) with the
+  breakout/mean-reversion sibling pins updated. TRENDING book = `hl_ewmac` alone. Gate: `make test-hl`
+  **2566 passed** · lint GREEN. Class lesson: parking a strategy = BOTH gates (`strategies_enabled` +
+  `allocator_regime_rules`) in the same change — the config comments now say so at both sites.
 - Gate: `make test-hl` **2563 passed** · `make lint` GREEN. New: `src/research/promo_1h_registry_seed.py`
   (A1-sibling seeder, +6 tests). Artifacts: `data/research/promo_1h/{journal.db, gate_btc_12.json,
   gate_eth_12.json}`; ledger `experiments.jsonl` +4 rows (N 12→16).
