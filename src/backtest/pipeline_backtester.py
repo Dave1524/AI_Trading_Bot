@@ -16,6 +16,8 @@ proxy) — entry-time, not the live close-time debt.
 
 from __future__ import annotations
 
+import hashlib
+import time
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -28,6 +30,14 @@ from backtest.journal_bridge import (
     DEFAULT_BACKTEST_VARIANT,
     build_closed_trade,
     record_backtest_trade,
+)
+from backtest.run_manifest import (
+    EXECUTION_MODEL_VERSION,
+    BacktestRunManifest,
+    canonical_json,
+    code_revision,
+    config_hash,
+    source_provenance,
 )
 from backtest.simulator import ExecutionKPIs, SimResult, _NullRedisOps
 from backtest.strategy_adapter import StrategyAdapter
@@ -45,7 +55,7 @@ from risk.hl_edge_vs_cost import edge_vs_cost_reason
 from risk.hl_no_trade_zone import no_trade_zone_reason
 from risk.hl_sizing import compute_size_from_stop
 from risk.hl_volatile_gate import volatile_regime_reason
-from storage import hl_fills_repo
+from storage import backtest_run_repo, hl_fills_repo
 from storage.database import DatabaseManager
 from strategy.regime_classifier import RegimeClassifier
 
@@ -259,18 +269,50 @@ class PipelineBacktester:
         *,
         db: DatabaseManager | None = None,
     ) -> SimResult:
-        """Replay ``strategy_id`` over ``source``; persist journal rows when ``db`` set."""
+        """Replay ``strategy_id`` over ``source``; persist journal rows when ``db`` set.
+
+        P2 run-provenance lifecycle (slice 1): ``_reset`` mints the run_id and
+        raises for an unknown strategy BEFORE any manifest row exists; a 'running'
+        manifest is inserted immediately after, before a single event is consumed.
+        The ``try`` wraps the ``for`` statement itself — not just its body —
+        because a source's ``events()`` generator (e.g. ``ArchiveDataSource`` over
+        a corrupt gzip) only executes its body on the first ``next()``, so a load
+        failure surfaces from the iteration protocol. A failure marks the run
+        'failed' with the ORIGINAL exception re-raised (a failing ``fail()`` call
+        itself is caught separately so it cannot mask the real error); success
+        reconciles the closed-trade count against what actually persisted and
+        marks the run 'completed'. No journal rollback on failure — trade rows
+        commit per-trade, so 'failed' is an out-of-band exclusion marker, not a
+        transactional undo.
+        """
         self._reset(strategy_id, db)
-        for event in source.events():
-            if isinstance(event, Candle):
-                self._on_candle(event)
-            else:
-                # Non-candle events (e.g. OI carrying funding_rate) feed the engine
-                # so the next candle's snapshot reflects the macro state. Funding-
-                # aware sources interleave OI events to drive carry accrual (B2).
-                self._engine.on_event(event)
-        self._flush_open_position()
-        return self._build_result()
+        if db is not None:
+            self._start_manifest(strategy_id, source)
+        try:
+            for event in source.events():
+                self._fold_event(event)
+                if isinstance(event, Candle):
+                    self._on_candle(event)
+                else:
+                    # Non-candle events (e.g. OI carrying funding_rate) feed the
+                    # engine so the next candle's snapshot reflects the macro
+                    # state. Funding-aware sources interleave OI events to drive
+                    # carry accrual (B2).
+                    self._engine.on_event(event)
+            self._flush_open_position()
+            result = self._build_result()
+        except BaseException as exc:
+            if self._db is not None:
+                try:
+                    self._fail_manifest(exc)
+                except Exception as fail_exc:
+                    # A failing fail() must never mask the original error — chain
+                    # it as the cause and re-raise the ORIGINAL exception.
+                    raise exc from fail_exc
+            raise
+        if db is not None:
+            self._complete_manifest()
+        return result
 
     # ------------------------------------------------------------------
     # Run lifecycle
@@ -282,8 +324,11 @@ class PipelineBacktester:
         self._engine = OnlineFeatureEngine(_NullRedisOps())
         self._regime = RegimeClassifier(self._config)
         self._db = db
+        self._digest = hashlib.sha256()
+        self._event_count = 0
         if db is not None:
             hl_fills_repo.initialize_journal(db)
+            backtest_run_repo.initialize_backtest_runs(db)
         self._pos: _OpenPosition | None = None
         self._realized_net = 0.0
         self._total_r = 0.0
@@ -293,6 +338,48 @@ class PipelineBacktester:
         self._equity_points: list[tuple[int, float]] = []
         self._last_close = 0.0
         self._last_ts = 0
+
+    def _fold_event(self, event: Any) -> None:
+        """Fold one event into the run's event-stream digest (P2/P7 provenance)."""
+        payload = {"type": type(event).__name__, **event.model_dump()}
+        self._digest.update(canonical_json(payload).encode("utf-8"))
+        self._event_count += 1
+
+    def _start_manifest(self, strategy_id: str, source: BacktestDataSource) -> None:
+        manifest = BacktestRunManifest(
+            run_id=self._run_id,
+            strategy_id=strategy_id,
+            variant=self._variant,
+            provenance=source_provenance(source),
+            config=self._config,
+            config_sha256=config_hash(self._config),
+            code_revision=code_revision(),
+            execution_model_version=EXECUTION_MODEL_VERSION,
+            started_at=time.time(),
+        )
+        backtest_run_repo.start(self._db, manifest)
+
+    def _complete_manifest(self) -> None:
+        backtest_run_repo.complete(
+            self._db,
+            self._run_id,
+            expected_trade_count=self._closed_count,
+            persisted_trade_count=self._persisted_trade_count(),
+            event_digest=self._digest.hexdigest(),
+            event_count=self._event_count,
+            assumption_flags={},
+        )
+
+    def _fail_manifest(self, exc: BaseException) -> None:
+        backtest_run_repo.fail(self._db, self._run_id, f"{type(exc).__name__}: {exc}")
+
+    def _persisted_trade_count(self) -> int:
+        cursor = self._db.execute(
+            "SELECT COUNT(*) AS n FROM hl_trade_journal WHERE run_id = ? AND variant = ?",
+            (self._run_id, self._variant),
+        )
+        row = cursor.fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def _on_candle(self, candle: Candle) -> None:
         self._engine.on_event(candle)

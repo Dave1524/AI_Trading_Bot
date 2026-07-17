@@ -12,9 +12,10 @@ import pytest
 
 from backtest import reports
 from backtest.pipeline_backtester import PipelineBacktester, default_backtest_config
+from backtest.run_manifest import BacktestRunError, code_revision, config_hash
 from domain.events import Candle
 from domain.types import Timeframe
-from storage import hl_fills_repo, journal_repo
+from storage import backtest_run_repo, hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 
 BASE_TS = 60_000
@@ -161,3 +162,213 @@ def test_run_is_deterministic() -> None:
     assert first.closed_trades == second.closed_trades
     assert first.total_r == pytest.approx(second.total_r)
     assert list(first_result.equity_curve) == list(second_result.equity_curve)
+
+
+# ------------------------------------------------------------------
+# P2 — run manifest lifecycle (HL PR-25 slice 1)
+# ------------------------------------------------------------------
+
+
+class _RaisesOnFirstEventSource:
+    """Simulates ArchiveDataSource's corrupt-gzip failure: the generator body only
+    executes on the first ``next()`` call — the exception surfaces from the
+    iteration protocol itself, not from inside ``_on_candle``."""
+
+    def events(self):
+        def _gen():
+            raise ValueError("corrupt gzip: truncated stream")
+            yield  # pragma: no cover — unreachable, makes this a generator function
+
+        return _gen()
+
+
+class _RaisesAfterCandlesSource:
+    """Yields every real candle (so a full trade opens, closes, and its journal
+    row commits) then raises once the loop asks for the next event — proving a
+    late failure is an exclusion marker, not a rollback."""
+
+    def __init__(self, candles: list[Candle]) -> None:
+        self._candles = candles
+
+    def events(self):
+        yield from self._candles
+        raise RuntimeError("late failure after the trade already committed")
+
+
+def test_run_creates_completed_manifest_matching_journal(journal_db: DatabaseManager) -> None:
+    bt, _ = _run(journal_db)
+
+    record = backtest_run_repo.load_completed(journal_db, bt.run_id)
+
+    assert record.status == "completed"
+    assert record.manifest.strategy_id == "hl_v_reversal"
+    assert record.manifest.variant == "bt_yahoo"
+    assert record.expected_trade_count == bt.closed_trades == 1
+    assert record.persisted_trade_count == bt.closed_trades
+
+    rows = journal_repo.get_journal_entries(journal_db)
+    matching = [r for r in rows if r["run_id"] == bt.run_id]
+    assert len(matching) == bt.closed_trades
+
+
+def test_source_raising_on_first_event_marks_run_failed_not_dropped(
+    journal_db: DatabaseManager,
+) -> None:
+    bt = PipelineBacktester(config=_config(), capital_usd=10_000.0)
+
+    with pytest.raises(ValueError, match="corrupt gzip"):
+        bt.run("hl_v_reversal", _RaisesOnFirstEventSource(), db=journal_db)
+
+    record = backtest_run_repo.load(journal_db, bt.run_id)
+    assert record is not None
+    assert record.status == "failed"
+    assert record.error_summary is not None
+    assert "corrupt gzip" in record.error_summary
+
+
+def test_late_failure_after_trade_commit_leaves_row_and_marks_run_failed(
+    journal_db: DatabaseManager,
+) -> None:
+    bt = PipelineBacktester(config=_config(), capital_usd=10_000.0)
+
+    with pytest.raises(RuntimeError, match="late failure"):
+        bt.run("hl_v_reversal", _RaisesAfterCandlesSource(_v_shape_candles()), db=journal_db)
+
+    # The trade committed before the late failure — no rollback.
+    rows = journal_repo.get_journal_entries(journal_db)
+    matching = [r for r in rows if r["run_id"] == bt.run_id]
+    assert len(matching) == 1
+
+    record = backtest_run_repo.load(journal_db, bt.run_id)
+    assert record is not None
+    assert record.status == "failed"
+
+
+def test_db_none_returns_result_without_touching_manifest_repo() -> None:
+    """Nearly every existing backtest test runs db=None — the manifest path must
+    stay gated on ``is not None``, never a truthy check, or this is silently dead
+    code on the majority of the suite."""
+    bt, result = _run(db=None)
+    assert bt.closed_trades == 1
+    assert result is not None
+    assert len(result.equity_curve) == len(_v_shape_candles())
+
+
+def test_duck_typed_source_without_provenance_yields_fallback_provenance(
+    journal_db: DatabaseManager,
+) -> None:
+    """``_StaticSource`` implements no ``provenance()`` method — the manifest must
+    still get a non-null source/source_params_json via the tolerant fallback
+    (locks the seam slice 2 hardens onto the Protocol)."""
+    bt, _ = _run(journal_db)
+
+    record = backtest_run_repo.load_completed(journal_db, bt.run_id)
+
+    assert record.manifest.provenance.source == "_StaticSource"
+    assert record.manifest.provenance.parameters == {}
+
+
+def test_rerun_creates_second_completed_manifest_leaving_first_untouched(
+    journal_db: DatabaseManager,
+) -> None:
+    first, _ = _run(journal_db)
+    second, _ = _run(journal_db)
+
+    first_record = backtest_run_repo.load_completed(journal_db, first.run_id)
+    second_record = backtest_run_repo.load_completed(journal_db, second.run_id)
+
+    assert first_record.manifest.run_id != second_record.manifest.run_id
+    assert first_record.status == "completed"
+    assert second_record.status == "completed"
+    assert first_record.persisted_trade_count == 1
+    assert second_record.persisted_trade_count == 1
+
+
+def test_persisted_count_diverging_from_journal_raises_and_leaves_run_running(
+    journal_db: DatabaseManager,
+) -> None:
+    """FIX 1 (PR-25 slice-1 review): ``complete()``'s reconcile is only meaningful
+    if ``persisted_trade_count`` is a REAL ``hl_trade_journal`` query, not a mirror
+    of the pipeline's own ``_closed_count``. A prior mutation replaced
+    ``_persisted_trade_count()``'s SQL ``COUNT(*)`` body with
+    ``return self._closed_count`` and all existing tests still passed, because none
+    of them ever made the two diverge — comparing a value against itself always
+    matches.
+
+    This test forces a REAL divergence: after the trade's journal row has already
+    committed (inside ``_build_result``, called at the end of the try block) but
+    before ``_complete_manifest`` runs (called after the try/except in ``run()``),
+    delete the row straight out of ``hl_trade_journal``. ``expected_trade_count``
+    (1, from ``_closed_count``) then no longer matches ``persisted_trade_count``
+    (0, from the real query) — proving the reconcile actually inspects the
+    journal instead of trusting the pipeline's own bookkeeping.
+    """
+    bt = PipelineBacktester(config=_config(), capital_usd=10_000.0)
+    real_build_result = bt._build_result
+
+    def _sabotaged_build_result():
+        result = real_build_result()
+        journal_db.execute("DELETE FROM hl_trade_journal WHERE run_id = ?", (bt.run_id,))
+        journal_db.commit()
+        return result
+
+    bt._build_result = _sabotaged_build_result
+
+    with pytest.raises(BacktestRunError):
+        bt.run("hl_v_reversal", _StaticSource(_v_shape_candles()), db=journal_db)
+
+    record = backtest_run_repo.load(journal_db, bt.run_id)
+    assert record is not None
+    assert record.status == "running"
+    assert record.finished_at is None
+
+
+def test_manifest_event_count_config_sha_and_code_revision_are_wired(
+    journal_db: DatabaseManager,
+) -> None:
+    """FIX 2 (PR-25 slice-1 review): pin the WIRING between the pipeline and the
+    manifest fields — a gutted ``_fold_event`` (body -> ``return``) or a hardcoded
+    ``config_sha256``/``code_revision`` must fail these, not just SQLite
+    round-trip tests of a literal value."""
+    candles = _v_shape_candles()
+    cfg = _config()
+    bt = PipelineBacktester(config=cfg, capital_usd=10_000.0)
+    bt.run("hl_v_reversal", _StaticSource(candles), db=journal_db)
+
+    record = backtest_run_repo.load_completed(journal_db, bt.run_id)
+
+    assert record.event_count == len(candles)
+    assert record.manifest.config_sha256 == config_hash(cfg)
+    assert record.manifest.code_revision  # non-empty
+    assert record.manifest.code_revision == code_revision()
+
+
+def _price_stream(base: float, n: int = 20) -> list[Candle]:
+    """A monotonic price stream unrelated to ``_v_shape_candles`` — used only to
+    prove the event digest is price-sensitive, not to exercise trade logic."""
+    return [
+        _candle(i, base + i, base + i + 0.2, base + i - 0.2, base + i) for i in range(n)
+    ]
+
+
+def test_price_differing_event_streams_produce_different_event_digest(
+    journal_db: DatabaseManager,
+) -> None:
+    """FIX 2 (PR-25 slice-1 review): the fold is documented as price- and
+    symbol-sensitive (``{"type", **event.model_dump()}``) but nothing pinned that
+    behaviour — this locks it in so a future change to ``_fold_event`` that
+    stops folding real event data is caught."""
+    stream_a = _price_stream(100.0)
+    stream_b = _price_stream(200.0)
+
+    bt_a = PipelineBacktester(config=_config(), capital_usd=10_000.0)
+    bt_a.run("hl_v_reversal", _StaticSource(stream_a), db=journal_db)
+    bt_b = PipelineBacktester(config=_config(), capital_usd=10_000.0)
+    bt_b.run("hl_v_reversal", _StaticSource(stream_b), db=journal_db)
+
+    record_a = backtest_run_repo.load_completed(journal_db, bt_a.run_id)
+    record_b = backtest_run_repo.load_completed(journal_db, bt_b.run_id)
+
+    assert record_a.event_digest is not None
+    assert record_b.event_digest is not None
+    assert record_a.event_digest != record_b.event_digest
