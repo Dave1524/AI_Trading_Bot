@@ -80,7 +80,7 @@ def test_pipeline_opens_and_closes_one_trade(journal_db: DatabaseManager) -> Non
 
 
 def test_journal_row_has_correct_r_accounting(journal_db: DatabaseManager) -> None:
-    _run(journal_db)
+    _, result = _run(journal_db)
     rows = journal_repo.get_journal_entries(journal_db)
     assert len(rows) == 1
     row = rows[0]
@@ -92,6 +92,13 @@ def test_journal_row_has_correct_r_accounting(journal_db: DatabaseManager) -> No
     assert row["exit_reason"] == "stop_hit"
     assert row["exit_px"] == pytest.approx(148.42575)
     assert row["realized_R"] == pytest.approx(-1.0, abs=1e-6)
+    # Promotion consumes net R.  Gross R remains intact for MAE/MFE and execution
+    # analysis, but it cannot stand in for a fee-bearing outcome.
+    entry = result.trade_ledger.iloc[0]
+    close = result.trade_ledger.iloc[-1]
+    expected_net_r = close["realized_pnl_usd"] / (row["r_unit"] * entry["filled_qty"])
+    assert row["net_realized_R"] == pytest.approx(expected_net_r)
+    assert row["net_realized_R"] < row["realized_R"]
     assert row["regime"] == "TRENDING"
 
 
@@ -132,6 +139,20 @@ def test_two_strategies_same_variant_symbol_do_not_collide(journal_db: DatabaseM
     assert {"hl_v_reversal", "hl_range_reversion"} <= setups  # neither run was dropped
     assert len(trade_ids) == len(set(trade_ids))  # every trade_id is unique
     assert all(r["symbol"] == "BTC" for r in rows)  # symbol not mangled by the id parse
+
+
+def test_rerunning_same_strategy_variant_creates_a_distinct_run(
+    journal_db: DatabaseManager,
+) -> None:
+    """A revised strategy run cannot silently evaluate rows from its earlier replay."""
+    first, _ = _run(journal_db)
+    second, _ = _run(journal_db)
+
+    rows = journal_repo.get_journal_entries(journal_db)
+    assert len(rows) == 2
+    assert first.run_id != second.run_id
+    assert {row["run_id"] for row in rows} == {first.run_id, second.run_id}
+    assert len({row["trade_id"] for row in rows}) == 2
 
 
 def test_run_is_deterministic() -> None:

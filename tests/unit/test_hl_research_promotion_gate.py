@@ -189,19 +189,43 @@ def test_hl_gate_thresholds_match_locked_constants() -> None:
     assert RUIN_EPSILON == 0.01
 
 
-# --- CLI ----------------------------------------------------------------------------
-
-
-def _journal_db(tmp_path, net_r, variant="bt_hl_test"):
+def test_hl_gate_reader_uses_net_r_from_one_explicit_run(tmp_path) -> None:
+    """A promotion verdict must not read gross R or commingle a prior rerun."""
     db = tmp_path / "journal.db"
     with sqlite3.connect(db) as conn:
         conn.execute(
             "CREATE TABLE hl_trade_journal "
-            "(trade_id TEXT, variant TEXT, realized_R REAL, exit_ts_ms INTEGER)"
+            "(trade_id TEXT, variant TEXT, run_id TEXT, realized_R REAL, "
+            "net_realized_R REAL, exit_ts_ms INTEGER)"
         )
         conn.executemany(
-            "INSERT INTO hl_trade_journal VALUES (?, ?, ?, ?)",
-            [(f"t{i}", variant, r, i) for i, r in enumerate(net_r)],
+            "INSERT INTO hl_trade_journal VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("old-1", "bt_hl_test", "old-run", 3.0, 0.2, 1),
+                ("new-1", "bt_hl_test", "new-run", 3.0, 0.8, 2),
+                ("new-2", "bt_hl_test", "new-run", 2.0, -0.4, 3),
+            ],
+        )
+
+    assert evaluate_promotion_gate._net_r_series(
+        str(db), "bt_hl_test", run_id="new-run"
+    ) == [0.8, -0.4]
+
+
+# --- CLI ----------------------------------------------------------------------------
+
+
+def _journal_db(tmp_path, net_r, variant="bt_hl_test", run_id="run-1"):
+    db = tmp_path / "journal.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE hl_trade_journal "
+            "(trade_id TEXT, variant TEXT, run_id TEXT, realized_R REAL, "
+            "net_realized_R REAL, exit_ts_ms INTEGER)"
+        )
+        conn.executemany(
+            "INSERT INTO hl_trade_journal VALUES (?, ?, ?, ?, ?, ?)",
+            [(f"t{i}", variant, run_id, r + 10.0, r, i) for i, r in enumerate(net_r)],
         )
     return db
 
@@ -221,7 +245,8 @@ def test_hl_gate_cli_prints_and_writes_report(tmp_path, capsys) -> None:
     out = tmp_path / "gate.json"
 
     rc = evaluate_promotion_gate.main([
-        "--db", str(db), "--variant", "bt_hl_test", "--registry", str(_ledger(tmp_path)),
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-1",
+        "--registry", str(_ledger(tmp_path)),
         "--bar-interval", "1d", "--mean-bars-held", "1.0", "--out", str(out),
     ])
 
@@ -230,6 +255,7 @@ def test_hl_gate_cli_prints_and_writes_report(tmp_path, capsys) -> None:
     assert payload["dsr_pass"] is True
     assert payload["n_trades"] == len(_STRONG_EDGE)
     assert payload["n_trials"] == 3
+    assert payload["run_id"] == "run-1"
     assert "§5" in capsys.readouterr().out
 
 
@@ -237,7 +263,7 @@ def test_hl_gate_cli_fails_closed_on_missing_registry(tmp_path, capsys) -> None:
     db = _journal_db(tmp_path, _STRONG_EDGE)
 
     rc = evaluate_promotion_gate.main([
-        "--db", str(db), "--variant", "bt_hl_test",
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-1",
         "--registry", str(tmp_path / "absent.jsonl"), "--bar-interval", "1d",
     ])
 
@@ -247,7 +273,7 @@ def test_hl_gate_cli_fails_closed_on_missing_registry(tmp_path, capsys) -> None:
 
 def test_hl_gate_cli_errors_on_missing_db(tmp_path, capsys) -> None:
     rc = evaluate_promotion_gate.main([
-        "--db", str(tmp_path / "absent.db"), "--variant", "x",
+        "--db", str(tmp_path / "absent.db"), "--variant", "x", "--run-id", "run-1",
         "--registry", str(tmp_path / "absent.jsonl"), "--bar-interval", "1d",
     ])
 

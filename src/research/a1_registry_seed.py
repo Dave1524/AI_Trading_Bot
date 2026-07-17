@@ -78,13 +78,24 @@ def a1_configs() -> list[tuple[str, dict]]:
 
 
 def net_r_for_variant(db_path: str, variant: str) -> list[float]:
-    """A config's per-trade net-R series, oldest exit first (read-only; canonical db untouched)."""
+    """One config's net-R series, oldest exit first (read-only; canonical DB untouched).
+
+    A registry row represents one experiment, not a blend of reruns. The historical
+    A1 convention is one run per variant; if a variant has been replayed, callers
+    must select a concrete run before seeding rather than silently aggregating it.
+    """
     with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
         rows = conn.execute(
-            "SELECT realized_R FROM hl_trade_journal WHERE variant = ? ORDER BY exit_ts_ms ASC",
+            "SELECT net_realized_R, run_id FROM hl_trade_journal "
+            "WHERE variant = ? AND net_realized_R IS NOT NULL ORDER BY exit_ts_ms ASC",
             (variant,),
         ).fetchall()
-    return [float(value) for (value,) in rows if value is not None]
+    run_ids = {run_id for _, run_id in rows}
+    if len(run_ids) > 1:
+        raise ValueError(f"variant {variant!r} has multiple run_ids; seed one run explicitly")
+    if run_ids == {None}:
+        raise ValueError(f"variant {variant!r} has net R without a run_id")
+    return [float(value) for value, _ in rows if value is not None]
 
 
 def seed(
