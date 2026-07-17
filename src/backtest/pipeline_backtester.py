@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 import pandas as pd
 
@@ -276,6 +277,7 @@ class PipelineBacktester:
     # ------------------------------------------------------------------
 
     def _reset(self, strategy_id: str, db: DatabaseManager | None) -> None:
+        self._run_id = uuid4().hex
         self._adapter = StrategyAdapter(strategy_id, self._config)
         self._engine = OnlineFeatureEngine(_NullRedisOps())
         self._regime = RegimeClassifier(self._config)
@@ -410,7 +412,10 @@ class PipelineBacktester:
             # setup_id in the id keeps two strategies run under the SAME (symbol,
             # variant) from colliding on hl_trade_journal's UNIQUE(trade_id, variant)
             # — without it the second run's rows are silently dropped (INSERT OR IGNORE).
-            trade_id=f"{candle.market}-{signal.setup_id}-{self._variant}-{self._trade_seq}",
+            trade_id=(
+                f"{candle.market}-{signal.setup_id}-{self._variant}-"
+                f"{self._run_id}-{self._trade_seq}"
+            ),
             symbol=candle.market,
             side=signal.side,
             setup_id=signal.setup_id,
@@ -654,10 +659,22 @@ class PipelineBacktester:
             + pos.funding_usd
         )
         vwap_px = _blended_exit_px(pos, exit_px)
+        net_realized_r = (
+            net / (pos.r_distance * pos.initial_size)
+            if pos.r_distance > 0.0 and pos.initial_size > 0.0
+            else 0.0
+        )
         if pos.r_distance > 0:
             self._total_r += _excursion(pos.side, pos.entry_px, vwap_px) / pos.r_distance
         self._closed_count += 1
-        self._write_journal(pos, vwap_px, exit_reason, exit_ts_ms, n_exits=pos.tranches_filled + 1)
+        self._write_journal(
+            pos,
+            vwap_px,
+            exit_reason,
+            exit_ts_ms,
+            n_exits=pos.tranches_filled + 1,
+            net_realized_r=net_realized_r,
+        )
         self._record_row(
             exit_ts_ms,
             _closing_side(pos.side),
@@ -677,6 +694,7 @@ class PipelineBacktester:
         exit_ts_ms: int,
         *,
         n_exits: int = 1,
+        net_realized_r: float | None = None,
     ) -> None:
         if self._db is None:
             return
@@ -698,6 +716,8 @@ class PipelineBacktester:
             setup_id=pos.setup_id,
             variant=self._variant,
             n_exits=n_exits,
+            net_realized_R=net_realized_r,
+            run_id=self._run_id,
         )
         record_backtest_trade(self._db, closed)
 
@@ -760,6 +780,11 @@ class PipelineBacktester:
     @property
     def total_r(self) -> float:
         return self._total_r
+
+    @property
+    def run_id(self) -> str:
+        """Immutable identifier for the most recently replayed backtest run."""
+        return self._run_id
 
 
 def _excursion(side: Side, entry_px: float, mark_px: float) -> float:

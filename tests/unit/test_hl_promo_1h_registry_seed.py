@@ -25,9 +25,9 @@ from storage.database import DatabaseManager
 _JOURNAL_INSERT = (
     "INSERT INTO hl_trade_journal ("
     "trade_id, symbol, side, entry_px, exit_px, entry_ts_ms, exit_ts_ms, "
-    "time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R, mae_R, mfe_R, "
-    "exit_reason, regime, setup_id, variant, n_exits, intervened, created_at"
-    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    "time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R, net_realized_R, mae_R, mfe_R, "
+    "exit_reason, regime, setup_id, variant, run_id, n_exits, intervened, created_at"
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
 )
 
 _SEED_KWARGS = {
@@ -41,8 +41,8 @@ def _insert_trade(db, trade_id: str, variant: str, realized_r: float) -> None:
     db.execute(
         _JOURNAL_INSERT,
         (trade_id, "BTC", "long", 100.0, 110.0, 0, 60_000, 60.0,
-         10_000.0, 0.005, 1.0, realized_r, -0.2, 1.5, "stop_hit", "RANGE",
-         "hl_range_reversion", variant, 1, 0, 0.0),
+         10_000.0, 0.005, 1.0, realized_r + 10.0, realized_r, -0.2, 1.5, "stop_hit", "RANGE",
+         "hl_range_reversion", variant, "promo-run", 1, 0, 0.0),
     )
     db.commit()
 

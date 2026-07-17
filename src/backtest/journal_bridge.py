@@ -42,6 +42,8 @@ def build_closed_trade(
     setup_id: str | None,
     variant: str = DEFAULT_BACKTEST_VARIANT,
     n_exits: int = 1,
+    net_realized_R: float | None = None,
+    run_id: str | None = None,
 ) -> ClosedTrade:
     """Assemble an immutable ``ClosedTrade`` with correct R accounting.
 
@@ -71,6 +73,8 @@ def build_closed_trade(
         setup_id=setup_id,
         variant=variant,
         n_exits=n_exits,
+        net_realized_R=net_realized_R,
+        run_id=run_id,
     )
 
 

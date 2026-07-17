@@ -241,8 +241,9 @@ HYPOTHESIS_OUTCOMES_INDEXES = [
 
 # Post-trade MAE/MFE + R-multiple journal (SPEC-009 S2, S7 — Story 01). Unlike
 # hl_fills (initialized separately), this table is included in ALL_TABLES below.
-# realized_R / mae_R / mfe_R are gross; net-of-cost columns arrive in Stories 04/05
-# via HL_JOURNAL_MIGRATIONS (same (col_name, ALTER TABLE) tuple pattern as fills).
+# ``realized_R`` / ``mae_R`` / ``mfe_R`` stay gross price-space observability metrics.
+# ``net_realized_R`` is populated by the backtest harness from complete dollar accounting
+# (fees, slippage, funding) and is the only R series eligible for promotion decisions.
 HL_TRADE_JOURNAL_TABLE = """
 CREATE TABLE IF NOT EXISTS hl_trade_journal (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,12 +259,14 @@ CREATE TABLE IF NOT EXISTS hl_trade_journal (
     risk_pct          REAL NOT NULL,
     r_unit            REAL NOT NULL,
     realized_R        REAL NOT NULL,
+    net_realized_R    REAL,
     mae_R             REAL NOT NULL,
     mfe_R             REAL NOT NULL,
     exit_reason       TEXT NOT NULL,
     regime            TEXT,
     setup_id          TEXT,
     variant           TEXT NOT NULL DEFAULT 'live',
+    run_id            TEXT,
     n_exits           INTEGER NOT NULL DEFAULT 1,
     intervened        INTEGER NOT NULL DEFAULT 0,
     created_at        REAL NOT NULL,
@@ -286,6 +289,8 @@ HL_JOURNAL_MIGRATIONS: list[tuple[str, str]] = [
     ("variant", "ALTER TABLE hl_trade_journal ADD COLUMN variant TEXT NOT NULL DEFAULT 'live'"),
     ("n_exits", "ALTER TABLE hl_trade_journal ADD COLUMN n_exits INTEGER NOT NULL DEFAULT 1"),
     ("intervened", "ALTER TABLE hl_trade_journal ADD COLUMN intervened INTEGER NOT NULL DEFAULT 0"),
+    ("net_realized_R", "ALTER TABLE hl_trade_journal ADD COLUMN net_realized_R REAL"),
+    ("run_id", "ALTER TABLE hl_trade_journal ADD COLUMN run_id TEXT"),
 ]
 
 ALL_TABLES = [

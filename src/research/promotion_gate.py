@@ -80,6 +80,7 @@ class PromotionGateReport:
     ruin_fraction: float | None
     reasons: dict = field(default_factory=dict)  # per-check failure reasons / flags
     variant: str = ""
+    run_id: str = ""
     n_trades: int = 0
     n_trials: int = 0
     cost_bps: float = COST_BPS
@@ -102,6 +103,7 @@ class PromotionGateReport:
             "ruin_fraction": self.ruin_fraction,
             "reasons": dict(self.reasons),
             "variant": self.variant,
+            "run_id": self.run_id,
             "n_trades": self.n_trades,
             "n_trials": self.n_trials,
             "cost_bps": self.cost_bps,
@@ -114,7 +116,8 @@ class PromotionGateReport:
     def render(self) -> str:
         """Human-readable §5 gate block (the VetoReport summary pattern)."""
         lines = [
-            f"§5 promotion gate  variant={self.variant or '?'}  trades={self.n_trades}  "
+            f"§5 promotion gate  variant={self.variant or '?'} run_id={self.run_id or '?'} "
+            f"trades={self.n_trades}  "
             f"N(trials)={self.n_trials}  cost={self.cost_bps:g} bps  interval={self.bar_interval}",
             f"  [{_tag(self.dsr_pass)}] DSR   confidence={_pct(self.dsr_confidence)} "
             f"(need ≥{DSR_CONFIDENCE:.0%})  sr/trade={_num(self.per_trade_sharpe)}  "
@@ -139,6 +142,7 @@ def evaluate_gate(
     mc_paths: int = DEFAULT_MC_PATHS,
     mc_seed: int = DEFAULT_MC_SEED,
     variant: str = "",
+    run_id: str = "",
 ) -> PromotionGateReport:
     """Compute the three §5 checks over a net-of-fee per-trade R series.
 
@@ -163,6 +167,7 @@ def evaluate_gate(
         ruin_fraction=ruin,
         reasons=reasons,
         variant=variant,
+        run_id=run_id,
         n_trades=len(net_r),
         n_trials=n_trials,
         bar_interval=bar_interval,
