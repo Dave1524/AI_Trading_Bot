@@ -274,6 +274,15 @@ CREATE TABLE IF NOT EXISTS hl_trade_journal (
 );
 """
 
+# NOTE: `idx_hl_journal_run_id` (BACKTEST_RUNS_INDEXES, below) looks like it belongs
+# in this list — it targets hl_trade_journal too — but it CANNOT be moved here.
+# `hl_fills_repo.initialize_journal` creates these indexes BEFORE running
+# HL_JOURNAL_MIGRATIONS (see hl_fills_repo.py:39-41), and `run_id` reaches a legacy
+# (pre-P0) hl_trade_journal ONLY via that migration's ALTER TABLE. Moving the index
+# here raises `OperationalError: no such column: run_id` on any legacy DB. This
+# placement is odd but load-bearing — don't "tidy" it without first fixing
+# hl_fills_repo's index-before-migration ordering (tracked separately, out of scope
+# for this table).
 HL_TRADE_JOURNAL_INDEXES: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_hl_journal_exit_ts ON hl_trade_journal(exit_ts_ms);",
     "CREATE INDEX IF NOT EXISTS idx_hl_journal_symbol ON hl_trade_journal(symbol);",
@@ -395,6 +404,65 @@ HL_FILLS_MIGRATIONS: list[tuple[str, str]] = [
     ("crossed", "ALTER TABLE hl_fills ADD COLUMN crossed INTEGER"),
     ("liquidity_role", "ALTER TABLE hl_fills ADD COLUMN liquidity_role TEXT"),
     ("raw_payload_json", "ALTER TABLE hl_fills ADD COLUMN raw_payload_json TEXT"),
+]
+
+# Backtest-run provenance/state-machine table (HL PR-25 slice 1, P2). Deliberately
+# kept OUT of ALL_TABLES/ALL_INDEXES — mirrors the HL_FILLS_TABLE pattern above
+# ("Unlike hl_fills (initialized separately), [hl_trade_journal] is included in
+# ALL_TABLES"): DatabaseManager._run_migrations never runs HL migrations, so this
+# table is initialized by storage.backtest_run_repo.initialize_backtest_runs()
+# instead, called from PipelineBacktester._reset() when a db is supplied.
+#
+# EVERY column ships in this base CREATE TABLE and there is deliberately NO
+# migrations list for this table — that designs out the index-before-migration
+# ordering class of bug entirely (a REAL, dormant instance of that class exists in
+# hl_fills_repo.initialize_journal, which creates indexes before running its
+# ALTER-TABLE migrations; it is tracked as its own separate task, out of scope here).
+#
+# This table is UNRELATED to storage.run_store.RunStore's own "runs" table (a
+# different subsystem — the exit-engine validator's decision ledger, in its own
+# SQLite file, keyed by autoincrement int). Never conflate the two: backtest_runs
+# lives in the SAME SQLite file as hl_trade_journal (so a single connection can
+# reconcile expected vs persisted trade counts) and is keyed by the uuid4-hex
+# ``run_id`` P0 already embeds in every ``trade_id``.
+BACKTEST_RUNS_TABLE = """
+CREATE TABLE IF NOT EXISTS backtest_runs (
+    run_id                  TEXT PRIMARY KEY,
+    status                  TEXT NOT NULL CHECK (status IN ('running','completed','failed')),
+    strategy_id             TEXT NOT NULL,
+    variant                 TEXT NOT NULL,
+    source                  TEXT NOT NULL,
+    source_params_json      TEXT NOT NULL,
+    config_json             TEXT NOT NULL,
+    config_sha256           TEXT NOT NULL,
+    event_digest            TEXT,
+    event_count             INTEGER,
+    code_revision           TEXT NOT NULL,
+    execution_model_version TEXT NOT NULL,
+    started_at              REAL NOT NULL,
+    finished_at             REAL,
+    expected_trade_count    INTEGER,
+    persisted_trade_count   INTEGER,
+    assumption_flags_json   TEXT NOT NULL DEFAULT '{}',
+    error_summary           TEXT
+);
+"""
+
+BACKTEST_RUNS_INDEXES: list[str] = [
+    "CREATE INDEX IF NOT EXISTS idx_backtest_runs_status_started ON backtest_runs(status, started_at);",
+    "CREATE INDEX IF NOT EXISTS idx_backtest_runs_strategy_variant ON backtest_runs(strategy_id, variant);",
+    # Targets hl_trade_journal, not backtest_runs. This is NOT safe merely because
+    # `run_id` appears in HL_TRADE_JOURNAL_TABLE's base CREATE TABLE — on a LEGACY
+    # (pre-P0) database, `CREATE TABLE IF NOT EXISTS` is a no-op against the
+    # already-existing table, so `run_id` only exists there because it is ALSO one
+    # of the ALTER TABLE statements in HL_JOURNAL_MIGRATIONS (below). The real,
+    # load-bearing invariant is CALLER ORDERING: `initialize_backtest_runs` must run
+    # AFTER `hl_fills_repo.initialize_journal` has already run its migrations —
+    # which PipelineBacktester._reset() guarantees (hl_fills_repo.initialize_journal,
+    # then backtest_run_repo.initialize_backtest_runs). Move this index earlier or
+    # call it out of that order and it raises `OperationalError: no such column:
+    # run_id` on any legacy DB.
+    "CREATE INDEX IF NOT EXISTS idx_hl_journal_run_id ON hl_trade_journal(run_id);",
 ]
 
 # ── Migrations (idempotent ALTER TABLE statements) ──────────────────
