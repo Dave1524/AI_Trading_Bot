@@ -3,11 +3,12 @@
 Research-only (§9). Lives under ``src/research/`` — NOT ``scripts/`` — because the
 isolation test forbids ``scripts/`` from importing ``research``. Consumes a completed
 run's output AS DATA: the ``hl_trade_journal`` net-R series selected by ``--variant``
-(``realized_R`` is net-of-fee by construction) plus the §7 experiment-registry ledger
+(``net_realized_R`` is net-of-fee by construction) plus the §7 experiment-registry ledger
 that supplies the honest DSR deflation inputs::
 
     PYTHONPATH=src python -m research.evaluate_promotion_gate \\
         --db data/research/backtest.db --variant bt_hl_ewmac \\
+        --run-id <printed-by-run_backtest> \\
         --registry data/research/experiments.jsonl --bar-interval 1d \\
         [--mean-bars-held H] [--out data/research/gate_report.json]
 
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     ledger_rows = experiment_registry.read(args.registry)
     report = evaluate_gate(
-        _net_r_series(args.db, args.variant),
+        _net_r_series(args.db, args.variant, run_id=args.run_id),
         n_trials=experiment_registry.n_trials(ledger_rows),
         trial_sharpes=experiment_registry.trial_sharpes(ledger_rows),
         bar_interval=args.bar_interval,
@@ -49,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         mc_paths=args.mc_paths,
         mc_seed=args.seed,
         variant=args.variant,
+        run_id=args.run_id,
     )
     if args.out:
         _write_report(args.out, report)
@@ -62,6 +64,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--db", required=True, help="SQLite db holding hl_trade_journal")
     parser.add_argument("--variant", required=True, help="journal variant tag (e.g. bt_hl_ewmac)")
+    parser.add_argument("--run-id", required=True, help="immutable backtest run identifier")
     parser.add_argument("--registry", required=True, help="§7 experiment-registry JSONL ledger")
     parser.add_argument("--bar-interval", required=True, help="strategy bar cadence (e.g. 1d)")
     parser.add_argument("--mean-bars-held", type=float, default=None,
@@ -74,12 +77,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _net_r_series(db_path: str, variant: str) -> list[float]:
-    """The run's per-trade net-R series, oldest exit first (read-only connection)."""
+def _net_r_series(db_path: str, variant: str, *, run_id: str) -> list[float]:
+    """One immutable run's net-R series, oldest exit first (read-only connection)."""
     with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
         rows = conn.execute(
-            "SELECT realized_R FROM hl_trade_journal WHERE variant = ? ORDER BY exit_ts_ms ASC",
-            (variant,),
+            "SELECT net_realized_R FROM hl_trade_journal "
+            "WHERE variant = ? AND run_id = ? AND net_realized_R IS NOT NULL "
+            "ORDER BY exit_ts_ms ASC",
+            (variant, run_id),
         ).fetchall()
     return [float(value) for (value,) in rows if value is not None]
 

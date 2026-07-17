@@ -89,6 +89,13 @@ class ClosedTrade:
     variant: str = "live"       # "live" | "shadow_trail"
     n_exits: int = 1            # tranche fills + final close (shadow always 1)
     intervened: bool = False    # operator override poisoned this pair
+    # Backtest-only at first: net PnL divided by actual initial dollar risk.
+    # ``realized_R`` deliberately remains the gross price excursion used by the
+    # live journal and MAE/MFE analysis.
+    net_realized_R: float | None = None
+    # Replay-only provenance. Live/shadow journal rows deliberately leave this
+    # unset; promotion may only consume a concrete backtest run.
+    run_id: str | None = None
 
 
 def _excursion(side: Side, entry_px: float, mark_px: float) -> float:

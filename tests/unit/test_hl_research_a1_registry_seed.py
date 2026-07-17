@@ -36,9 +36,10 @@ CREATE TABLE hl_trade_journal (
     entry_px REAL NOT NULL, exit_px REAL NOT NULL,
     entry_ts_ms INTEGER NOT NULL, exit_ts_ms INTEGER NOT NULL,
     time_in_trade_sec REAL NOT NULL, capital_usd REAL NOT NULL, risk_pct REAL NOT NULL,
-    r_unit REAL NOT NULL, realized_R REAL NOT NULL, mae_R REAL NOT NULL, mfe_R REAL NOT NULL,
+    r_unit REAL NOT NULL, realized_R REAL NOT NULL, net_realized_R REAL,
+    mae_R REAL NOT NULL, mfe_R REAL NOT NULL,
     exit_reason TEXT NOT NULL, regime TEXT, setup_id TEXT,
-    variant TEXT NOT NULL DEFAULT 'live', n_exits INTEGER NOT NULL DEFAULT 1,
+    variant TEXT NOT NULL DEFAULT 'live', run_id TEXT, n_exits INTEGER NOT NULL DEFAULT 1,
     intervened INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
     UNIQUE(trade_id, variant)
 );
@@ -65,12 +66,12 @@ def _make_journal(path: Path, variant_r: dict[str, list[float]]) -> None:
             conn.execute(
                 "INSERT INTO hl_trade_journal (trade_id, symbol, side, entry_px, exit_px, "
                 "entry_ts_ms, exit_ts_ms, time_in_trade_sec, capital_usd, risk_pct, r_unit, "
-                "realized_R, mae_R, mfe_R, exit_reason, variant, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "realized_R, net_realized_R, mae_R, mfe_R, exit_reason, variant, run_id, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     f"{variant}-{i}", "BTC", "LONG", 100.0, 101.0,
                     1000 + i, 2000 + i * 10, 60.0, 1000.0, 0.005, 1.0,
-                    r, -1.0, 1.0, "target", variant, 0.0,
+                    r + 10.0, r, -1.0, 1.0, "target", variant, f"{variant}-run", 0.0,
                 ),
             )
     conn.commit()
@@ -129,6 +130,18 @@ def test_hl_a1_net_r_reads_series_ordered(journal: Path) -> None:
         "bt_hl_range_reversion_btc"
     ]
     assert net_r_for_variant(str(journal), "bt_hl_ewmac_btc") == []  # 0-trade config absent
+
+
+def test_hl_a1_net_r_rejects_multiple_runs_for_one_variant(journal: Path) -> None:
+    with sqlite3.connect(journal) as conn:
+        conn.execute(
+            "UPDATE hl_trade_journal SET run_id = 'later-run' "
+            "WHERE id = (SELECT MIN(id) FROM hl_trade_journal "
+            "WHERE variant = 'bt_hl_range_reversion_btc')"
+        )
+
+    with pytest.raises(ValueError, match="multiple run_ids"):
+        net_r_for_variant(str(journal), "bt_hl_range_reversion_btc")
 
 
 # --- seed --------------------------------------------------------------------------

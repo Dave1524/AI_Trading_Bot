@@ -163,7 +163,7 @@ def _print_summary(
     print(
         f"Backtest {args.strategy} on {args.symbols} {interval} ({args.source}, "
         f"gates {gates}, exit_style={args.exit_style}) "
-        f"[{args.start} → {args.end}] variant={variant}\n"
+        f"[{args.start} → {args.end}] variant={variant} run_id={backtester.run_id}\n"
         f"  cost:        {fee_bps:.2f} fee + {slippage_bps:.2f} slip bps/leg "
         f"→ {round_trip_bps:.1f} bps round trip\n"
         f"  trades:      {backtester.closed_trades}\n"
