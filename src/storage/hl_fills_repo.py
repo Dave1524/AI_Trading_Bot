@@ -23,22 +23,32 @@ logger = logging.getLogger(__name__)
 
 
 def initialize(db: DatabaseManager) -> None:
-    """Create the HL persistence tables idempotently; safe to call on every startup."""
+    """Create the HL persistence tables idempotently; safe to call on every startup.
+
+    Order is load-bearing: indexes run last so one may target a migration-only column.
+    On a pre-existing DB the CREATE TABLE is a no-op, so such a column exists only once
+    its migration has run.  Mirrors DatabaseManager.initialize.
+    """
     db.execute(HL_FILLS_TABLE)
+    _run_hl_fills_migrations(db)
     for idx in HL_FILLS_INDEXES:
         db.execute(idx)
-    _run_hl_fills_migrations(db)
     db.commit()
     initialize_journal(db)
 
 
 def initialize_journal(db: DatabaseManager) -> None:
-    """Create hl_trade_journal table + indexes idempotently; runs migrations; commits."""
+    """Create hl_trade_journal idempotently; rebuilds, migrates, indexes; commits.
+
+    The rebuild must precede the migrations: it detects the legacy schema by the absence
+    of ``variant``, which HL_JOURNAL_MIGRATIONS itself adds — migrating first would
+    strand the table on the legacy UNIQUE(trade_id).  Indexes run last, per ``initialize``.
+    """
     db.execute(HL_TRADE_JOURNAL_TABLE)
-    _rebuild_hl_journal_if_needed(db)  # must precede index creation (rebuilds table)
+    _rebuild_hl_journal_if_needed(db)
+    _run_hl_journal_migrations(db)
     for idx in HL_TRADE_JOURNAL_INDEXES:
         db.execute(idx)
-    _run_hl_journal_migrations(db)
     db.commit()
 
 
