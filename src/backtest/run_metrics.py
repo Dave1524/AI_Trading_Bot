@@ -24,9 +24,9 @@ exact field checked by each branch below.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
 
 from backtest.run_manifest import BacktestRunError, RunNotCompletedError
+from backtest.run_metrics_types import BacktestRunMetrics
 from storage import backtest_run_repo
 from storage.database import DatabaseManager
 
@@ -43,37 +43,6 @@ _NO_SUCH_BACKTEST_RUNS_TABLE = "no such table: backtest_runs"
 
 class RunMetricsError(BacktestRunError):
     """A completed-run read failed an eligibility check (see refusal table)."""
-
-
-@dataclass(frozen=True)
-class BacktestRunMetrics:
-    """One completed run's metrics, read back from its manifest + journal rows.
-
-    ``net_r`` is THE promotion series (net_realized_R, canonical chronological
-    order — ``exit_ts_ms ASC, id ASC``, B2). ``gross_r`` is the SAME order's
-    ``realized_R`` column — observational only, never eligible for promotion
-    (framing correction #1: it is the one truly-gross field in this codebase).
-    ``net_pnl_usd`` is the dollar-space Σ of the same rows' ``net_pnl_usd``
-    column (0.0 for a legit zero-trade run, B5). ``capital_usd`` /
-    ``final_equity_usd`` are None iff ``n_trades == 0`` — there is deliberately
-    no division anywhere in this service (B5).
-    """
-
-    run_id: str
-    variant: str
-    strategy_id: str
-    code_revision: str
-    provenance_clean: bool
-    execution_model_version: str
-    config_sha256: str
-    n_trades: int
-    net_r: tuple[float, ...]
-    gross_r: tuple[float, ...]
-    net_pnl_usd: float
-    capital_usd: float | None
-    final_equity_usd: float | None
-    first_exit_ts_ms: int | None
-    last_exit_ts_ms: int | None
 
 
 def load_completed_run_metrics(

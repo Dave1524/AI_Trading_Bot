@@ -1,8 +1,10 @@
 """§5 promotion gate as computed booleans — RESEARCH-001 DEV-C (DSR · PF · MC ruin).
 
-Research-only (§9): the only path out of ``bt_*``. Pure computation — consumes a
-completed run's per-trade net-R series plus the §7 experiment-registry reader outputs
-(never DB handles); the CLI (``research.evaluate_promotion_gate``) adapts storage.
+Research-only (§9): the only path out of ``bt_*``. Pure computation — consumes ONE
+completed run's :class:`~backtest.run_metrics_types.BacktestRunMetrics` (a value, never
+a DB handle) plus the §7 experiment-registry reader outputs; the CLI
+(``research.evaluate_promotion_gate``) adapts storage. The typed argument is the
+structural half of B4: an ad hoc net-R series cannot reach the gate at all.
 Thresholds are the LOCKED §5/§8 constants (cited, not re-derived): DSR confidence 95%,
 PF floor 1.5 (raised from 1.3, 2026-06-26), ruin ε = 1% of breaching the 5% DD breaker,
 cost basis 12 bps (the series is net-of-fee by construction — stated, not re-deducted).
@@ -34,6 +36,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from statistics import variance
 
+from backtest.run_metrics_types import BacktestRunMetrics
 from research.deflated_sharpe import (
     expected_max_sharpe,
     probabilistic_sharpe_ratio,
@@ -132,7 +135,7 @@ class PromotionGateReport:
 
 
 def evaluate_gate(
-    net_r: Sequence[float],
+    metrics: BacktestRunMetrics,
     *,
     n_trials: int,
     trial_sharpes: Sequence[float],
@@ -141,21 +144,40 @@ def evaluate_gate(
     risk_per_trade_pct: float = DEFAULT_RISK_PER_TRADE_PCT,
     mc_paths: int = DEFAULT_MC_PATHS,
     mc_seed: int = DEFAULT_MC_SEED,
-    variant: str = "",
-    run_id: str = "",
 ) -> PromotionGateReport:
-    """Compute the three §5 checks over a net-of-fee per-trade R series.
+    """Compute the three §5 checks over ONE completed run's net-of-fee R series.
 
-    ``net_r`` (feeding both the DSR check and ``_pf_check`` below) MUST be ONE
-    completed run's series from ``backtest.run_metrics.load_completed_run_metrics``
-    (HL PR-25 slice 2 / P3) — never an ad hoc ``net_realized_R IS NOT NULL`` scan,
-    which silently shrinks the series instead of refusing an ineligible run. This
-    function stays a pure computation (no DB); ``research.evaluate_promotion_gate``
-    is the caller that does the run_metrics read.
+    Takes the run's :class:`BacktestRunMetrics` — NOT a bare sequence — because a
+    docstring asking for the right series is advisory and this is the one place
+    where the wrong series produces a plausible-looking promotion verdict. The
+    only honest producer is ``backtest.run_metrics.load_completed_run_metrics``
+    (HL PR-25 slice 2 / P3), whose refusal-first checks kill the ad hoc
+    ``net_realized_R IS NOT NULL`` scan that silently SHRANK the series instead of
+    refusing an ineligible run (B4). Passing a raw list now fails on shape, at the
+    boundary — see ``test_hl_gate_refuses_a_bare_series_at_the_boundary``.
+
+    ``variant`` / ``run_id`` are read OFF the metrics rather than accepted as
+    caller-supplied strings: provenance is now a consequence of the run that was
+    loaded, not a label the caller attaches to it.
+
+    Still a pure computation — it consumes the metrics VALUE, never a DB handle;
+    ``research.evaluate_promotion_gate`` is the caller that does the read. The
+    type lives in the leaf module ``backtest.run_metrics_types`` so this import
+    does not drag ``sqlite3``/``storage`` in behind it.
 
     ``n_trials`` / ``trial_sharpes`` MUST come from the §7 experiment-registry reader —
     an absent/empty registry fail-closes the DSR check rather than passing un-deflated.
     """
+    if not isinstance(metrics, BacktestRunMetrics):
+        raise TypeError(
+            "evaluate_gate requires a BacktestRunMetrics from "
+            "backtest.run_metrics.load_completed_run_metrics, not "
+            f"{type(metrics).__name__} — a bare series has no verified run "
+            "provenance (HL PR-25 slice 3; the B4 shrinkage class)"
+        )
+    net_r = metrics.net_r
+    variant = metrics.variant
+    run_id = metrics.run_id
     reasons: dict = {}
     dsr_pass, confidence, sr, benchmark = _dsr_check(
         net_r, n_trials, trial_sharpes, bar_interval, mean_bars_held, reasons
