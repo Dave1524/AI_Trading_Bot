@@ -107,12 +107,18 @@ def test_print_summary_relabels_total_r_and_reconciles(
 
 
 def test_print_summary_shows_dirty_line_for_unclean_revision(
-    journal_db: DatabaseManager, capsys
+    journal_db: DatabaseManager, capsys, monkeypatch
 ) -> None:
-    """This worktree has uncommitted changes for the whole duration of this task,
-    so ``code_revision()`` genuinely resolves to a ``-dirty`` sha here — a real,
-    not synthetic, exercise of the B-DIRTY warning line (run_backtest.py passes
-    ``require_clean_revision=False`` and warns instead of refusing)."""
+    """B-DIRTY warning line: run_backtest.py passes ``require_clean_revision=False``
+    and warns instead of refusing.
+
+    The revision is pinned via ``HL_CODE_REVISION`` rather than relying on the
+    worktree being dirty. An earlier version of this test depended on real
+    ``git status`` output, which made it pass only while the tree had uncommitted
+    changes — green during development, red on any clean checkout, and (worse)
+    green again under any source mutation, since mutating dirties the tree.
+    A test whose result depends on VCS state cannot pin behaviour."""
+    monkeypatch.setenv("HL_CODE_REVISION", "deadbee-dirty")
     config = {**default_backtest_config(), "vol_atr_percentile": 101.0, "slippage_bps": 5.0}
     bt = PipelineBacktester(config=config, capital_usd=10_000.0, variant="bt_yahoo")
     result = bt.run("hl_v_reversal", _StaticSource(_v_shape_candles()), db=journal_db)
@@ -121,6 +127,23 @@ def test_print_summary_shows_dirty_line_for_unclean_revision(
 
     out = capsys.readouterr().out
     assert "DIRTY, not promotable" in out
+
+
+def test_print_summary_omits_dirty_line_for_clean_revision(
+    journal_db: DatabaseManager, capsys, monkeypatch
+) -> None:
+    """The negative half — without it, unconditionally printing the DIRTY banner
+    on every run would pass the positive test above while making the warning
+    meaningless."""
+    monkeypatch.setenv("HL_CODE_REVISION", "deadbee")
+    config = {**default_backtest_config(), "vol_atr_percentile": 101.0, "slippage_bps": 5.0}
+    bt = PipelineBacktester(config=config, capital_usd=10_000.0, variant="bt_yahoo")
+    result = bt.run("hl_v_reversal", _StaticSource(_v_shape_candles()), db=journal_db)
+
+    rb_mod._print_summary(_args(), "1d", "bt_yahoo", bt, result, journal_db)
+
+    out = capsys.readouterr().out
+    assert "DIRTY, not promotable" not in out
 
 
 def test_print_summary_raises_on_reconciliation_mismatch(

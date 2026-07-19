@@ -21,6 +21,7 @@ from backtest.journal_bridge import record_backtest_trade
 from backtest.run_manifest import BacktestRunManifest, BacktestSourceProvenance
 from backtest.run_manifest import config_hash as bt_config_hash
 from exits.trade_journal import ClosedTrade
+from backtest.run_metrics import RunMetricsError
 from research.promo_1h_registry_seed import (
     PROMO_CONFIG_COUNT,
     promo_configs,
@@ -36,7 +37,12 @@ _SEED_KWARGS = {
 }
 
 
-def _seed_completed_run(db: DatabaseManager, variant: str, realized_rs: list[float]) -> None:
+def _seed_completed_run(
+    db: DatabaseManager,
+    variant: str,
+    realized_rs: list[float],
+    code_revision: str = "abc1234",
+) -> None:
     """A REAL completed backtest_runs manifest + its journal rows for one variant
     (0 trades is a legit completed run, B5 — used for 3 of the 4 promo configs)."""
     run_id = f"{variant}-run"
@@ -47,7 +53,7 @@ def _seed_completed_run(db: DatabaseManager, variant: str, realized_rs: list[flo
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
         config={},
         config_sha256=bt_config_hash({}),
-        code_revision="abc1234",
+        code_revision=code_revision,
         execution_model_version="ohlc-threshold-v0",
         started_at=1_000.0,
     )
@@ -182,3 +188,29 @@ class TestResearchIsolation:
             if m.split(".")[0] in {"agents", "executor"} or "run_hl" in m
         ]
         assert not offenders, f"seeder must stay research-only: {offenders}"
+
+
+def test_promo_1h_seed_refuses_a_dirty_revision(tmp_path: Path) -> None:
+    """B-DIRTY at THIS seeder's own call site.
+
+    The refusal itself lives in the shared ``run_metrics`` default
+    (``require_clean_revision=True``) and is mutation-proven via the A1 seeder,
+    but delegation is not a tested property: this seeder could later grow its own
+    ``require_clean_revision=False`` and every A1 test would stay green while a
+    dirty revision entered the append-only registry through here.
+    """
+    registry = tmp_path / "experiments.jsonl"
+    db_path = str(tmp_path / "dirty_promo.db")
+    db = DatabaseManager(db_path)
+    hl_fills_repo.initialize_journal(db)
+    backtest_run_repo.initialize_backtest_runs(db)
+    for variant, _ in promo_configs():
+        realized_rs = [1.0, -1.0, 2.0] if variant == "bt_1h_promo_btc_12" else []
+        revision = "abc1234-dirty" if variant == "bt_1h_promo_btc_12" else "abc1234"
+        _seed_completed_run(db, variant, realized_rs, code_revision=revision)
+    db.close()
+
+    with pytest.raises(RunMetricsError, match="dirty"):
+        seed(db_path, registry, **_SEED_KWARGS)
+
+    assert not registry.exists()  # refused BEFORE any row was appended

@@ -11,10 +11,14 @@ from __future__ import annotations
 import pytest
 
 from backtest import reports
-from backtest.pipeline_backtester import PipelineBacktester, default_backtest_config
+from backtest.pipeline_backtester import (
+    PipelineBacktester,
+    _OpenPosition,
+    default_backtest_config,
+)
 from backtest.run_manifest import BacktestRunError, code_revision, config_hash
 from domain.events import Candle
-from domain.types import Timeframe
+from domain.types import Side, Timeframe
 from storage import backtest_run_repo, hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 
@@ -440,12 +444,16 @@ def test_journal_net_pnl_usd_is_the_close_net(journal_db: DatabaseManager) -> No
     whenever ``r_distance <= 0``, B8) and NOT the gross excursion.
 
     Kills: writing gross dollars into the column; writing the R-ratio into the
-    dollar column; re-deriving dollars from ``net_realized_R * r_unit *
-    initial_size`` (that identity holds here by construction when
-    ``r_distance > 0``, so this assertion alone would not catch a re-derivation
-    bug — the THIRD assertion, an independent gross-minus-cost reconstruction
-    from entry/exit price and the config's fee+slippage bps, is what actually
-    pins the dollar-native write).
+    dollar column.
+
+    Does NOT kill re-derivation. Every assertion here holds under
+    ``net_pnl_usd = net_realized_R * r_distance * initial_size``, because with
+    ``r_distance > 0`` that expression reconstructs ``net`` EXACTLY — the ratio
+    was itself derived from ``net`` moments earlier, so the round-trip is
+    lossless and the mutated value is numerically identical to the true one. No
+    assertion over a correct value can detect it. The re-derivation bug is only
+    observable where the round-trip breaks, i.e. ``r_distance <= 0``:
+    ``test_net_pnl_usd_survives_zero_r_distance`` below is what pins it.
     """
     config = _fee_bearing_config()
     bt = PipelineBacktester(config=config, capital_usd=10_000.0)
@@ -471,3 +479,61 @@ def test_journal_net_pnl_usd_is_the_close_net(journal_db: DatabaseManager) -> No
     slip_frac = float(config["slippage_bps"]) / 10_000.0
     total_cost = (row["entry_px"] + row["exit_px"]) * size * (fee_frac + slip_frac)
     assert gross - row["net_pnl_usd"] == pytest.approx(total_cost, abs=1e-6, rel=0)
+
+
+def test_net_pnl_usd_survives_zero_r_distance(journal_db: DatabaseManager) -> None:
+    """B8: ``r_distance <= 0`` forces ``net_realized_R = 0.0`` while the dollar net
+    stays genuinely nonzero — the one place the two net columns legitimately
+    disagree, and the only place a re-derivation bug is observable.
+
+    Kills: ``net_pnl_usd = net_realized_R * r_distance * initial_size``. Under
+    that mutation the dollar column silently zeroes here while the trade really
+    did lose money, which is precisely the corruption B8 says must stay
+    DETECTABLE (``net_pnl_usd != 0 AND net_realized_R = 0.0``).
+
+    Injects the position directly: ``r_distance`` comes from the stop plan's
+    ``stop_distance``, which no registered strategy can be coaxed into emitting
+    as zero, so there is no end-to-end route to this branch.
+    """
+    config = _fee_bearing_config()
+    fee_frac = float(config["taker_fee_bps"]) / 10_000.0
+    slip_frac = float(config["slippage_bps"]) / 10_000.0
+    entry_px, exit_px, size = 100.0, 110.0, 1.0
+
+    bt = PipelineBacktester(config=config, capital_usd=10_000.0)
+    bt._reset("hl_v_reversal", journal_db)
+    bt._pos = _OpenPosition(
+        trade_id=f"BTC-degenerate-{bt._variant}-0",
+        symbol="BTC",
+        side=Side.LONG,
+        setup_id="hl_v_reversal",
+        entry_px=entry_px,
+        entry_ts_ms=BASE_TS,
+        size=size,
+        initial_stop_px=entry_px,
+        r_distance=0.0,
+        stop_px=entry_px,
+        stop_reason="degenerate",
+        target_px=None,
+        regime="ranging",
+        risk_pct=0.3,
+        entry_fee=entry_px * size * fee_frac,
+        entry_slippage=entry_px * size * slip_frac,
+        breakeven_enabled=False,
+        breakeven_at_r=0.0,
+        trail=None,
+        initial_size=size,
+    )
+    bt._close(exit_px, "end_of_data", BASE_TS + 60_000)
+
+    rows = journal_repo.get_journal_entries(journal_db)
+    assert len(rows) == 1
+    row = rows[0]
+
+    expected_net = (
+        (exit_px - entry_px) * size
+        - (entry_px + exit_px) * size * (fee_frac + slip_frac)
+    )
+    assert expected_net != 0.0
+    assert row["net_realized_R"] == 0.0
+    assert row["net_pnl_usd"] == pytest.approx(expected_net, abs=1e-9, rel=0)

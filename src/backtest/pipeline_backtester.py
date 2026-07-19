@@ -779,6 +779,12 @@ class PipelineBacktester:
             exit_ts_ms,
             n_exits=pos.tranches_filled + 1,
             net_realized_r=net_realized_r,
+            # Dollar-native on purpose (B8). Do NOT "simplify" this to
+            # net_realized_r * r_distance * initial_size: that round-trip is exact
+            # while r_distance > 0 — so every existing test would stay green — but
+            # silently zeroes the dollar column on the r_distance <= 0 branch
+            # above, where net is still genuinely nonzero.
+            # Pinned by test_net_pnl_usd_survives_zero_r_distance.
             net_pnl_usd=net,
         )
         self._record_row(

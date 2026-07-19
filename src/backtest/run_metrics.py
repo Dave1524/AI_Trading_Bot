@@ -191,16 +191,35 @@ def load_completed_run_metrics(
 def reconcile(
     metrics: BacktestRunMetrics, *, final_equity_usd: float, capital_usd: float
 ) -> None:
-    """Three-way reconciliation: this service's DB-side Σnet_pnl_usd against an
-    INDEPENDENT (simulator) equity delta.
+    """Reconcile this service's DB-side Σnet_pnl_usd against the simulator's
+    equity delta. Pure — no DB, no I/O.
 
-    Pure — no DB, no I/O. The vacuous-tautology trap (framing correction #3):
+    WHAT THIS PROVES: sink-wiring consistency. The two legs reach the number by
+    genuinely different routes — ``_realized_net`` accumulates incrementally
+    across open/tranche/close, while each row's ``net_pnl_usd`` is one
+    whole-trade expression — so this catches a leg that stops being written, is
+    written from the wrong variable, or drifts out of sync with the equity
+    curve. It is also what makes the B1 post-flush equity fix load-bearing
+    rather than cosmetic.
+
+    WHAT THIS DOES NOT PROVE: that the underlying accounting is CORRECT. Both
+    legs consume the same ``gross``/``exit_fee``/``exit_slippage``/
+    ``funding_usd`` primitives, computed once in ``_close``. A defect in a
+    shared primitive — an inflated excursion, a mis-signed funding term —
+    propagates identically into every leg and reconciles perfectly. Verified:
+    scaling ``_excursion`` by 1.5x leaves this check silent. What catches that
+    class is the independent gross-minus-cost reconstruction in
+    ``test_journal_net_pnl_usd_is_the_close_net``, which rebuilds the expected
+    dollars from raw entry/exit price and the config's bps. Treat the two as
+    complementary; neither alone is a correctness keystone.
+
+    The tautology trap (framing correction #3) is nonetheless real and avoided:
     deriving ``final_equity_usd`` FROM ``metrics.net_pnl_usd`` would make this
-    check ``x == x`` always. It only has teeth because the caller passes numbers
-    computed by a SEPARATE producer (``result.equity_curve.iloc[-1]`` from the
-    in-process simulator, ``capital_usd`` from the run's own starting capital) —
-    ``scripts/run_backtest.py`` is where the two worlds meet, so it is the one
-    caller that invokes this. Raises :class:`RunMetricsError` if
+    ``x == x``. The caller must pass a separately-produced number —
+    ``result.equity_curve.iloc[-1]`` from the in-process simulator — and
+    ``scripts/run_backtest.py`` is the one place both worlds are in scope.
+
+    Raises :class:`RunMetricsError` if
     ``|Σnet_pnl_usd - (final_equity_usd - capital_usd)| > 1e-9`` (absolute
     tolerance, no relative slack — these are dollar amounts, not fractions).
     """

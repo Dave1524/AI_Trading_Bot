@@ -536,7 +536,16 @@ def test_ambiguous_capital_usd_raises(tmp_path) -> None:
 
 def test_chronological_order_ties_break_on_id(tmp_path) -> None:
     """B2: two rows sharing the SAME exit_ts_ms must order by id (insertion/
-    realization order) — the canonical key is (exit_ts_ms ASC, id ASC)."""
+    realization order) — the canonical key is (exit_ts_ms ASC, id ASC).
+
+    Honest scope: this kills an ORDER BY reversal (id DESC), but NOT the removal
+    of the ``, id ASC`` tie-break on its own — SQLite happens to return ties in
+    rowid order for this query shape, so the assertion holds either way. Pinning
+    that would mean asserting on SQLite's internal scan order, which is not our
+    invariant to own. The tie-break stays explicit because the ordering feeds
+    ``promotion_gate._shuffle_ruin_fraction``, which shuffles in place across
+    fixed-seed paths — starting order moves the reported ruin fraction, so it
+    must not depend on an engine implementation detail."""
     db = _db(tmp_path)
     backtest_run_repo.initialize_backtest_runs(db)
     manifest = BacktestRunManifest(
