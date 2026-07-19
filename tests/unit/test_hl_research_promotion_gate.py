@@ -34,6 +34,7 @@ from research.promotion_gate import (
     RUIN_EPSILON,
     evaluate_gate,
 )
+from backtest.run_metrics_types import BacktestRunMetrics
 from research.sample_sufficiency import trades_per_year
 from storage import backtest_run_repo, hl_fills_repo
 from storage.database import DatabaseManager
@@ -43,16 +44,43 @@ _TIGHT_TRIALS = [0.4, 0.5, 0.6]           # low cross-trial variance → mild de
 _WIDE_TRIALS = [0.0, 2.0, 4.0]            # high cross-trial variance → heavy deflation
 
 
+def _metrics(net_r, *, variant="bt_test", run_id="test-run") -> BacktestRunMetrics:
+    """Mint the metrics object the gate demands, standing in for a DB read.
+
+    Every field the real service fills is filled here too — that is the point of
+    the typed boundary: a synthetic series cannot reach the gate without the
+    caller explicitly asserting the run it claims to come from.
+    """
+    series = tuple(float(r) for r in net_r)
+    return BacktestRunMetrics(
+        run_id=run_id,
+        variant=variant,
+        strategy_id="test_strategy",
+        code_revision="abc1234",
+        provenance_clean=True,
+        execution_model_version="v1",
+        config_sha256="0" * 64,
+        n_trades=len(series),
+        net_r=series,
+        gross_r=series,
+        net_pnl_usd=0.0,
+        capital_usd=10_000.0 if series else None,
+        final_equity_usd=10_000.0 if series else None,
+        first_exit_ts_ms=1 if series else None,
+        last_exit_ts_ms=len(series) if series else None,
+    )
+
+
 def _gate(net_r, *, n_trials=3, trial_sharpes=_TIGHT_TRIALS, **overrides):
     kwargs = dict(
         n_trials=n_trials,
         trial_sharpes=trial_sharpes,
         bar_interval="1d",
         mean_bars_held=1.0,
-        variant="bt_test",
     )
+    variant = overrides.pop("variant", "bt_test")
     kwargs.update(overrides)
-    return evaluate_gate(net_r, **kwargs)
+    return evaluate_gate(_metrics(net_r, variant=variant), **kwargs)
 
 
 # --- Profit Factor -----------------------------------------------------------------
@@ -192,6 +220,52 @@ def test_hl_gate_thresholds_match_locked_constants() -> None:
     assert DSR_CONFIDENCE == 0.95
     assert PF_FLOOR == 1.5
     assert RUIN_EPSILON == 0.01
+
+
+# --- Typed boundary (HL PR-25 slice 3) ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ad_hoc_series",
+    [
+        pytest.param([2.0, -1.0, 2.0, -1.0], id="list-that-would-have-passed-pf"),
+        pytest.param((2.0, -1.0, 2.0, -1.0), id="tuple"),
+        pytest.param([], id="empty-list"),
+        pytest.param(None, id="none"),
+    ],
+)
+def test_hl_gate_refuses_a_bare_series_at_the_boundary(ad_hoc_series) -> None:
+    """A bare sequence — however well-formed — cannot reach the gate.
+
+    This is the structural half of the B4 fix: slice 2 made ``run_metrics`` the
+    only honest producer of the promotion series, but a docstring cannot stop a
+    caller assembling one from an ad hoc ``net_realized_R IS NOT NULL`` scan.
+    The first case would have computed a passing PF of 2.0 — it is refused on
+    SHAPE, before any check runs, so the failure names the real defect (wrong
+    provenance) instead of surfacing as a plausible verdict.
+    """
+    with pytest.raises(TypeError, match="BacktestRunMetrics"):
+        evaluate_gate(
+            ad_hoc_series,
+            n_trials=3,
+            trial_sharpes=_TIGHT_TRIALS,
+            bar_interval="1d",
+            mean_bars_held=1.0,
+        )
+
+
+def test_hl_gate_provenance_comes_from_the_metrics_not_the_caller() -> None:
+    """run_id/variant are read off the run, so a report cannot be mislabelled."""
+    report = evaluate_gate(
+        _metrics([2.0, -1.0], variant="bt_hl_real", run_id="run-abc"),
+        n_trials=3,
+        trial_sharpes=_TIGHT_TRIALS,
+        bar_interval="1d",
+        mean_bars_held=1.0,
+    )
+
+    assert (report.variant, report.run_id) == ("bt_hl_real", "run-abc")
+    assert report.n_trades == 2
 
 
 def test_hl_gate_reader_uses_net_r_from_one_explicit_run(tmp_path) -> None:

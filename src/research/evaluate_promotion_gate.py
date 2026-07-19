@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}")
         return 1
     report = evaluate_gate(
-        metrics.net_r,
+        metrics,
         n_trials=experiment_registry.n_trials(ledger_rows),
         trial_sharpes=experiment_registry.trial_sharpes(ledger_rows),
         bar_interval=args.bar_interval,
@@ -65,8 +65,6 @@ def main(argv: list[str] | None = None) -> int:
         risk_per_trade_pct=args.risk_per_trade,
         mc_paths=args.mc_paths,
         mc_seed=args.seed,
-        variant=args.variant,
-        run_id=args.run_id,
     )
     if args.out:
         _write_report(args.out, report)
