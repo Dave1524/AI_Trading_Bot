@@ -722,8 +722,26 @@ class PipelineBacktester:
             pos.stop_reason = "runner_trail_stop"
 
     def _flush_open_position(self) -> None:
+        """Close a still-open position at data end and OVERWRITE the final
+        equity-curve point (B1, HL PR-25 slice 2).
+
+        The final ``_on_candle`` call already appended an equity point BEFORE
+        this flush ran — with the position still open, so it carries the
+        gross unrealized excursion via ``_equity()``'s ``pos is not None``
+        branch. ``_close()`` above realizes the position net-of-fee/slippage
+        into ``_realized_net`` but never touches ``_equity_points``, so
+        without this overwrite the last point stays stale (wrong by exactly
+        the un-charged exit fee+slippage). OVERWRITE, never append — tests
+        assume exactly one point per candle; guard the (untested in practice)
+        empty-list case with an append instead of an IndexError.
+        """
         if self._pos is not None:
             self._close(self._last_close, "end_of_data", self._last_ts)
+            point = (self._last_ts, self._equity(self._last_close))
+            if self._equity_points:
+                self._equity_points[-1] = point
+            else:
+                self._equity_points.append(point)
 
     def _close(self, exit_px: float, exit_reason: str, exit_ts_ms: int) -> None:
         pos = self._pos
@@ -761,6 +779,13 @@ class PipelineBacktester:
             exit_ts_ms,
             n_exits=pos.tranches_filled + 1,
             net_realized_r=net_realized_r,
+            # Dollar-native on purpose (B8). Do NOT "simplify" this to
+            # net_realized_r * r_distance * initial_size: that round-trip is exact
+            # while r_distance > 0 — so every existing test would stay green — but
+            # silently zeroes the dollar column on the r_distance <= 0 branch
+            # above, where net is still genuinely nonzero.
+            # Pinned by test_net_pnl_usd_survives_zero_r_distance.
+            net_pnl_usd=net,
         )
         self._record_row(
             exit_ts_ms,
@@ -782,6 +807,7 @@ class PipelineBacktester:
         *,
         n_exits: int = 1,
         net_realized_r: float | None = None,
+        net_pnl_usd: float | None = None,
     ) -> None:
         if self._db is None:
             return
@@ -805,6 +831,7 @@ class PipelineBacktester:
             n_exits=n_exits,
             net_realized_R=net_realized_r,
             run_id=self._run_id,
+            net_pnl_usd=net_pnl_usd,
         )
         record_backtest_trade(self._db, closed)
 
@@ -813,6 +840,21 @@ class PipelineBacktester:
     # ------------------------------------------------------------------
 
     def _equity(self, mark_px: float) -> float:
+        """capital + realized_net (+ gross unrealized leg while a position is open).
+
+        The equity curve is NET, not gross: ``_realized_net`` is debited at
+        open, per ladder tranche, and at close, net of fee/slippage/funding
+        (see ``_open_position``, ``_fill_ladder_tranche``, ``_close``).
+        ``_flush_open_position`` (B1, HL PR-25 slice 2) overwrites the final
+        point so a run ending mid-position reflects the post-close net, not a
+        stale gross-unrealized snapshot.
+
+        OUT OF SCOPE (documented, not fixed here — a different bug class):
+        this method never reads ``pos.funding_usd`` while a position is open,
+        so a held position's continuous mark-to-market under-states accrued
+        funding between bars. That is a continuous-MTM-fidelity gap, not the
+        end-of-run staleness B1 fixes — it needs its own brief.
+        """
         equity = self._capital_usd + self._realized_net
         if self._pos is not None:
             equity += _excursion(self._pos.side, self._pos.entry_px, mark_px) * self._pos.size

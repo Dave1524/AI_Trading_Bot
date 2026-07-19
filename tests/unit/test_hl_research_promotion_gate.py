@@ -3,20 +3,23 @@
 Proves the three §5 checks compute honest booleans: PF on hand-computable fixtures,
 DSR pinned to the documented primitive composition and monotone in registry inputs
 (fail-closed without a registry), and a deterministic empirical trade-shuffle ruin
-against the 5% DD breaker. The CLI turns a journal variant + ledger into the report
-without touching ``src/backtest/`` or ``scripts/``. Named ``test_hl_*`` so the
-``make test-hl`` gate collects it; all I/O under ``tmp_path``.
+against the 5% DD breaker. The CLI turns ONE completed run (looked up via the shared
+``backtest.run_metrics`` service, HL PR-25 slice 2 / P3) + the §7 ledger into the
+report. Named ``test_hl_*`` so the ``make test-hl`` gate collects it; all I/O under
+``tmp_path``.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import sqlite3
 from statistics import variance
 
 import pytest
 
+from backtest.journal_bridge import record_backtest_trade
+from backtest.run_manifest import BacktestRunManifest, BacktestSourceProvenance, config_hash
+from exits.trade_journal import ClosedTrade
 from research import evaluate_promotion_gate
 from research.deflated_sharpe import (
     expected_max_sharpe,
@@ -32,6 +35,8 @@ from research.promotion_gate import (
     evaluate_gate,
 )
 from research.sample_sufficiency import trades_per_year
+from storage import backtest_run_repo, hl_fills_repo
+from storage.database import DatabaseManager
 
 _STRONG_EDGE = [1.0, -0.4] * 100          # mean 0.3, sr ≈ 0.43/trade over n=200
 _TIGHT_TRIALS = [0.4, 0.5, 0.6]           # low cross-trial variance → mild deflation
@@ -190,44 +195,103 @@ def test_hl_gate_thresholds_match_locked_constants() -> None:
 
 
 def test_hl_gate_reader_uses_net_r_from_one_explicit_run(tmp_path) -> None:
-    """A promotion verdict must not read gross R or commingle a prior rerun."""
-    db = tmp_path / "journal.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute(
-            "CREATE TABLE hl_trade_journal "
-            "(trade_id TEXT, variant TEXT, run_id TEXT, realized_R REAL, "
-            "net_realized_R REAL, exit_ts_ms INTEGER)"
-        )
-        conn.executemany(
-            "INSERT INTO hl_trade_journal VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                ("old-1", "bt_hl_test", "old-run", 3.0, 0.2, 1),
-                ("new-1", "bt_hl_test", "new-run", 3.0, 0.8, 2),
-                ("new-2", "bt_hl_test", "new-run", 2.0, -0.4, 3),
-            ],
-        )
+    """A promotion verdict must not read gross R or commingle a prior rerun.
 
-    assert evaluate_promotion_gate._net_r_series(
-        str(db), "bt_hl_test", run_id="new-run"
-    ) == [0.8, -0.4]
+    ``old-run`` is a SEPARATE completed run under the same variant — proves
+    ``run_metrics`` (which the CLI now goes through) scopes strictly to the
+    caller's ``run_id``, never aggregating across reruns of the same variant.
+    """
+    _completed_run_db(tmp_path, [0.2], variant="bt_hl_test", run_id="old-run")
+    db = _completed_run_db(tmp_path, [0.8, -0.4], variant="bt_hl_test", run_id="new-run")
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "new-run",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d", "--mean-bars-held", "1.0",
+    ])
+
+    assert rc == 0
 
 
 # --- CLI ----------------------------------------------------------------------------
 
 
-def _journal_db(tmp_path, net_r, variant="bt_hl_test", run_id="run-1"):
-    db = tmp_path / "journal.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute(
-            "CREATE TABLE hl_trade_journal "
-            "(trade_id TEXT, variant TEXT, run_id TEXT, realized_R REAL, "
-            "net_realized_R REAL, exit_ts_ms INTEGER)"
+def _completed_run_db(
+    tmp_path,
+    net_r,
+    *,
+    variant="bt_hl_test",
+    run_id="run-1",
+    code_revision="abc1234",
+    db_name="journal.db",
+):
+    """A REAL completed run: manifest + one journal row per net-R value.
+
+    Mirrors what ``PipelineBacktester.run(..., db=db)`` leaves behind — the CLI
+    reads through ``backtest.run_metrics``, which refuses anything but a
+    genuinely completed manifest (unknown/running/failed, NULL net columns,
+    count drift, unknown/dirty ``code_revision``), so these fixtures build the
+    real ``backtest_runs`` + ``hl_trade_journal`` shape rather than a bare
+    ad hoc table.
+    """
+    db_path = tmp_path / db_name
+    db = DatabaseManager(str(db_path))
+    hl_fills_repo.initialize_journal(db)
+    backtest_run_repo.initialize_backtest_runs(db)
+    manifest = BacktestRunManifest(
+        run_id=run_id,
+        strategy_id="hl_test",
+        variant=variant,
+        provenance=BacktestSourceProvenance(source="Static", parameters={}),
+        config={},
+        config_sha256=config_hash({}),
+        code_revision=code_revision,
+        execution_model_version="ohlc-threshold-v0",
+        started_at=1_000.0,
+    )
+    backtest_run_repo.start(db, manifest)
+    for i, r in enumerate(net_r):
+        record_backtest_trade(
+            db,
+            ClosedTrade(
+                # run_id embedded (mirrors PipelineBacktester's real trade_id
+                # convention) so two runs sharing a variant never collide on
+                # UNIQUE(trade_id, variant) — a same-variant rerun dropping a
+                # row here would silently understate persisted_trade_count for
+                # THIS run, not the other one.
+                trade_id=f"{run_id}-t{i}",
+                symbol="BTC",
+                side="LONG",
+                entry_px=100.0,
+                exit_px=101.0,
+                entry_ts_ms=i,
+                exit_ts_ms=i + 1,
+                time_in_trade_sec=60.0,
+                capital_usd=10_000.0,
+                risk_pct=0.005,
+                r_unit=1.0,
+                realized_R=r + 10.0,
+                mae_R=-1.0,
+                mfe_R=1.0,
+                exit_reason="target_hit",
+                regime=None,
+                setup_id=None,
+                variant=variant,
+                run_id=run_id,
+                net_realized_R=r,
+                net_pnl_usd=r * 100.0,
+            ),
         )
-        conn.executemany(
-            "INSERT INTO hl_trade_journal VALUES (?, ?, ?, ?, ?, ?)",
-            [(f"t{i}", variant, run_id, r + 10.0, r, i) for i, r in enumerate(net_r)],
-        )
-    return db
+    backtest_run_repo.complete(
+        db,
+        run_id,
+        expected_trade_count=len(net_r),
+        persisted_trade_count=len(net_r),
+        event_digest="digest",
+        event_count=len(net_r),
+        assumption_flags={},
+    )
+    db.close()
+    return db_path
 
 
 def _ledger(tmp_path):
@@ -241,7 +305,7 @@ def _ledger(tmp_path):
 
 
 def test_hl_gate_cli_prints_and_writes_report(tmp_path, capsys) -> None:
-    db = _journal_db(tmp_path, _STRONG_EDGE)
+    db = _completed_run_db(tmp_path, _STRONG_EDGE, run_id="run-1")
     out = tmp_path / "gate.json"
 
     rc = evaluate_promotion_gate.main([
@@ -260,7 +324,7 @@ def test_hl_gate_cli_prints_and_writes_report(tmp_path, capsys) -> None:
 
 
 def test_hl_gate_cli_fails_closed_on_missing_registry(tmp_path, capsys) -> None:
-    db = _journal_db(tmp_path, _STRONG_EDGE)
+    db = _completed_run_db(tmp_path, _STRONG_EDGE, run_id="run-1")
 
     rc = evaluate_promotion_gate.main([
         "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-1",
@@ -279,3 +343,22 @@ def test_hl_gate_cli_errors_on_missing_db(tmp_path, capsys) -> None:
 
     assert rc == 1
     assert "ERROR" in capsys.readouterr().out
+
+
+def test_hl_gate_cli_errors_on_dirty_revision(tmp_path, capsys) -> None:
+    """B-DIRTY: the promotion gate (unlike run_backtest.py's summary) REFUSES an
+    unknown/dirty ``code_revision`` — nothing unidentifiable enters a promotion
+    verdict."""
+    db = _completed_run_db(
+        tmp_path, _STRONG_EDGE, run_id="run-dirty", code_revision="abc1234-dirty"
+    )
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-dirty",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d",
+    ])
+
+    assert rc == 1
+    err = capsys.readouterr().out
+    assert "ERROR" in err
+    assert "dirty" in err

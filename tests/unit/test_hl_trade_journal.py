@@ -292,3 +292,23 @@ def test_open_ignores_nonpositive_r_unit() -> None:
     journal = _journal()
     entry = journal.open("t1", "BTC", Side.LONG, _ENTRY, 0, 10_000.0, r_unit=0.0)
     assert entry.r_unit == pytest.approx(_R_UNIT)
+
+
+def test_live_close_leaves_net_pnl_usd_none() -> None:
+    """HL PR-25 slice 2: ``net_pnl_usd`` is a BACKTEST-only column. The live
+    producer must never populate it — dollar-net accounting exists only in the
+    simulator, so a live row carrying a value here would be fabricated and would
+    silently enter the promotion series as if it were measured.
+
+    Pins the real ``TradeJournal.close()`` path rather than a hand-built
+    ``ClosedTrade``, which is what makes it a live-behaviour guard: the field's
+    ``None`` default would satisfy a hand-built assertion no matter what
+    ``close()`` did.
+    """
+    journal = _journal()
+    journal.open("t1", "BTC", Side.LONG, entry_px=_ENTRY, entry_ts_ms=0, capital_usd=10_000.0)
+    closed = journal.close("t1", exit_px=_ENTRY + _R_UNIT, exit_ts_ms=1_000, exit_reason="target")
+
+    assert isinstance(closed, ClosedTrade)
+    assert closed.net_pnl_usd is None
+    assert closed.variant == "live"

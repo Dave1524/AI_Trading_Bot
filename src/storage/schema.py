@@ -244,6 +244,18 @@ HYPOTHESIS_OUTCOMES_INDEXES = [
 # ``realized_R`` / ``mae_R`` / ``mfe_R`` stay gross price-space observability metrics.
 # ``net_realized_R`` is populated by the backtest harness from complete dollar accounting
 # (fees, slippage, funding) and is the only R series eligible for promotion decisions.
+# ``net_pnl_usd`` (HL PR-25 slice 2 / P3) is that same net accounting's DOLLAR-space
+# ancestor — the un-normalized ``net`` the backtester already computes at close
+# (``net_realized_R`` is ``net_pnl_usd / (r_distance * initial_size)``), written
+# directly rather than re-derived from the ratio (that inversion blows up whenever
+# ``r_distance <= 0``, the same edge case documented on ``net_realized_R`` below —
+# see B8 in the PR-25 slice-2 brief: when ``r_distance <= 0`` forces
+# ``net_realized_R = 0.0``, ``net_pnl_usd`` may still be genuinely nonzero, and
+# that is the one place the two net columns are expected to disagree). Backtest
+# rows only (``variant`` starting ``bt_``); live/shadow rows leave this NULL — the
+# live executor journal path never populates it. NOTE: ``hl_fills.net_pnl_usd`` is
+# a DIFFERENT column on a DIFFERENT table (live fills, HL_FILLS_TABLE below) —
+# do not conflate the two.
 HL_TRADE_JOURNAL_TABLE = """
 CREATE TABLE IF NOT EXISTS hl_trade_journal (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -260,6 +272,7 @@ CREATE TABLE IF NOT EXISTS hl_trade_journal (
     r_unit            REAL NOT NULL,
     realized_R        REAL NOT NULL,
     net_realized_R    REAL,
+    net_pnl_usd       REAL,
     mae_R             REAL NOT NULL,
     mfe_R             REAL NOT NULL,
     exit_reason       TEXT NOT NULL,
@@ -300,6 +313,7 @@ HL_JOURNAL_MIGRATIONS: list[tuple[str, str]] = [
     ("intervened", "ALTER TABLE hl_trade_journal ADD COLUMN intervened INTEGER NOT NULL DEFAULT 0"),
     ("net_realized_R", "ALTER TABLE hl_trade_journal ADD COLUMN net_realized_R REAL"),
     ("run_id", "ALTER TABLE hl_trade_journal ADD COLUMN run_id TEXT"),
+    ("net_pnl_usd", "ALTER TABLE hl_trade_journal ADD COLUMN net_pnl_usd REAL"),
 ]
 
 ALL_TABLES = [

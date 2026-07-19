@@ -164,6 +164,23 @@ repo's own `.claude/commands/` already enforce it. Targets are listed under `## 
 - retries:     0                  # trading capital — stop on first red, never auto-retry
 - escalate:    stop and report    # failing command + diagnostic tail to Dave; never commit on red
 
+**Verify what the green actually ran.** A passing check is a claim about a specific
+environment, not about the code in the abstract — confirm the environment before trusting it.
+Two ways this repo has been burned:
+
+- **PR base branch.** A PR opened against a *feature* branch runs that branch's checks, not
+  master's gate. PR #53 (P0 net-R promotion trust) merged into an already-merged feature
+  branch: Vercel-only CI, CodeRabbit skipped with "reviews are disabled for this base branch",
+  the PR board empty — every surface said shipped while `origin/master` did not have the code.
+  Before trusting a merge, check `git log origin/master` for the commit, not the PR's status.
+- **Dirty working tree.** Run the gate with `git status --porcelain` EMPTY before believing it.
+  A test whose outcome depends on VCS or ambient state (here: one shelling out to real
+  `git status` via `code_revision()`) passes while uncommitted changes exist, fails on a clean
+  checkout, and — worst — flips green under *every* source mutation, because mutating dirties
+  the tree. That silently inflates a mutation-testing pass by one test in exactly the moment
+  you are trusting mutation results most. Pin such values via env override (`HL_CODE_REVISION`),
+  never via real repo state.
+
 ## Hyperliquid Stack Operator Notes
 
 - `python scripts/run_hl.py` (no flags) is the decomposed HL stack: `HLDataPipelineAgent` + `HLTAAgent` + `HLRiskAgent` + `HLExecutorAgent` as daemon threads. There is no other mode; the legacy monolith was retired (Audit #14).

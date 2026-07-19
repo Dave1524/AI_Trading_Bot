@@ -38,7 +38,7 @@ from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from backtest import reports
+from backtest import reports, run_metrics
 from backtest.archive_source import ArchiveDataSource
 from backtest.hl_source import HLCandleSource
 from backtest.pipeline_backtester import (
@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         variant=variant,
     )
     result = backtester.run(args.strategy, _build_source(args, interval), db=db)
-    _print_summary(args, interval, variant, backtester, result)
+    _print_summary(args, interval, variant, backtester, result, db)
     if args.report:
         print(reports.render_report(reports.compute_metrics(result)))
     return 0
@@ -150,8 +150,17 @@ def _build_config(args: argparse.Namespace, interval: str) -> dict:
 
 def _print_summary(
     args: argparse.Namespace, interval: str, variant: str,
-    backtester: PipelineBacktester, result,
+    backtester: PipelineBacktester, result, db: DatabaseManager,
 ) -> None:
+    """Print the run's summary — the ONE place the in-process simulator (``result``)
+    and the DB-side run_metrics service meet (HL PR-25 slice 2 / P3, disposition
+    site 5). ``backtester.total_r`` is printed clearly labelled GROSS/observational
+    — it is the one truly-gross field in this codebase, never a stand-in for the
+    net headline the rest of this block reports. ``require_clean_revision=False``:
+    a dev run from an uncommitted/unclean tree is normal usage here (unlike the §5
+    promotion gate, which refuses it) — an unknown/dirty revision instead prints a
+    loud warning line (B-DIRTY) so it is impossible to miss, not silently dropped.
+    """
     metrics = reports.compute_metrics(result)
     final_equity = float(result.equity_curve.iloc[-1])
     net_pnl = final_equity - args.capital
@@ -160,6 +169,23 @@ def _print_summary(
     slippage_bps = float(config["slippage_bps"])
     round_trip_bps = 2.0 * (fee_bps + slippage_bps)
     gates = "ON" if config.get("require_microstructure_gates") else "OFF"
+
+    run_metrics_summary = run_metrics.load_completed_run_metrics(
+        db, backtester.run_id, variant=variant, require_clean_revision=False
+    )
+    # Three-way reconciliation: this run's DB-side Σnet_pnl_usd against the
+    # in-process simulator's own equity delta — the two independent producers
+    # scripts/run_backtest.py exists to bring together (framing correction #3).
+    run_metrics.reconcile(
+        run_metrics_summary, final_equity_usd=final_equity, capital_usd=args.capital
+    )
+
+    dirty_line = ""
+    if not run_metrics_summary.provenance_clean:
+        dirty_line = (
+            f"\n  provenance:  {run_metrics_summary.code_revision} — DIRTY, not promotable"
+        )
+
     print(
         f"Backtest {args.strategy} on {args.symbols} {interval} ({args.source}, "
         f"gates {gates}, exit_style={args.exit_style}) "
@@ -171,8 +197,10 @@ def _print_summary(
         f"  expectancy:  {metrics.expectancy:.2f} USD/trade\n"
         f"  Sharpe:      {metrics.sharpe:.3f}\n"
         f"  max DD:      {metrics.max_dd:.2%}\n"
-        f"  total R:     {backtester.total_r:+.2f}\n"
+        f"  total R (GROSS, observational — NOT the promotion series): "
+        f"{backtester.total_r:+.2f}\n"
         f"  net P&L:     {net_pnl:+.2f} USD  (capital {args.capital:.0f} → {final_equity:.2f})"
+        f"{dirty_line}"
     )
 
 

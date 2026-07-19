@@ -146,6 +146,13 @@ def evaluate_gate(
 ) -> PromotionGateReport:
     """Compute the three §5 checks over a net-of-fee per-trade R series.
 
+    ``net_r`` (feeding both the DSR check and ``_pf_check`` below) MUST be ONE
+    completed run's series from ``backtest.run_metrics.load_completed_run_metrics``
+    (HL PR-25 slice 2 / P3) — never an ad hoc ``net_realized_R IS NOT NULL`` scan,
+    which silently shrinks the series instead of refusing an ineligible run. This
+    function stays a pure computation (no DB); ``research.evaluate_promotion_gate``
+    is the caller that does the run_metrics read.
+
     ``n_trials`` / ``trial_sharpes`` MUST come from the §7 experiment-registry reader —
     an absent/empty registry fail-closes the DSR check rather than passing un-deflated.
     """

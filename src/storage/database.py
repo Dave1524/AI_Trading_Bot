@@ -17,10 +17,12 @@ class DatabaseManager:
     so each thread gets its own connection (SQLite requirement).
     """
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, *, read_only: bool = False) -> None:
         self._db_path = db_path
+        self._read_only = read_only
         self._local = threading.local()
-        self._ensure_directory()
+        if not read_only:
+            self._ensure_directory()
 
     def _ensure_directory(self) -> None:
         directory = os.path.dirname(self._db_path)
@@ -28,13 +30,28 @@ class DatabaseManager:
             os.makedirs(directory, exist_ok=True)
 
     def _get_connection(self) -> sqlite3.Connection:
-        """Get or create a thread-local connection."""
+        """Get or create a thread-local connection.
+
+        ``read_only=True`` (B6, PR-25 slice 2) opens via the SQLite URI
+        ``mode=ro`` and skips every pragma that itself writes to the database
+        file (``journal_mode=WAL``, ``synchronous=NORMAL``) — a reader that
+        promises the canonical DB is never mutated must not silently acquire
+        writer semantics (or a ``-wal`` file) just by connecting. Only
+        ``busy_timeout`` (a connection-local setting, not a file write) and
+        ``row_factory`` carry over.
+        """
         conn = getattr(self._local, "connection", None)
         if conn is None:
-            conn = sqlite3.connect(self._db_path, timeout=10)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("PRAGMA busy_timeout=5000")
+            if self._read_only:
+                conn = sqlite3.connect(
+                    f"file:{self._db_path}?mode=ro", uri=True, timeout=10
+                )
+                conn.execute("PRAGMA busy_timeout=5000")
+            else:
+                conn = sqlite3.connect(self._db_path, timeout=10)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=5000")
             conn.row_factory = sqlite3.Row
             self._local.connection = conn
         return conn

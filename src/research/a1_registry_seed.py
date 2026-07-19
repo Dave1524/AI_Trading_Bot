@@ -6,13 +6,28 @@ session (DOC-004 "[2026-07-08] — Track-A A1") ran 3 strategies × 2 symbols ×
 configs with gates OFF; §7 population discipline requires each logged, or its trial silently
 does not count toward ``N`` and every downstream DSR verdict is optimistically biased.
 
-For each config this reads its net-of-fee per-trade R series from ``hl_trade_journal``
-(read-only) and logs its **full-sample per-trade Sharpe** (``deflated_sharpe.sharpe_ratio``)
-as the single ``oos_fold_sharpes`` entry — an honest CAVEAT, not a true CPCV OOS fold: the A1
-runs had no IS/OOS split, so this under-states cross-trial variance and the resulting DSR read
-is directional/first-pass, not a deflated verdict. Configs with <2 trades (both ``ewmac``
-runs produced 0) carry ``oos_fold_sharpes=[]`` / ``in_sample_sharpe=None`` — they count toward
-``N`` (multiple-testing burden) without contributing a trial Sharpe.
+For each config this resolves ITS ONE completed run (``backtest.run_metrics``,
+HL PR-25 slice 2 / P3 — ``resolve_completed_run_id`` + ``load_completed_run_metrics``,
+read-only, canonical DB untouched) and logs its **full-sample per-trade Sharpe**
+(``deflated_sharpe.sharpe_ratio``) as the single ``oos_fold_sharpes`` entry — an honest
+CAVEAT, not a true CPCV OOS fold: the A1 runs had no IS/OOS split, so this under-states
+cross-trial variance and the resulting DSR read is directional/first-pass, not a deflated
+verdict. Configs with <2 trades (both ``ewmac`` runs produced 0) carry
+``oos_fold_sharpes=[]`` / ``in_sample_sharpe=None`` — they count toward ``N``
+(multiple-testing burden) without contributing a trial Sharpe. This still requires a
+GENUINELY COMPLETED run per config (0 trades is fine — B5; never having been run at all
+is not) — closes the worse of the two holes the old ad hoc ``net_r_for_variant`` left
+open: a crashed/partial run's rows could seed this append-only ledger, permanently
+inflating every future DSR read's ``N``.
+
+CAVEAT (flag, not silently reconciled): the actual historical
+``data/research/backtest_a1.db`` (2026-07-08) PREDATES the ``backtest_runs`` manifest
+table (P0/slice 1) — it is the canonical pre-P0 example in the PR-25 slice-2 brief's B7.
+Re-running this seeder against that exact file now raises ``RunNotCompletedError`` for
+every config ("no backtest_runs table — pre-P0 db, not eligible") rather than degrading
+to an empty series. The one-time historical backfill already happened (this tool is
+idempotent on the registry's config hash); a NEW backfill needs a post-P0 db that
+actually carries completed manifests for all 12 configs.
 
     PYTHONPATH=src python -m research.a1_registry_seed \\
         --db data/research/backtest_a1.db --registry data/research/experiments.jsonl
@@ -21,11 +36,13 @@ runs produced 0) carry ``oos_fold_sharpes=[]`` / ``in_sample_sharpe=None`` — t
 from __future__ import annotations
 
 import argparse
-import sqlite3
 from pathlib import Path
 
+from backtest import run_metrics
+from backtest.run_manifest import BacktestRunError
 from research.deflated_sharpe import sharpe_ratio
 from research.experiment_registry import ExperimentRow, append
+from storage.database import DatabaseManager
 
 __all__ = [
     "A1_SOURCES",
@@ -36,7 +53,7 @@ __all__ = [
     "a1_params",
     "a1_variant",
     "main",
-    "net_r_for_variant",
+    "net_r_for_completed_run",
     "seed",
 ]
 
@@ -77,25 +94,19 @@ def a1_configs() -> list[tuple[str, dict]]:
     ]
 
 
-def net_r_for_variant(db_path: str, variant: str) -> list[float]:
-    """One config's net-R series, oldest exit first (read-only; canonical DB untouched).
-
-    A registry row represents one experiment, not a blend of reruns. The historical
-    A1 convention is one run per variant; if a variant has been replayed, callers
-    must select a concrete run before seeding rather than silently aggregating it.
+def net_r_for_completed_run(db: DatabaseManager, variant: str) -> list[float]:
+    """One config's net-R series, oldest exit first — resolved through the ONE
+    completed run for ``variant`` (``run_metrics``, B3/B6). Raises
+    ``backtest.run_manifest.RunNotCompletedError``/``run_metrics.RunMetricsError``
+    (both ``BacktestRunError``) if the variant was never run to completion, has
+    >1 completed run (seed one explicitly via a narrower db), or fails any other
+    eligibility check (NULL net columns, count drift, unknown/dirty
+    ``code_revision``) — an eligibility filter, not a fallback: a crashed/partial
+    run's rows must never seed this append-only ledger.
     """
-    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
-        rows = conn.execute(
-            "SELECT net_realized_R, run_id FROM hl_trade_journal "
-            "WHERE variant = ? AND net_realized_R IS NOT NULL ORDER BY exit_ts_ms ASC",
-            (variant,),
-        ).fetchall()
-    run_ids = {run_id for _, run_id in rows}
-    if len(run_ids) > 1:
-        raise ValueError(f"variant {variant!r} has multiple run_ids; seed one run explicitly")
-    if run_ids == {None}:
-        raise ValueError(f"variant {variant!r} has net R without a run_id")
-    return [float(value) for value, _ in rows if value is not None]
+    run_id = run_metrics.resolve_completed_run_id(db, variant)
+    metrics = run_metrics.load_completed_run_metrics(db, run_id, variant=variant)
+    return list(metrics.net_r)
 
 
 def seed(
@@ -113,9 +124,10 @@ def seed(
     replays. A config's full-sample per-trade Sharpe becomes its single ``oos_fold_sharpes`` entry
     (empty for <2-trade configs); see the module docstring for the OOS-proxy caveat.
     """
+    db = DatabaseManager(db_path, read_only=True)
     rows: list[ExperimentRow] = []
     for variant, params in a1_configs():
-        net_r = net_r_for_variant(db_path, variant)
+        net_r = net_r_for_completed_run(db, variant)
         sr = sharpe_ratio(net_r)
         rows.append(
             append(
@@ -133,12 +145,21 @@ def seed(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry: seed the registry from the A1 journal. 0 = seeded, 1 = db not found."""
+    """CLI entry: seed the registry from the A1 journal.
+
+    0 = seeded, 1 = db not found OR any config is not an eligible completed run
+    (never run, ambiguous >1 completed run, count drift, unknown/dirty
+    ``code_revision`` — B3/B-DIRTY: nothing unidentifiable enters the ledger).
+    """
     args = _parse_args(argv)
     if not Path(args.db).exists():
         print(f"ERROR: db not found: {args.db}")
         return 1
-    rows = seed(args.db, args.registry)
+    try:
+        rows = seed(args.db, args.registry)
+    except BacktestRunError as exc:
+        print(f"ERROR: {exc}")
+        return 1
     logged = sum(1 for r in rows if r.oos_fold_sharpes)
     print(
         f"seeded {len(rows)} A1 configs → {args.registry} "

@@ -44,12 +44,15 @@ def build_closed_trade(
     n_exits: int = 1,
     net_realized_R: float | None = None,
     run_id: str | None = None,
+    net_pnl_usd: float | None = None,
 ) -> ClosedTrade:
     """Assemble an immutable ``ClosedTrade`` with correct R accounting.
 
     ``mae_px`` is the most-adverse signed excursion from entry (≤ 0) and
     ``mfe_px`` the most-favorable (≥ 0), as accumulated over the trade's bar
-    high/low path.
+    high/low path. ``net_pnl_usd`` is the dollar-space ancestor of
+    ``net_realized_R`` (HL PR-25 slice 2) — passed through verbatim, never
+    derived here (the caller already computed the true blended-trade net).
     """
     r_unit = abs(entry_px - stop_px)
     realized = _excursion(side, entry_px, exit_px)
@@ -75,6 +78,7 @@ def build_closed_trade(
         n_exits=n_exits,
         net_realized_R=net_realized_R,
         run_id=run_id,
+        net_pnl_usd=net_pnl_usd,
     )
 
 
