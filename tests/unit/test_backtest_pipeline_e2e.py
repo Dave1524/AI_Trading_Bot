@@ -372,3 +372,102 @@ def test_price_differing_event_streams_produce_different_event_digest(
     assert record_a.event_digest is not None
     assert record_b.event_digest is not None
     assert record_a.event_digest != record_b.event_digest
+
+
+# ------------------------------------------------------------------
+# P3 — equity-curve final point + net_pnl_usd (HL PR-25 slice 2)
+# ------------------------------------------------------------------
+
+
+def _v_shape_open_at_end_candles(tail_bars: int = 5) -> list[Candle]:
+    """Same V-shape entry as ``_v_shape_candles`` but the impulse-out is followed
+    by flat bars instead of a stop-piercing one — the position is still OPEN when
+    the data ends (excursion +-0.4 stays far inside both the ~5.6-wide stop
+    distance and any target), forcing the ``_flush_open_position`` /
+    ``exit_reason="end_of_data"`` path (B1) rather than an intrabar stop/target
+    fill."""
+    closes = [100.0 + i * 0.5 for i in range(110)]
+    closes += [152.5, 150.5, 148.5]
+    closes += [150.5, 152.5, 154.5]
+    candles = [_candle(i, c, c + 0.4, c - 0.4, c) for i, c in enumerate(closes)]
+    tail_index = len(candles)
+    for j in range(tail_bars):
+        candles.append(_candle(tail_index + j, 154.5, 154.9, 154.1, 154.5))
+    return candles
+
+
+def _fee_bearing_config() -> dict:
+    """``_config()`` plus nonzero slippage (default preset back-compats to 0)."""
+    return {**_config(), "slippage_bps": 5.0}
+
+
+def test_backtest_equity_curve_final_point_is_post_flush(
+    journal_db: DatabaseManager,
+) -> None:
+    """B1: a run ending mid-position must close it via ``_flush_open_position``
+    AND overwrite the final equity-curve point with the post-close net equity
+    (capital + realized_net, no phantom unrealized leg) — not leave the stale
+    point ``_on_candle`` appended one line earlier, before the flush ran, which
+    still carries the gross unrealized excursion instead of the fee/slippage-
+    adjusted close.
+
+    Kills: reverting the ``_flush_open_position`` overwrite (equity leg diverges
+    from the ledger by exactly the uncharged exit fee+slippage); appending
+    instead of overwriting (``len(equity_curve) == n_candles + 1``).
+    """
+    candles = _v_shape_open_at_end_candles()
+    bt = PipelineBacktester(config=_fee_bearing_config(), capital_usd=10_000.0)
+    result = bt.run("hl_v_reversal", _StaticSource(candles), db=journal_db)
+
+    assert bt.closed_trades == 1
+    rows = journal_repo.get_journal_entries(journal_db)
+    assert len(rows) == 1
+    assert rows[0]["exit_reason"] == "end_of_data"
+
+    ledger_delta = float(result.trade_ledger["realized_pnl_usd"].sum())
+    equity_delta = float(result.equity_curve.iloc[-1]) - 10_000.0
+    # A degenerate zero-cost close would make this assertion pass vacuously —
+    # the fee+slippage-bearing config guarantees a genuinely nonzero close.
+    assert ledger_delta != 0.0
+    assert equity_delta == pytest.approx(ledger_delta, abs=1e-9, rel=0)
+    assert len(result.equity_curve) == len(candles)
+
+
+def test_journal_net_pnl_usd_is_the_close_net(journal_db: DatabaseManager) -> None:
+    """P0 four-site template: ``net_pnl_usd`` is the journal's per-trade dollar net
+    written directly from ``_close()``'s ``net`` (the ``_realized_net``
+    contribution) — NOT re-derived from ``net_realized_R`` (which would blow up
+    whenever ``r_distance <= 0``, B8) and NOT the gross excursion.
+
+    Kills: writing gross dollars into the column; writing the R-ratio into the
+    dollar column; re-deriving dollars from ``net_realized_R * r_unit *
+    initial_size`` (that identity holds here by construction when
+    ``r_distance > 0``, so this assertion alone would not catch a re-derivation
+    bug — the THIRD assertion, an independent gross-minus-cost reconstruction
+    from entry/exit price and the config's fee+slippage bps, is what actually
+    pins the dollar-native write).
+    """
+    config = _fee_bearing_config()
+    bt = PipelineBacktester(config=config, capital_usd=10_000.0)
+    result = bt.run("hl_v_reversal", _StaticSource(_v_shape_candles()), db=journal_db)
+
+    rows = journal_repo.get_journal_entries(journal_db)
+    assert len(rows) == 1
+    row = rows[0]
+    entry = result.trade_ledger.iloc[0]
+    close = result.trade_ledger.iloc[-1]
+    size = float(entry["filled_qty"])
+
+    assert row["net_pnl_usd"] == pytest.approx(float(close["realized_pnl_usd"]))
+    assert row["net_pnl_usd"] == pytest.approx(
+        row["net_realized_R"] * row["r_unit"] * size
+    )
+
+    if row["side"] == "LONG":
+        gross = (row["exit_px"] - row["entry_px"]) * size
+    else:
+        gross = (row["entry_px"] - row["exit_px"]) * size
+    fee_frac = float(config["taker_fee_bps"]) / 10_000.0
+    slip_frac = float(config["slippage_bps"]) / 10_000.0
+    total_cost = (row["entry_px"] + row["exit_px"]) * size * (fee_frac + slip_frac)
+    assert gross - row["net_pnl_usd"] == pytest.approx(total_cost, abs=1e-6, rel=0)

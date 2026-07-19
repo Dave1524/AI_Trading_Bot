@@ -1,4 +1,18 @@
-"""Summary metrics and plain-text reporting for backtest runs."""
+"""Summary metrics and plain-text reporting for backtest runs.
+
+HL PR-25 slice 2 / P3 derivation-site survey (disposition site 4): this module has
+NO separate gross/net choice to migrate — it operates purely on the in-process
+``SimResult`` (``equity_curve`` + ``trade_ledger``), both of which are NET-of-fee by
+construction (``PipelineBacktester._equity()``/``_close()``; the B1 fix makes the
+final equity point net-of-fee too, not just the interior points). ``win_rate`` /
+``expectancy`` below are therefore real net-dollar per-trade outcomes.
+``sharpe`` / ``sortino`` / ``max_dd`` are OBSERVATIONAL descriptors of that same net
+equity path — useful for a quick per-run read, but NOT the promotion-gate's own
+metrics: the §5 gate's DSR-implied Sharpe / Profit Factor / MC ruin are computed
+independently in ``research.promotion_gate`` from ONE completed run's
+``backtest.run_metrics`` series, with their own annualization, deflation, and
+trade-shuffle assumptions. Do not conflate a high Sharpe here with a passing gate.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +25,13 @@ from backtest.simulator import SimResult
 
 @dataclass
 class BacktestMetrics:
+    """Observational, run-local summary of a SimResult's (net) equity path.
+
+    NOT the §5 promotion-gate metrics (see module docstring) — ``sharpe`` /
+    ``sortino`` / ``max_dd`` use this harness's own per-candle return series,
+    not the gate's per-trade DSR/PF/ruin computation.
+    """
+
     sharpe: float
     sortino: float
     max_dd: float
@@ -21,6 +42,12 @@ class BacktestMetrics:
 
 
 def compute_metrics(sim_result: SimResult) -> BacktestMetrics:
+    """Compute observational metrics from a SimResult's NET equity curve/ledger.
+
+    ``sim_result.equity_curve`` and ``trade_ledger.realized_pnl_usd`` are both
+    net-of-fee/slippage/funding by construction (not gross) — see the module
+    docstring for what these metrics are (and are not) a substitute for.
+    """
     equity = sim_result.equity_curve.astype(float)
     returns = equity.pct_change().dropna()
     if returns.empty:

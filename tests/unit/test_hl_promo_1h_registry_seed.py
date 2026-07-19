@@ -1,9 +1,12 @@
 """Unit tests for the hl_range_reversion@1h promotion-attempt registry seeder.
 
 Named ``test_hl_*`` so ``make test-hl`` picks them up. Mirrors the A1 seeder's
-contract: 4 pre-registered configs (DOC-004 [2026-07-16] K pre-registration),
-full-sample per-trade Sharpe as the single OOS-proxy trial entry, idempotent
-appends, and <2-trade configs counting toward N with an empty trial list.
+contract: 4 pre-registered configs (DOC-004 [2026-07-16] K pre-registration), each
+resolved through ITS ONE completed run (``backtest.run_metrics``, HL PR-25 slice 2 /
+P3 — real ``backtest_runs`` manifest + ``hl_trade_journal`` rows), full-sample
+per-trade Sharpe as the single OOS-proxy trial entry, idempotent appends, and
+<2-trade configs counting toward N with an empty trial list (0 trades in a
+COMPLETED run is legit, B5 — the other 3 pre-registered configs below).
 """
 
 from __future__ import annotations
@@ -14,21 +17,17 @@ from pathlib import Path
 
 import pytest
 
+from backtest.journal_bridge import record_backtest_trade
+from backtest.run_manifest import BacktestRunManifest, BacktestSourceProvenance
+from backtest.run_manifest import config_hash as bt_config_hash
+from exits.trade_journal import ClosedTrade
 from research.promo_1h_registry_seed import (
     PROMO_CONFIG_COUNT,
     promo_configs,
     seed,
 )
-from storage import hl_fills_repo
+from storage import backtest_run_repo, hl_fills_repo
 from storage.database import DatabaseManager
-
-_JOURNAL_INSERT = (
-    "INSERT INTO hl_trade_journal ("
-    "trade_id, symbol, side, entry_px, exit_px, entry_ts_ms, exit_ts_ms, "
-    "time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R, net_realized_R, mae_R, mfe_R, "
-    "exit_reason, regime, setup_id, variant, run_id, n_exits, intervened, created_at"
-    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-)
 
 _SEED_KWARGS = {
     "git_sha": "deadbeef",
@@ -37,14 +36,58 @@ _SEED_KWARGS = {
 }
 
 
-def _insert_trade(db, trade_id: str, variant: str, realized_r: float) -> None:
-    db.execute(
-        _JOURNAL_INSERT,
-        (trade_id, "BTC", "long", 100.0, 110.0, 0, 60_000, 60.0,
-         10_000.0, 0.005, 1.0, realized_r + 10.0, realized_r, -0.2, 1.5, "stop_hit", "RANGE",
-         "hl_range_reversion", variant, "promo-run", 1, 0, 0.0),
+def _seed_completed_run(db: DatabaseManager, variant: str, realized_rs: list[float]) -> None:
+    """A REAL completed backtest_runs manifest + its journal rows for one variant
+    (0 trades is a legit completed run, B5 — used for 3 of the 4 promo configs)."""
+    run_id = f"{variant}-run"
+    manifest = BacktestRunManifest(
+        run_id=run_id,
+        strategy_id="hl_range_reversion",
+        variant=variant,
+        provenance=BacktestSourceProvenance(source="Static", parameters={}),
+        config={},
+        config_sha256=bt_config_hash({}),
+        code_revision="abc1234",
+        execution_model_version="ohlc-threshold-v0",
+        started_at=1_000.0,
     )
-    db.commit()
+    backtest_run_repo.start(db, manifest)
+    for i, r in enumerate(realized_rs):
+        record_backtest_trade(
+            db,
+            ClosedTrade(
+                trade_id=f"{run_id}-t{i}",
+                symbol="BTC",
+                side="long",
+                entry_px=100.0,
+                exit_px=110.0,
+                entry_ts_ms=i * 60_000,
+                exit_ts_ms=60_000 + i * 60_000,
+                time_in_trade_sec=60.0,
+                capital_usd=10_000.0,
+                risk_pct=0.005,
+                r_unit=1.0,
+                realized_R=r + 10.0,
+                mae_R=-0.2,
+                mfe_R=1.5,
+                exit_reason="stop_hit",
+                regime="RANGE",
+                setup_id="hl_range_reversion",
+                variant=variant,
+                run_id=run_id,
+                net_realized_R=r,
+                net_pnl_usd=r * 100.0,
+            ),
+        )
+    backtest_run_repo.complete(
+        db,
+        run_id,
+        expected_trade_count=len(realized_rs),
+        persisted_trade_count=len(realized_rs),
+        event_digest="digest",
+        event_count=len(realized_rs),
+        assumption_flags={},
+    )
 
 
 @pytest.fixture()
@@ -52,8 +95,10 @@ def journal_db(tmp_path) -> str:
     db_path = str(tmp_path / "promo.db")
     db = DatabaseManager(db_path)
     hl_fills_repo.initialize_journal(db)
-    for i, r in enumerate((1.0, -1.0, 2.0)):
-        _insert_trade(db, f"t{i}", "bt_1h_promo_btc_12", r)
+    backtest_run_repo.initialize_backtest_runs(db)
+    for variant, _ in promo_configs():
+        realized_rs = (1.0, -1.0, 2.0) if variant == "bt_1h_promo_btc_12" else ()
+        _seed_completed_run(db, variant, list(realized_rs))
     db.close()
     return db_path
 

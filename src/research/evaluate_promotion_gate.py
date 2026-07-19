@@ -2,9 +2,12 @@
 
 Research-only (§9). Lives under ``src/research/`` — NOT ``scripts/`` — because the
 isolation test forbids ``scripts/`` from importing ``research``. Consumes a completed
-run's output AS DATA: the ``hl_trade_journal`` net-R series selected by ``--variant``
-(``net_realized_R`` is net-of-fee by construction) plus the §7 experiment-registry ledger
-that supplies the honest DSR deflation inputs::
+run's output AS DATA via the shared ``backtest.run_metrics`` service (HL PR-25 slice
+2 / P3) — ONE completed run's net-R series (``net_realized_R``, net-of-fee by
+construction, refusal-first: NULL rows, count drift, and unknown/dirty provenance all
+raise rather than silently shrinking the series, killing the old ad hoc
+``net_realized_R IS NOT NULL`` filter) plus the §7 experiment-registry ledger that
+supplies the honest DSR deflation inputs::
 
     PYTHONPATH=src python -m research.evaluate_promotion_gate \\
         --db data/research/backtest.db --variant bt_hl_ewmac \\
@@ -13,17 +16,21 @@ that supplies the honest DSR deflation inputs::
         [--mean-bars-held H] [--out data/research/gate_report.json]
 
 Exit code 0 = report produced (a failing gate is the honest fail-closed state, not an
-error); 1 = usage/data error (missing db). The db is opened read-only — the canonical
-``data/hl_trading.db`` is never mutated.
+error); 1 = usage/data error (missing db, or the run is not an eligible promotion
+candidate — unknown/running/failed run_id, variant mismatch, NULL net columns,
+count drift, or an unknown/dirty ``code_revision``: the gate refuses to promote off
+an unidentifiable build, B-DIRTY). The db is opened read-only (``DatabaseManager``
+``read_only=True``, B6) — the canonical ``data/hl_trading.db`` is never mutated.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 from pathlib import Path
 
+from backtest import run_metrics
+from backtest.run_manifest import BacktestRunError
 from research import experiment_registry
 from research.promotion_gate import (
     DEFAULT_MC_PATHS,
@@ -32,6 +39,7 @@ from research.promotion_gate import (
     PromotionGateReport,
     evaluate_gate,
 )
+from storage.database import DatabaseManager
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,8 +48,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: db not found: {args.db}")
         return 1
     ledger_rows = experiment_registry.read(args.registry)
+    db = DatabaseManager(args.db, read_only=True)
+    try:
+        metrics = run_metrics.load_completed_run_metrics(
+            db, args.run_id, variant=args.variant
+        )
+    except BacktestRunError as exc:
+        print(f"ERROR: {exc}")
+        return 1
     report = evaluate_gate(
-        _net_r_series(args.db, args.variant, run_id=args.run_id),
+        metrics.net_r,
         n_trials=experiment_registry.n_trials(ledger_rows),
         trial_sharpes=experiment_registry.trial_sharpes(ledger_rows),
         bar_interval=args.bar_interval,
@@ -75,18 +91,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=DEFAULT_MC_SEED)
     parser.add_argument("--out", default=None, help="optional JSON report path under data/research/")
     return parser.parse_args(argv)
-
-
-def _net_r_series(db_path: str, variant: str, *, run_id: str) -> list[float]:
-    """One immutable run's net-R series, oldest exit first (read-only connection)."""
-    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
-        rows = conn.execute(
-            "SELECT net_realized_R FROM hl_trade_journal "
-            "WHERE variant = ? AND run_id = ? AND net_realized_R IS NOT NULL "
-            "ORDER BY exit_ts_ms ASC",
-            (variant, run_id),
-        ).fetchall()
-    return [float(value) for (value,) in rows if value is not None]
 
 
 def _write_report(out: str, report: PromotionGateReport) -> None:

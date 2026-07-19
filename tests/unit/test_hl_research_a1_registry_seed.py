@@ -1,20 +1,26 @@
 """A1 registry-seed tests — RESEARCH-001 §7 (honest N behind the first §5 read).
 
 Proves the seed enumerates the 12 A1 configs (3 strategies × 2 symbols × 2 sources)
-deterministically, reads each config's net-R from the journal read-only, logs its
-full-sample per-trade Sharpe as the single-fold OOS proxy (empty folds for <2-trade
-configs like ewmac), and is idempotent on the canonical config hash — so a re-seed keeps
-N=12 with 8 trial Sharpes. Named ``test_hl_*`` so the ``make test-hl`` ``-k test_hl``
-gate collects it; all I/O under ``tmp_path``.
+deterministically, reads each config's net-R through ITS ONE completed run
+(``backtest.run_metrics``, HL PR-25 slice 2 / P3 — a real ``backtest_runs`` manifest +
+``hl_trade_journal`` rows, not a bare journal table), logs its full-sample per-trade
+Sharpe as the single-fold OOS proxy (empty folds for <2-trade configs like ewmac), and
+is idempotent on the canonical config hash — so a re-seed keeps N=12 with 8 trial
+Sharpes. Named ``test_hl_*`` so the ``make test-hl`` ``-k test_hl`` gate collects it;
+all I/O under ``tmp_path``.
 """
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
 import pytest
 
+from backtest.journal_bridge import record_backtest_trade
+from backtest.run_manifest import BacktestRunManifest, BacktestRunError, BacktestSourceProvenance
+from backtest.run_manifest import config_hash as bt_config_hash
+from backtest import run_metrics
+from exits.trade_journal import ClosedTrade
 from research import a1_registry_seed
 from research.a1_registry_seed import (
     A1_SOURCES,
@@ -23,29 +29,17 @@ from research.a1_registry_seed import (
     a1_configs,
     a1_params,
     a1_variant,
-    net_r_for_variant,
+    net_r_for_completed_run,
     seed,
 )
 from research.deflated_sharpe import sharpe_ratio
 from research.experiment_registry import config_hash, n_trials, read, trial_sharpes
+from storage import backtest_run_repo, hl_fills_repo
+from storage.database import DatabaseManager
 
-_JOURNAL_DDL = """
-CREATE TABLE hl_trade_journal (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    trade_id TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL,
-    entry_px REAL NOT NULL, exit_px REAL NOT NULL,
-    entry_ts_ms INTEGER NOT NULL, exit_ts_ms INTEGER NOT NULL,
-    time_in_trade_sec REAL NOT NULL, capital_usd REAL NOT NULL, risk_pct REAL NOT NULL,
-    r_unit REAL NOT NULL, realized_R REAL NOT NULL, net_realized_R REAL,
-    mae_R REAL NOT NULL, mfe_R REAL NOT NULL,
-    exit_reason TEXT NOT NULL, regime TEXT, setup_id TEXT,
-    variant TEXT NOT NULL DEFAULT 'live', run_id TEXT, n_exits INTEGER NOT NULL DEFAULT 1,
-    intervened INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
-    UNIQUE(trade_id, variant)
-);
-"""
-
-# The 8 non-ewmac A1 variants, each with a short known net-R series (ewmac absent → 0 trades).
+# The 8 non-ewmac A1 variants, each with a short known net-R series (ewmac's 4
+# variants get a genuinely COMPLETED 0-trade run instead — the real A1 story,
+# per the module docstring: all 12 configs ran, ewmac just produced 0 trades).
 _TRADED_R = {
     "bt_hl_range_reversion_btc": [1.0, -0.4, 0.6, -1.0, 1.2],
     "bt_hl_range_reversion_eth": [0.8, -0.5, 0.9],
@@ -58,24 +52,75 @@ _TRADED_R = {
 }
 
 
+def _seed_completed_run(
+    db: DatabaseManager,
+    variant: str,
+    r_series: list[float],
+    *,
+    code_revision: str = "abc1234",
+    run_id: str | None = None,
+) -> str:
+    """A REAL completed backtest_runs manifest + its journal rows for one variant
+    (0 trades is a legit completed run, B5 — used for the 4 ewmac configs)."""
+    run_id = run_id if run_id is not None else f"{variant}-run"
+    manifest = BacktestRunManifest(
+        run_id=run_id,
+        strategy_id="hl_test",
+        variant=variant,
+        provenance=BacktestSourceProvenance(source="Static", parameters={}),
+        config={},
+        config_sha256=bt_config_hash({}),
+        code_revision=code_revision,
+        execution_model_version="ohlc-threshold-v0",
+        started_at=1_000.0,
+    )
+    backtest_run_repo.start(db, manifest)
+    for i, r in enumerate(r_series):
+        record_backtest_trade(
+            db,
+            ClosedTrade(
+                trade_id=f"{run_id}-t{i}",
+                symbol="BTC",
+                side="LONG",
+                entry_px=100.0,
+                exit_px=101.0,
+                entry_ts_ms=1_000 + i,
+                exit_ts_ms=2_000 + i * 10,
+                time_in_trade_sec=60.0,
+                capital_usd=1_000.0,
+                risk_pct=0.005,
+                r_unit=1.0,
+                realized_R=r + 10.0,
+                mae_R=-1.0,
+                mfe_R=1.0,
+                exit_reason="target_hit",
+                regime=None,
+                setup_id=None,
+                variant=variant,
+                run_id=run_id,
+                net_realized_R=r,
+                net_pnl_usd=r * 10.0,
+            ),
+        )
+    backtest_run_repo.complete(
+        db,
+        run_id,
+        expected_trade_count=len(r_series),
+        persisted_trade_count=len(r_series),
+        event_digest="digest",
+        event_count=len(r_series),
+        assumption_flags={},
+    )
+    return run_id
+
+
 def _make_journal(path: Path, variant_r: dict[str, list[float]]) -> None:
-    conn = sqlite3.connect(path)
-    conn.executescript(_JOURNAL_DDL)
-    for variant, r_series in variant_r.items():
-        for i, r in enumerate(r_series):
-            conn.execute(
-                "INSERT INTO hl_trade_journal (trade_id, symbol, side, entry_px, exit_px, "
-                "entry_ts_ms, exit_ts_ms, time_in_trade_sec, capital_usd, risk_pct, r_unit, "
-                "realized_R, net_realized_R, mae_R, mfe_R, exit_reason, variant, run_id, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    f"{variant}-{i}", "BTC", "LONG", 100.0, 101.0,
-                    1000 + i, 2000 + i * 10, 60.0, 1000.0, 0.005, 1.0,
-                    r + 10.0, r, -1.0, 1.0, "target", variant, f"{variant}-run", 0.0,
-                ),
-            )
-    conn.commit()
-    conn.close()
+    db = DatabaseManager(str(path))
+    hl_fills_repo.initialize_journal(db)
+    backtest_run_repo.initialize_backtest_runs(db)
+    for variant, _ in a1_configs():
+        _seed_completed_run(db, variant, variant_r.get(variant, []))
+    db.close()
 
 
 @pytest.fixture()
@@ -126,22 +171,25 @@ def test_hl_a1_params_carry_identity_fields() -> None:
 
 
 def test_hl_a1_net_r_reads_series_ordered(journal: Path) -> None:
-    assert net_r_for_variant(str(journal), "bt_hl_range_reversion_btc") == _TRADED_R[
+    db = DatabaseManager(str(journal), read_only=True)
+    assert net_r_for_completed_run(db, "bt_hl_range_reversion_btc") == _TRADED_R[
         "bt_hl_range_reversion_btc"
     ]
-    assert net_r_for_variant(str(journal), "bt_hl_ewmac_btc") == []  # 0-trade config absent
+    assert net_r_for_completed_run(db, "bt_hl_ewmac_btc") == []  # completed, 0 trades (B5)
 
 
-def test_hl_a1_net_r_rejects_multiple_runs_for_one_variant(journal: Path) -> None:
-    with sqlite3.connect(journal) as conn:
-        conn.execute(
-            "UPDATE hl_trade_journal SET run_id = 'later-run' "
-            "WHERE id = (SELECT MIN(id) FROM hl_trade_journal "
-            "WHERE variant = 'bt_hl_range_reversion_btc')"
-        )
+def test_hl_a1_net_r_rejects_multiple_completed_runs_for_one_variant(journal: Path) -> None:
+    """resolve_completed_run_id (B3) refuses >1 completed run for a variant — the
+    replacement for the old ad hoc journal-level run_id-collision check."""
+    db = DatabaseManager(str(journal))
+    _seed_completed_run(
+        db, "bt_hl_range_reversion_btc", [0.5], run_id="bt_hl_range_reversion_btc-run-2"
+    )
+    db.close()
 
-    with pytest.raises(ValueError, match="multiple run_ids"):
-        net_r_for_variant(str(journal), "bt_hl_range_reversion_btc")
+    ro_db = DatabaseManager(str(journal), read_only=True)
+    with pytest.raises(run_metrics.RunMetricsError, match="bt_hl_range_reversion_btc-run"):
+        net_r_for_completed_run(ro_db, "bt_hl_range_reversion_btc")
 
 
 # --- seed --------------------------------------------------------------------------
@@ -200,3 +248,25 @@ def test_hl_a1_seed_cli_writes_registry(journal: Path, registry: Path) -> None:
 def test_hl_a1_seed_cli_missing_db_returns_1(tmp_path: Path, registry: Path) -> None:
     rc = a1_registry_seed.main(["--db", str(tmp_path / "nope.db"), "--registry", str(registry)])
     assert rc == 1
+
+
+def test_hl_a1_seed_refuses_a_dirty_revision(tmp_path: Path, registry: Path, capsys) -> None:
+    """B-DIRTY: registry seeders (unlike run_backtest.py's summary) use run_metrics'
+    DEFAULT require_clean_revision=True — an unknown/dirty config_revision never
+    enters the append-only §7 ledger."""
+    db_path = tmp_path / "dirty_a1.db"
+    db = DatabaseManager(str(db_path))
+    hl_fills_repo.initialize_journal(db)
+    backtest_run_repo.initialize_backtest_runs(db)
+    for variant, _ in a1_configs():
+        code_revision = "abc1234-dirty" if variant == "bt_hl_range_reversion_btc" else "abc1234"
+        _seed_completed_run(db, variant, _TRADED_R.get(variant, []), code_revision=code_revision)
+    db.close()
+
+    rc = a1_registry_seed.main(["--db", str(db_path), "--registry", str(registry)])
+
+    assert rc == 1
+    err = capsys.readouterr().out
+    assert "ERROR" in err
+    assert "dirty" in err
+    assert not registry.exists()  # refused BEFORE any row was appended

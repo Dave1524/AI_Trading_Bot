@@ -22,6 +22,16 @@ Honest-cost model (brief §Why 2):
 
 Research boundary: this script MUST NOT import agents/, executor/, or scripts/run_hl.py.
 All output writes to data/research/tier0/ only — never data/hl_trading.db.
+
+Numbers-honesty note (HL PR-25 slice 2 / P3 derivation-site survey): ``pf`` and
+``net_pnl`` below are computed ad hoc from ``result.equity_curve`` /
+``result.trade_ledger`` directly, NOT from ``backtest.run_metrics`` — this
+triage screen predates that service and shares its pre-B1 equity-staleness
+history (a run ending mid-position could read a stale final equity point on an
+older checkout). These numbers are DELIBERATELY UNAUDITED (ZERO promotion
+weight, per the module docstring above) and may diverge from the canonical
+``run_metrics`` read of the SAME run — that is expected, not a bug to reconcile
+here; do not promote off this screen's PF/net_pnl.
 """
 
 from __future__ import annotations

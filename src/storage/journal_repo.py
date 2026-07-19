@@ -4,6 +4,15 @@ Persists `ClosedTrade` records and computes per-setup / per-regime R-expectancy.
 All functions are fail-safe at the boundary: callers wrap them in try/except if
 they need to tolerate DB errors without crashing (e.g. the executor cycle).
 SPEC-009 S2, S7.
+
+NOT a promotion-metrics source (HL PR-25 slice 2 / P3 derivation-site survey):
+every query below defaults ``variant="live"`` (or spans variants) and aggregates
+across ALL matching rows regardless of ``run_id`` — the opposite of run-scoped.
+They read ``realized_R`` (GROSS, price-space) for the live-book dashboard/
+attribution use case, not ``net_realized_R``/``net_pnl_usd``. Promotion consumers
+must go through ``backtest.run_metrics.load_completed_run_metrics`` (ONE
+completed run's journal rows, net-of-fee, refusal-first) instead — do not repurpose
+these functions for that job.
 """
 
 from __future__ import annotations
@@ -60,9 +69,10 @@ def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
         """
         INSERT OR IGNORE INTO hl_trade_journal
             (trade_id, symbol, side, entry_px, exit_px, entry_ts_ms, exit_ts_ms,
-             time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R, net_realized_R, mae_R, mfe_R,
+             time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R, net_realized_R,
+             net_pnl_usd, mae_R, mfe_R,
              exit_reason, regime, setup_id, variant, run_id, n_exits, intervened, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             trade.trade_id,
@@ -78,6 +88,7 @@ def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
             trade.r_unit,
             trade.realized_R,
             trade.net_realized_R,
+            trade.net_pnl_usd,
             trade.mae_R,
             trade.mfe_R,
             trade.exit_reason,
