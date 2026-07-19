@@ -36,6 +36,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from statistics import variance
 
+from backtest.run_manifest import BacktestRunError
 from backtest.run_metrics_types import BacktestRunMetrics
 from research.deflated_sharpe import (
     expected_max_sharpe,
@@ -51,6 +52,7 @@ __all__ = [
     "DSR_CONFIDENCE",
     "PF_FLOOR",
     "RUIN_EPSILON",
+    "PromotionGateError",
     "PromotionGateReport",
     "evaluate_gate",
 ]
@@ -66,6 +68,15 @@ DEFAULT_MC_PATHS = 2_000
 DEFAULT_MC_SEED = 20_260_705  # brief date — fixed seed keeps ruin reproducible
 
 _NO_REGISTRY_REASON = "no experiment registry — N unknown (fail-closed)"
+
+
+class PromotionGateError(BacktestRunError):
+    """The run is not an eligible promotion CANDIDATE — no verdict was computed.
+
+    Distinct from a failing gate, which is an honest verdict (``overall_pass``
+    False, exit 0). Subclasses ``BacktestRunError`` so the CLI's existing
+    handler reports it and exits 1, matching the documented B-DIRTY contract.
+    """
 
 
 @dataclass(frozen=True)
@@ -160,6 +171,13 @@ def evaluate_gate(
     caller-supplied strings: provenance is now a consequence of the run that was
     loaded, not a label the caller attaches to it.
 
+    Two REFUSALS (raise, no verdict) — distinct from a failing gate, which is an
+    honest verdict: a non-``BacktestRunMetrics`` argument (``TypeError``), and an
+    unknown/dirty ``code_revision`` (:class:`PromotionGateError`, B-DIRTY). The
+    reader already refuses dirty builds by default; the escape hatch
+    ``require_clean_revision=False`` exists to INSPECT a run, and inspecting is
+    not promoting — so the gate enforces it too rather than trusting its caller.
+
     Still a pure computation — it consumes the metrics VALUE, never a DB handle;
     ``research.evaluate_promotion_gate`` is the caller that does the read. The
     type lives in the leaf module ``backtest.run_metrics_types`` so this import
@@ -174,6 +192,13 @@ def evaluate_gate(
             "backtest.run_metrics.load_completed_run_metrics, not "
             f"{type(metrics).__name__} — a bare series has no verified run "
             "provenance (HL PR-25 slice 3; the B4 shrinkage class)"
+        )
+    if not metrics.provenance_clean:
+        raise PromotionGateError(
+            f"run {metrics.run_id}: code_revision={metrics.code_revision!r} is "
+            "unknown/dirty — not an eligible promotion candidate (B-DIRTY). "
+            "require_clean_revision=False mints this object for INSPECTION; a "
+            "verdict off an unidentifiable build is unreproducible."
         )
     net_r = metrics.net_r
     variant = metrics.variant

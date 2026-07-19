@@ -53,19 +53,24 @@ def main(argv: list[str] | None = None) -> int:
         metrics = run_metrics.load_completed_run_metrics(
             db, args.run_id, variant=args.variant
         )
+        # evaluate_gate is INSIDE the try on purpose: it re-refuses an unknown/dirty
+        # build (PromotionGateError, a BacktestRunError). The reader above already
+        # refuses one by default, so this arm is unreachable via this CLI today —
+        # it exists so the ineligibility stays an exit-1 refusal rather than a
+        # traceback if that default is ever relaxed here.
+        report = evaluate_gate(
+            metrics,
+            n_trials=experiment_registry.n_trials(ledger_rows),
+            trial_sharpes=experiment_registry.trial_sharpes(ledger_rows),
+            bar_interval=args.bar_interval,
+            mean_bars_held=args.mean_bars_held,
+            risk_per_trade_pct=args.risk_per_trade,
+            mc_paths=args.mc_paths,
+            mc_seed=args.seed,
+        )
     except BacktestRunError as exc:
         print(f"ERROR: {exc}")
         return 1
-    report = evaluate_gate(
-        metrics,
-        n_trials=experiment_registry.n_trials(ledger_rows),
-        trial_sharpes=experiment_registry.trial_sharpes(ledger_rows),
-        bar_interval=args.bar_interval,
-        mean_bars_held=args.mean_bars_held,
-        risk_per_trade_pct=args.risk_per_trade,
-        mc_paths=args.mc_paths,
-        mc_seed=args.seed,
-    )
     if args.out:
         _write_report(args.out, report)
     print(report.render())
