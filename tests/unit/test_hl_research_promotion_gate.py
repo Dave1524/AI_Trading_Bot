@@ -18,7 +18,12 @@ from statistics import variance
 import pytest
 
 from backtest.journal_bridge import record_backtest_trade
-from backtest.run_manifest import BacktestRunManifest, BacktestSourceProvenance, config_hash
+from backtest.run_manifest import (
+    BacktestRunError,
+    BacktestRunManifest,
+    BacktestSourceProvenance,
+    config_hash,
+)
 from exits.trade_journal import ClosedTrade
 from research import evaluate_promotion_gate
 from research.deflated_sharpe import (
@@ -35,6 +40,7 @@ from research.promotion_gate import (
     evaluate_gate,
 )
 from backtest.run_metrics_types import BacktestRunMetrics
+from research.promotion_gate import PromotionGateError
 from research.sample_sufficiency import trades_per_year
 from storage import backtest_run_repo, hl_fills_repo
 from storage.database import DatabaseManager
@@ -44,7 +50,14 @@ _TIGHT_TRIALS = [0.4, 0.5, 0.6]           # low cross-trial variance → mild de
 _WIDE_TRIALS = [0.0, 2.0, 4.0]            # high cross-trial variance → heavy deflation
 
 
-def _metrics(net_r, *, variant="bt_test", run_id="test-run") -> BacktestRunMetrics:
+def _metrics(
+    net_r,
+    *,
+    variant="bt_test",
+    run_id="test-run",
+    provenance_clean=True,
+    code_revision="abc1234",
+) -> BacktestRunMetrics:
     """Mint the metrics object the gate demands, standing in for a DB read.
 
     Every field the real service fills is filled here too — that is the point of
@@ -56,8 +69,8 @@ def _metrics(net_r, *, variant="bt_test", run_id="test-run") -> BacktestRunMetri
         run_id=run_id,
         variant=variant,
         strategy_id="test_strategy",
-        code_revision="abc1234",
-        provenance_clean=True,
+        code_revision=code_revision,
+        provenance_clean=provenance_clean,
         execution_model_version="v1",
         config_sha256="0" * 64,
         n_trades=len(series),
@@ -252,6 +265,57 @@ def test_hl_gate_refuses_a_bare_series_at_the_boundary(ad_hoc_series) -> None:
             bar_interval="1d",
             mean_bars_held=1.0,
         )
+
+
+def test_hl_gate_refuses_an_unidentifiable_build() -> None:
+    """B-DIRTY at the gate, not only at the reader.
+
+    ``load_completed_run_metrics(require_clean_revision=False)`` deliberately
+    mints a dirty-provenance metrics object so an operator can INSPECT a run.
+    Inspecting is not promoting: without this guard that same object evaluates
+    to PROMOTABLE, and a verdict off an unidentifiable build is unreproducible.
+    The series here is a strong edge — it is refused on provenance, before any
+    check runs, so the refusal cannot be mistaken for a weak-edge FAIL.
+    """
+    dirty = _metrics(_STRONG_EDGE, provenance_clean=False, code_revision="abc1234-dirty")
+
+    with pytest.raises(PromotionGateError, match="abc1234-dirty"):
+        evaluate_gate(
+            dirty,
+            n_trials=3,
+            trial_sharpes=_TIGHT_TRIALS,
+            bar_interval="1d",
+            mean_bars_held=1.0,
+        )
+
+
+def test_hl_gate_dirty_refusal_exits_1_instead_of_tracebacking(tmp_path, monkeypatch) -> None:
+    """The gate's refusal must reach the CLI as an exit-1 ERROR, not a traceback.
+
+    Unreachable through the CLI today — the reader refuses a dirty build first —
+    so the wiring is proved by forcing the reader to yield one. That is exactly
+    the arm that would rot silently if ``evaluate_gate`` sat outside the try.
+    """
+    assert issubclass(PromotionGateError, BacktestRunError)
+    db = _completed_run_db(tmp_path, [0.8, -0.4], variant="bt_hl_test", run_id="dirty-run")
+    monkeypatch.setattr(
+        evaluate_promotion_gate.run_metrics,
+        "load_completed_run_metrics",
+        lambda *a, **kw: _metrics(
+            [0.8, -0.4],
+            variant="bt_hl_test",
+            run_id="dirty-run",
+            provenance_clean=False,
+            code_revision="abc1234-dirty",
+        ),
+    )
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "dirty-run",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d", "--mean-bars-held", "1.0",
+    ])
+
+    assert rc == 1
 
 
 def test_hl_gate_provenance_comes_from_the_metrics_not_the_caller() -> None:
