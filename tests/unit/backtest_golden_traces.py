@@ -1,0 +1,317 @@
+"""Deterministic exit/fill scenario catalogue + trace builder (P7 golden traces).
+
+Test data and test machinery — NOT production code, and never imported by ``src/``.
+
+WHAT THIS PINS: that a given bar sequence keeps producing the same FILL PRICES and
+the same money. It is a byte-stability net, so a refactor that silently re-prices
+history fails red instead of quietly restating past results.
+
+WHAT THIS DOES NOT PIN: that those numbers are CORRECT. Correctness is
+``test_backtest_exit_trace_conformance``'s job, where every trace's net USD/R is
+reconstructed by an independent arithmetic oracle from hand-written legs. A golden
+file can only ever say "same as last time" — treat regenerating it as an assertion
+that you reviewed the diff, not as a way to make a test pass.
+
+DETERMINISM: every scenario is driven WHITE-BOX (``_reset`` + ``_manage_open``),
+never through ``PipelineBacktester.run``. That is deliberate and load-bearing —
+``run`` mints a uuid4 ``run_id``, stamps ``time.time()``, and calls
+``code_revision()``, which shells out to ``git status``. Any of those in a golden
+file would make it depend on ambient state and flip under mutation testing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from backtest.pipeline_backtester import (
+    PipelineBacktester,
+    _OpenPosition,
+    default_backtest_config,
+)
+from domain.events import Candle
+from domain.types import Side, Timeframe
+from storage import hl_fills_repo, journal_repo
+from storage.database import DatabaseManager
+
+# Costs pinned BY THIS FILE, not inherited from the preset: the OHLC preset's
+# ``zero_slippage_backcompat`` overlay would supply slippage_bps=0 and halve the
+# round trip these traces are supposed to demonstrate.
+FEE_BPS = 2.5
+SLIP_BPS = 3.5
+
+ENTRY = 50_000.0
+R_DIST = 150.0
+LONG_STOP = ENTRY - R_DIST
+SHORT_STOP = ENTRY + R_DIST
+TP1_LONG, TP2_LONG = 50_300.0, 50_600.0
+TP1_SHORT, TP2_SHORT = 49_700.0, 49_400.0
+SIZE = 0.01
+
+_Bar = tuple[float, float, float, float]  # (open, high, low, close)
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """One deterministic exit path: a position plus the bars that resolve it."""
+
+    name: str
+    side: Side
+    stop_px: float
+    bars: tuple[_Bar, ...]
+    target_px: float | None = None
+    tp_targets_px: tuple[float, ...] = ()
+    tp_fractions: tuple[float, ...] = ()
+    time_stop_bars: int = 0
+    atr_1m: float | None = None  # None keeps ChandelierTrail dormant
+    chandelier_period: int = 1
+
+
+SCENARIOS: tuple[Scenario, ...] = (
+    Scenario(
+        name="long_clean_stop",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=51_000.0,
+        bars=((50_000.0, 50_010.0, LONG_STOP - 10.0, 49_860.0),),
+    ),
+    Scenario(
+        name="long_gapped_stop",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=51_000.0,
+        bars=((49_000.0, 49_100.0, 48_900.0, 49_050.0),),
+    ),
+    Scenario(
+        name="short_clean_stop",
+        side=Side.SHORT,
+        stop_px=SHORT_STOP,
+        target_px=49_000.0,
+        bars=((50_000.0, SHORT_STOP + 10.0, 49_990.0, 50_140.0),),
+    ),
+    Scenario(
+        name="short_gapped_stop",
+        side=Side.SHORT,
+        stop_px=SHORT_STOP,
+        target_px=49_000.0,
+        bars=((51_000.0, 51_100.0, 50_900.0, 50_950.0),),
+    ),
+    Scenario(
+        name="long_target_no_improvement_on_gap",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=TP1_LONG,
+        bars=((50_400.0, 50_900.0, 50_350.0, 50_800.0),),
+    ),
+    Scenario(
+        name="short_target_no_improvement_on_gap",
+        side=Side.SHORT,
+        stop_px=SHORT_STOP,
+        target_px=TP1_SHORT,
+        bars=((49_600.0, 49_650.0, 49_100.0, 49_200.0),),
+    ),
+    Scenario(
+        name="long_same_bar_stop_and_target",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=TP1_LONG,
+        bars=((50_000.0, TP1_LONG + 50.0, LONG_STOP - 50.0, 50_100.0),),
+    ),
+    Scenario(
+        name="short_same_bar_stop_and_target",
+        side=Side.SHORT,
+        stop_px=SHORT_STOP,
+        target_px=TP1_SHORT,
+        bars=((50_000.0, SHORT_STOP + 50.0, TP1_SHORT - 50.0, 49_900.0),),
+    ),
+    Scenario(
+        name="long_ladder_tp1_tp2_then_gapped_runner",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        tp_targets_px=(TP1_LONG, TP2_LONG),
+        tp_fractions=(0.4, 0.4),
+        bars=(
+            (50_100.0, TP1_LONG, 50_050.0, TP1_LONG),
+            (50_350.0, TP2_LONG, 50_320.0, TP2_LONG),
+            (50_000.0, 50_100.0, 49_900.0, 49_950.0),
+        ),
+    ),
+    Scenario(
+        name="short_ladder_tp1_tp2_then_gapped_runner",
+        side=Side.SHORT,
+        stop_px=SHORT_STOP,
+        tp_targets_px=(TP1_SHORT, TP2_SHORT),
+        tp_fractions=(0.4, 0.4),
+        bars=(
+            (49_900.0, 49_950.0, TP1_SHORT, TP1_SHORT),
+            (49_650.0, 49_680.0, TP2_SHORT, TP2_SHORT),
+            (50_000.0, 50_100.0, 49_900.0, 50_050.0),
+        ),
+    ),
+    Scenario(
+        name="long_ladder_gap_through_both_rungs",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        tp_targets_px=(TP1_LONG, TP2_LONG),
+        tp_fractions=(0.4, 0.4),
+        bars=(
+            (50_100.0, TP2_LONG + 100.0, 50_050.0, TP2_LONG + 50.0),
+            (50_400.0, 50_450.0, 50_250.0, 50_280.0),
+        ),
+    ),
+    Scenario(
+        name="long_runner_trail_stop_out",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        tp_targets_px=(TP1_LONG, TP2_LONG),
+        tp_fractions=(0.4, 0.4),
+        atr_1m=100.0,
+        bars=(
+            (50_100.0, TP1_LONG, 50_050.0, TP1_LONG),
+            (50_350.0, TP2_LONG, 50_320.0, TP2_LONG),
+            (50_650.0, 51_000.0, 50_600.0, 50_900.0),
+            (50_900.0, 50_950.0, 50_600.0, 50_650.0),
+        ),
+    ),
+    Scenario(
+        name="long_time_stop",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=51_000.0,
+        time_stop_bars=2,
+        bars=(
+            (50_000.0, 50_050.0, 49_960.0, 50_020.0),
+            (50_020.0, 50_080.0, 49_980.0, 50_040.0),
+        ),
+    ),
+    Scenario(
+        name="long_end_of_data",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=51_000.0,
+        bars=((50_000.0, 50_050.0, 49_960.0, 50_120.0),),
+    ),
+)
+
+
+def build_traces() -> list[dict[str, Any]]:
+    """Replay every scenario and return its trace record, in catalogue order.
+
+    Deliberately excludes ``run_id`` (uuid4), timestamps (wall clock), and
+    ``code_revision`` (git) — a golden file must not encode ambient state.
+    """
+    return [_run_scenario(scenario) for scenario in SCENARIOS]
+
+
+def _run_scenario(scenario: Scenario) -> dict[str, Any]:
+    db = DatabaseManager(":memory:")
+    hl_fills_repo.initialize_journal(db)
+    bt = _backtester(scenario, db)
+    bt._pos = _position(scenario)
+
+    snapshot: dict[str, Any] = {} if scenario.atr_1m is None else {"atr_1m": scenario.atr_1m}
+    # The stop that is ACTIVE going into each bar. Captured before the bar is
+    # managed, because the bar that closes the position also clears ``_pos`` —
+    # and the ratcheted/trailed level at exit is a required ledger field, not
+    # recoverable from ``initial_stop_px``.
+    stop_at_exit, stop_reason_at_exit = scenario.stop_px, "stop_hit"
+    for index, bar in enumerate(scenario.bars):
+        if bt._pos is None:
+            break
+        stop_at_exit, stop_reason_at_exit = bt._pos.stop_px, bt._pos.stop_reason
+        bt._last_close = bar[3]
+        bt._last_ts = 60_000 + index * 60_000
+        bt._manage_open(_candle(index, bar), snapshot)
+    if bt._pos is not None:
+        stop_at_exit, stop_reason_at_exit = bt._pos.stop_px, bt._pos.stop_reason
+    bt._flush_open_position()
+
+    rows = journal_repo.get_journal_entries(db)
+    assert len(rows) == 1, f"{scenario.name}: expected exactly one closed trade"
+    row = rows[0]
+    # The CLOSING leg's own fill price (the ledger's last row), distinct from the
+    # journal's volume-weighted ``exit_px`` across every banked tranche.
+    final_leg_px = float(bt._rows[-1]["avg_fill_px"])
+    db.close()
+    return {
+        "scenario": scenario.name,
+        "side": scenario.side.value,
+        "entry_px": _round(ENTRY),
+        "initial_stop_px": _round(scenario.stop_px),
+        "stop_px_at_exit": _round(stop_at_exit),
+        "stop_reason_at_exit": stop_reason_at_exit,
+        "final_leg_fill_px": _round(final_leg_px),
+        "exit_px_blended": _round(float(row["exit_px"])),
+        "exit_reason": row["exit_reason"],
+        "n_exits": int(row["n_exits"]),
+        "realized_R_gross": _round(float(row["realized_R"])),
+        "net_realized_R": _round(float(row["net_realized_R"])),
+        "net_pnl_usd": _round(float(row["net_pnl_usd"])),
+        "assumption_flags": dict(bt.assumption_flags),
+    }
+
+
+def _backtester(scenario: Scenario, db: DatabaseManager) -> PipelineBacktester:
+    config = {
+        **default_backtest_config(),
+        "taker_fee_bps": FEE_BPS,
+        "slippage_bps": SLIP_BPS,
+        "time_stop_bars": scenario.time_stop_bars,
+        "chandelier_period": scenario.chandelier_period,
+    }
+    bt = PipelineBacktester(config=config, capital_usd=100_000.0, variant="bt_golden")
+    bt._reset("hl_v_reversal", db)
+    return bt
+
+
+def _position(scenario: Scenario) -> _OpenPosition:
+    entry_fee = ENTRY * SIZE * (FEE_BPS / 10_000.0)
+    entry_slip = ENTRY * SIZE * (SLIP_BPS / 10_000.0)
+    return _OpenPosition(
+        trade_id=f"BTC-golden-{scenario.name}",
+        symbol="BTC",
+        side=scenario.side,
+        setup_id="hl_v_reversal",
+        entry_px=ENTRY,
+        entry_ts_ms=0,
+        size=SIZE,
+        initial_stop_px=scenario.stop_px,
+        r_distance=R_DIST,
+        stop_px=scenario.stop_px,
+        stop_reason="stop_hit",
+        target_px=scenario.target_px,
+        regime="RANGE",
+        risk_pct=0.01,
+        entry_fee=entry_fee,
+        entry_slippage=entry_slip,
+        breakeven_enabled=False,
+        breakeven_at_r=1.0,
+        trail=None,
+        initial_size=SIZE,
+        tp_targets_px=scenario.tp_targets_px,
+        tp_fractions=scenario.tp_fractions,
+    )
+
+
+def _candle(index: int, bar: _Bar) -> Candle:
+    open_px, high, low, close = bar
+    return Candle(
+        exchange_ts=60_000 + index * 60_000,
+        market="BTC",
+        timeframe=Timeframe.M1,
+        open=open_px,
+        high=high,
+        low=low,
+        close=close,
+        volume=10.0,
+        trades=0,
+    )
+
+
+def _round(value: float) -> float:
+    """Round to 1e-9 so a float's last ULP cannot make a golden file churn.
+
+    Coarse enough to absorb re-association noise, far finer than any real fill or
+    fee difference (a 1e-9 USD change is not a re-pricing).
+    """
+    return round(value, 9)

@@ -19,6 +19,7 @@ import pytest
 
 from backtest.journal_bridge import record_backtest_trade
 from backtest.run_manifest import (
+    EXECUTION_MODEL_VERSION,
     BacktestRunError,
     BacktestRunManifest,
     BacktestSourceProvenance,
@@ -57,6 +58,7 @@ def _metrics(
     run_id="test-run",
     provenance_clean=True,
     code_revision="abc1234",
+    execution_model_version=EXECUTION_MODEL_VERSION,
 ) -> BacktestRunMetrics:
     """Mint the metrics object the gate demands, standing in for a DB read.
 
@@ -71,8 +73,9 @@ def _metrics(
         strategy_id="test_strategy",
         code_revision=code_revision,
         provenance_clean=provenance_clean,
-        execution_model_version="v1",
+        execution_model_version=execution_model_version,
         config_sha256="0" * 64,
+        assumption_flags={"adverse_stop_gaps": 0, "same_bar_ambiguities": 0},
         n_trades=len(series),
         net_r=series,
         gross_r=series,
@@ -361,6 +364,7 @@ def _completed_run_db(
     run_id="run-1",
     code_revision="abc1234",
     db_name="journal.db",
+    execution_model_version=EXECUTION_MODEL_VERSION,
 ):
     """A REAL completed run: manifest + one journal row per net-R value.
 
@@ -383,7 +387,7 @@ def _completed_run_db(
         config={},
         config_sha256=config_hash({}),
         code_revision=code_revision,
-        execution_model_version="ohlc-threshold-v0",
+        execution_model_version=execution_model_version,
         started_at=1_000.0,
     )
     backtest_run_repo.start(db, manifest)
@@ -471,6 +475,66 @@ def test_hl_gate_cli_fails_closed_on_missing_registry(tmp_path, capsys) -> None:
 
     assert rc == 0  # the fail-closed report IS the honest output
     assert "registry" in capsys.readouterr().out
+
+
+def test_hl_gate_cli_errors_on_pre_v1_execution_model(tmp_path, capsys) -> None:
+    """P7: a run recorded under the OPTIMISTIC pre-v1 fill model is refused at the
+    CLI boundary, not merely inside ``evaluate_gate``.
+
+    This test is what makes ``_completed_run_db``'s default version bump safe. That
+    fixture now records ``EXECUTION_MODEL_VERSION`` (it claims to mirror what
+    ``PipelineBacktester.run`` leaves behind, and under v1 that is what it leaves
+    behind) — so without this case, a regression that dropped the check entirely
+    would go unnoticed: every other fixture would simply be recording an accepted
+    version.
+    """
+    db = _completed_run_db(
+        tmp_path, _STRONG_EDGE, run_id="run-v0", execution_model_version="ohlc-threshold-v0"
+    )
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-v0",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d",
+    ])
+
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "execution_model_version" in out
+    assert "ohlc-threshold-v0" in out
+
+
+def test_hl_gate_report_carries_the_execution_model_and_flags(tmp_path, capsys) -> None:
+    """P7 requires the flags REPORTED. A run whose manifest recorded gap/ambiguity
+    counts must surface them in the verdict rather than have them stop at the DB."""
+    db = _completed_run_db(tmp_path, _STRONG_EDGE, run_id="run-flags")
+    _set_assumption_flags(db, "run-flags", {"adverse_stop_gaps": 4, "same_bar_ambiguities": 2})
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-flags",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d",
+    ])
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert EXECUTION_MODEL_VERSION in out
+    assert "adverse_stop_gaps=4" in out
+    assert "same_bar_ambiguities=2" in out
+
+
+def _set_assumption_flags(db_path, run_id: str, flags: dict) -> None:
+    """Stamp flags onto an already-completed manifest row.
+
+    Written directly rather than replayed: this file tests the GATE's reporting
+    contract, and the producer side (``PipelineBacktester`` counting real gapped
+    bars) is pinned independently in ``test_backtest_exit_trace_conformance``.
+    """
+    db = DatabaseManager(str(db_path))
+    db.execute(
+        "UPDATE backtest_runs SET assumption_flags_json = ? WHERE run_id = ?",
+        (json.dumps(flags, sort_keys=True), run_id),
+    )
+    db.commit()
+    db.close()
 
 
 def test_hl_gate_cli_errors_on_missing_db(tmp_path, capsys) -> None:

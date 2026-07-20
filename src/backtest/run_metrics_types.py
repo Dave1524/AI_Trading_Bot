@@ -31,6 +31,13 @@ class BacktestRunMetrics:
     ``final_equity_usd`` are None iff ``n_trades == 0`` — there is deliberately
     no division anywhere in this service (B5).
 
+    ``execution_model_version`` + ``assumption_flags`` are the P7 pair (HL PR-25
+    slice 4). The version is a promotion PRECONDITION — the gate refuses anything
+    outside ``ACCEPTED_EXECUTION_MODEL_VERSIONS``. The flags
+    (``adverse_stop_gaps``, ``same_bar_ambiguities``) are REPORTED, never acted
+    on: P7 forbids silently discarding or "correcting" an affected trade, so they
+    annotate a run rather than filter it.
+
     Every field is required. That is load-bearing, not pedantry: constructing one
     of these by hand is an explicit claim about which run the series came from,
     so an ad hoc series can no longer reach the promotion gate by accident — only
@@ -44,6 +51,7 @@ class BacktestRunMetrics:
     provenance_clean: bool
     execution_model_version: str
     config_sha256: str
+    assumption_flags: dict[str, int]
     n_trades: int
     net_r: tuple[float, ...]
     gross_r: tuple[float, ...]

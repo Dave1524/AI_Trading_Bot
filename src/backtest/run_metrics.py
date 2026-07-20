@@ -146,6 +146,7 @@ def load_completed_run_metrics(
         provenance_clean=provenance_clean,
         execution_model_version=manifest.execution_model_version,
         config_sha256=manifest.config_sha256,
+        assumption_flags=dict(record.assumption_flags),
         n_trades=len(rows),
         net_r=net_r,
         gross_r=gross_r,

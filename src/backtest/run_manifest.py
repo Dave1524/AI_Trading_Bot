@@ -24,13 +24,24 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any
 
-# Honest naming (2026-07-17 amendment — code wins over the brief's original text):
-# today's OHLC fills are OPTIMISTIC on gaps. bar_exit_resolver.py never reads
-# bar.open, so a bar gapping clean through a stop still fills at the (more
-# favourable) stop price rather than the worse open price, and no test pins a gap
-# case. NEVER call this version "conservative" — it is not one. P1/P7's genuine
-# conservative policy becomes "ohlc-threshold-v1", keeping old rows distinguishable.
-EXECUTION_MODEL_VERSION = "ohlc-threshold-v0"
+# The execution model a NEW run records (HL PR-25 slice 4, P1/P7).
+#
+# "ohlc-threshold-v0" was honestly named: it never read ``bar.open``, so a bar
+# gapping clean through a stop still filled at the more favourable stop price.
+# "ohlc-threshold-v1" is the genuine conservative policy — see
+# ``bar_exit_resolver``'s module docstring for its four rules. The version is
+# bumped rather than the old behaviour patched in place precisely so pre-v1 rows
+# stay DISTINGUISHABLE: they remain auditable, but they are not promotable.
+EXECUTION_MODEL_VERSION = "ohlc-threshold-v1"
+
+# The versions the §5 promotion gate will compute a verdict for (P7: "promotion
+# requires the accepted execution-model version and fails closed if that field is
+# absent or unrecognised"). Deliberately EXCLUDES v0: its optimistic gap fills
+# inflate measured net edge, which is exactly the error that manufactures a
+# strategy appearing to clear the ~12 bps fee floor. A run recorded under any
+# other string — empty, legacy, or from a future model this build does not know —
+# is refused rather than assumed compatible.
+ACCEPTED_EXECUTION_MODEL_VERSIONS = frozenset({"ohlc-threshold-v1"})
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

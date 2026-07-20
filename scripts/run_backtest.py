@@ -49,17 +49,24 @@ from backtest.pipeline_backtester import (
 from backtest.yahoo_source import YahooDataSource
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
+from strategy import registry
 
 _DEFAULT_DB = "data/hl_trading.db"
 # Archive candles are 1m (as-deployed cadence); yfinance/HL OHLC research defaults daily.
 _DEFAULT_INTERVAL = {"yahoo": "1d", "archive": "1m", "hl": "1d"}
 _DEFAULT_VARIANT = {"yahoo": "bt_yahoo", "archive": "bt_trackA", "hl": "bt_hl"}
+# One owner for the supported source modes. The list used to appear three times
+# (argparse ``choices`` plus both dicts above), so adding a source could leave it
+# selectable but with no interval or variant default. Deriving the choices means
+# a new mode is unselectable until both dicts know about it, and the P4 coverage
+# test asserts the two dicts agree.
+_SOURCE_CHOICES = tuple(_DEFAULT_INTERVAL)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="PolyScalper HL strategy backtest.")
     parser.add_argument("--strategy", required=True, help="registered setup_id (e.g. hl_v_reversal)")
-    parser.add_argument("--source", default="yahoo", choices=["yahoo", "archive", "hl"],
+    parser.add_argument("--source", default="yahoo", choices=list(_SOURCE_CHOICES),
                         help="data source")
     parser.add_argument("--symbols", required=True,
                         help="yahoo: ticker (BTC-USD); archive/hl: HL coin, single recommended (BTC)")
@@ -97,6 +104,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    error = _validate_strategy(args.strategy)
+    if error is not None:
+        print(error)
+        return 1
     interval = args.interval or _DEFAULT_INTERVAL[args.source]
     variant = args.variant or _DEFAULT_VARIANT[args.source]
     db = DatabaseManager(args.db)
@@ -111,6 +122,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.report:
         print(reports.render_report(reports.compute_metrics(result)))
     return 0
+
+
+def _validate_strategy(setup_id: str) -> str | None:
+    """None when ``setup_id`` is registered, else the operator-facing error (P6).
+
+    Runs FIRST in ``main`` so an unknown strategy costs nothing: no journal
+    database is created, no source is constructed (Yahoo/HL would reach the
+    network), and above all no ``backtest_runs`` manifest is minted. Without it
+    the failure still happened — but as a traceback out of ``StrategyAdapter``,
+    after the DB file already existed.
+    """
+    registered = sorted(meta.setup_id for meta in registry.list_registered())
+    if setup_id in registered:
+        return None
+    return (
+        f"ERROR: unknown --strategy {setup_id!r}. "
+        f"Registered strategies: {', '.join(registered)}"
+    )
 
 
 def _build_source(args: argparse.Namespace, interval: str):
@@ -199,9 +228,23 @@ def _print_summary(
         f"  max DD:      {metrics.max_dd:.2%}\n"
         f"  total R (GROSS, observational — NOT the promotion series): "
         f"{backtester.total_r:+.2f}\n"
-        f"  net P&L:     {net_pnl:+.2f} USD  (capital {args.capital:.0f} → {final_equity:.2f})"
+        f"  net P&L:     {net_pnl:+.2f} USD  (capital {args.capital:.0f} → {final_equity:.2f})\n"
+        f"  exec model:  {run_metrics_summary.execution_model_version}  "
+        f"{_render_assumption_flags(run_metrics_summary.assumption_flags)}"
         f"{dirty_line}"
     )
+
+
+def _render_assumption_flags(flags: dict) -> str:
+    """P7: surface the run's OHLC/gap uncertainty rather than hiding it.
+
+    Reported, never applied — an affected trade is NOT discarded or "corrected".
+    An empty dict prints explicitly, so 'this run had none' cannot be confused
+    with 'the counters never reached the CLI'.
+    """
+    if not flags:
+        return "(no assumption flags recorded)"
+    return " ".join(f"{name}={count}" for name, count in sorted(flags.items()))
 
 
 if __name__ == "__main__":
