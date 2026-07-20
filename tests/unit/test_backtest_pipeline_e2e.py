@@ -8,6 +8,8 @@ where the existing analysis stack reads it back. Deterministic by construction.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from backtest import reports
@@ -16,7 +18,7 @@ from backtest.pipeline_backtester import (
     _OpenPosition,
     default_backtest_config,
 )
-from backtest.run_manifest import BacktestRunError, code_revision, config_hash
+from backtest.run_manifest import BacktestRunError, config_hash
 from domain.events import Candle
 from domain.types import Side, Timeframe
 from storage import backtest_run_repo, hl_fills_repo, journal_repo
@@ -333,7 +335,16 @@ def test_manifest_event_count_config_sha_and_code_revision_are_wired(
     """FIX 2 (PR-25 slice-1 review): pin the WIRING between the pipeline and the
     manifest fields — a gutted ``_fold_event`` (body -> ``return``) or a hardcoded
     ``config_sha256``/``code_revision`` must fail these, not just SQLite
-    round-trip tests of a literal value."""
+    round-trip tests of a literal value.
+
+    The revision leg used to read ``== code_revision()``, re-calling the very
+    function that produced the stored value: both sides moved together, so a
+    hardcoded revision could NOT fail it — and it shelled out to real git on top.
+    It now compares against the value ``tests/unit/conftest.py`` pinned into the
+    environment, which the pipeline never sees except through ``code_revision()``.
+    ``code_revision()``'s own resolution logic is tested directly, with the git
+    seam stubbed, in ``test_backtest_run_manifest.py``.
+    """
     candles = _v_shape_candles()
     cfg = _config()
     bt = PipelineBacktester(config=cfg, capital_usd=10_000.0)
@@ -343,8 +354,7 @@ def test_manifest_event_count_config_sha_and_code_revision_are_wired(
 
     assert record.event_count == len(candles)
     assert record.manifest.config_sha256 == config_hash(cfg)
-    assert record.manifest.code_revision  # non-empty
-    assert record.manifest.code_revision == code_revision()
+    assert record.manifest.code_revision == os.environ["HL_CODE_REVISION"]
 
 
 def _price_stream(base: float, n: int = 20) -> list[Candle]:

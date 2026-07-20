@@ -210,13 +210,77 @@ def test_hl_gate_ruin_is_deterministic_under_seed() -> None:
 # --- Verdict & report shape ---------------------------------------------------------
 
 
-def test_hl_gate_overall_is_and_of_three_booleans_in_dict() -> None:
-    report = _gate(_STRONG_EDGE)
-    payload = report.to_dict()
+class TestEveryCriterionGatesTheVerdict:
+    """Each §5 criterion must be load-bearing in ``overall_pass`` ON ITS OWN.
 
-    assert payload["overall_pass"] is (
-        payload["dsr_pass"] and payload["pf_pass"] and payload["ruin_pass"]
-    )
+    This class replaces an assertion that rebuilt the conjunction from the SAME
+    report (``overall_pass is (dsr and pf and ruin)``). Both sides moved together,
+    so it could only ever discriminate a conjunct that happened to be the sole
+    False — and the fixture it used measures ``(True, True, False)``. Dropping
+    DSR *or* PF from the verdict survived the full suite green; only ruin was
+    pinned, and only by accident.
+
+    So: one fixture per criterion, each failing EXACTLY the criterion under test
+    while the other two pass WITH MARGIN — asserted, not assumed, because a
+    fixture that drifts into a second failure silently stops pinning anything.
+    A criterion deleted from the conjunction turns its own test red here.
+    """
+
+    def test_dsr_alone_can_sink_the_verdict(self) -> None:
+        """Six trades: PF 2.5 and zero ruin, but n is far too small for 95%."""
+        report = _gate([1.0, -0.4] * 3, risk_per_trade_pct=0.005)
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (False, True, True)
+        assert report.overall_pass is False
+        # Margins: the two PASSING checks must not be near their thresholds.
+        assert report.profit_factor > PF_FLOOR + 0.5
+        assert report.ruin_fraction < RUIN_EPSILON / 2
+        assert report.dsr_confidence < DSR_CONFIDENCE - 0.1
+
+    def test_pf_alone_can_sink_the_verdict(self) -> None:
+        """600 trades at a 1.4 profit factor: DSR is comfortable, ruin is nil,
+        and the 1.5 floor is the only thing standing in the way."""
+        report = _gate(
+            [1.0] * 350 + [-1.0] * 250,
+            n_trials=1,
+            trial_sharpes=[0.5],
+            risk_per_trade_pct=0.0005,
+        )
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (True, False, True)
+        assert report.overall_pass is False
+        assert report.dsr_confidence > DSR_CONFIDENCE + 0.02
+        assert report.ruin_fraction < RUIN_EPSILON / 2
+        assert report.profit_factor < PF_FLOOR - 0.05
+
+    def test_ruin_alone_can_sink_the_verdict(self) -> None:
+        """The same strong edge, risked at 2% per trade: DSR and PF are
+        emphatic, and the trade-shuffle breaches the 5% breaker regardless."""
+        report = _gate(_STRONG_EDGE, risk_per_trade_pct=0.02)
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (True, True, False)
+        assert report.overall_pass is False
+        assert report.dsr_confidence > DSR_CONFIDENCE + 0.02
+        assert report.profit_factor > PF_FLOOR + 0.5
+        assert report.ruin_fraction > RUIN_EPSILON * 10
+
+    def test_all_three_passing_is_the_only_route_to_promotable(self) -> None:
+        """The complement — otherwise a verdict hardwired to False would satisfy
+        all three tests above."""
+        report = _gate(
+            [1.0] * 350 + [-0.2] * 250,
+            n_trials=1,
+            trial_sharpes=[0.5],
+            risk_per_trade_pct=0.0005,
+        )
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (True, True, True)
+        assert report.overall_pass is True
+
+
+def test_hl_gate_report_dict_is_typed_and_json_able() -> None:
+    payload = _gate(_STRONG_EDGE).to_dict()
+
     for key in ("dsr_pass", "pf_pass", "ruin_pass", "overall_pass"):
         assert isinstance(payload[key], bool)
     for key in ("variant", "n_trades", "n_trials", "cost_bps"):

@@ -1822,3 +1822,50 @@ revert, ambiguity flag, both flag call sites, reader and manifest plumbing, vers
 accepted-version set, gate check removal, catalogue deletion, hollow contract case, CLI
 validation removal, source-table drift); **all 15 reddened**. Two of my own tests were wrong
 and were fixed rather than accommodated — see DOC-009 [2026-07-20].
+
+### [2026-07-20] — HL PR-26 (post-review): make the promotion criteria and provenance actually pinned
+
+A full read-only `/review` of the harness (five parallel reviewers, every blocker
+independently reproduced) found that the PR-25 suite could not detect several of the
+safety properties it was written to guarantee. Recorded in DOC-010 as Snags #54–#63.
+This entry covers the two closed here — **#55 and #56**. Tests only: **zero `src/`
+changes**, confirmed by `git diff --stat -- src/ scripts/`.
+
+**What was broken.** Three defects, each mutation-verified as surviving the full
+4266-test suite:
+
+| Defect | Mutation that survived |
+|---|---|
+| The verdict assertion rebuilt `dsr and pf and ruin` from the SAME report | `overall_pass = pf_pass and ruin_pass` (DSR stops gating); `= dsr_pass and ruin_pass` (PF stops gating) |
+| `code_revision()` untested as a PRODUCER — every `-dirty` in the suite was a hardcoded fixture string | `return sha` instead of `return f"{sha}-dirty" if dirty else sha` → every dirty build reports clean, B-DIRTY never fires |
+| `_advance_breakeven` / `_advance_trail` unreachable — all fixtures hardcoded `breakeven_enabled=False`, `trail=None` | a bare `return` as each function's first statement |
+
+Only the ruin conjunct was pinned, and only by accident: the fixture measured
+`(True, True, False)` with `ruin_fraction=0.017` against `ε=0.01`.
+
+**What landed.** `TestEveryCriterionGatesTheVerdict` — three fixtures, each failing
+EXACTLY one criterion while the other two pass WITH MARGIN (asserted, not assumed),
+derived empirically rather than guessed, plus an all-pass complement so a verdict
+hardwired to `False` cannot satisfy them. `TestCodeRevisionProducesHonestProvenance` —
+`code_revision()` with the `_run_git` seam stubbed across clean / dirty / empty-sha /
+`SubprocessError` / `OSError`, including a producer→consumer bridge asserting the string
+it emits on a dirty tree is one `run_metrics._is_clean_revision` actually rejects. Three
+golden scenarios (`long_breakeven_stop_after_mfe`, `short_breakeven_stop_after_mfe`,
+`long_trail_tightens_then_stops_out`) reach the two dead paths, with semantic guards that
+survive REGENERATION. An autouse `HL_CODE_REVISION` fixture in `tests/unit/conftest.py`
+removes real `git` from ~21 call sites, and `test_backtest_pipeline_e2e.py`'s revision
+assertion compares against that pinned value instead of re-calling the producer.
+
+**Verification.** `make test-unit` **4279 passed / 1 skipped** (up 13), `make lint` clean,
+`make test-hl` 2585 passed. All **eight** mutants above reddened against the FULL suite.
+Git-independence proven empirically rather than asserted: with `git` replaced by a stub
+exiting 127, **4278 of 4279 pass** — the single failure is
+`test_hl_registry_resolves_git_sha_when_available`, an out-of-scope deliberate integration
+test that asserts `isinstance(git_dirty, bool)` and therefore cannot invert under mutation.
+Golden file: 57 insertions, **0 deletions** — new coverage re-priced no existing trace.
+
+**Correction to the review's framing.** The old e2e assertion was NOT a pure tautology for
+the wiring claim — a hardcoded pipeline value would have failed it. Its real defects were
+reading ambient git, and a docstring implying it covered `code_revision()` itself, which it
+never could. Both are now separated: wiring pinned in the e2e test, resolution logic pinned
+with the seam stubbed.

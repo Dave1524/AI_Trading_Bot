@@ -31,6 +31,7 @@ from backtest.pipeline_backtester import (
 )
 from domain.events import Candle
 from domain.types import Side, Timeframe
+from exits.chandelier import ChandelierTrail
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
 
@@ -65,6 +66,12 @@ class Scenario:
     time_stop_bars: int = 0
     atr_1m: float | None = None  # None keeps ChandelierTrail dormant
     chandelier_period: int = 1
+    breakeven_enabled: bool = False
+    breakeven_at_r: float = 1.0
+    # None leaves ``_OpenPosition.trail`` unset, which makes ``_advance_trail`` a
+    # no-op. Every scenario left it None until 2026-07-20, so the whole function
+    # could be replaced by a bare ``return`` with the suite green.
+    trail_k: float | None = None
 
 
 SCENARIOS: tuple[Scenario, ...] = (
@@ -191,6 +198,50 @@ SCENARIOS: tuple[Scenario, ...] = (
         target_px=51_000.0,
         bars=((50_000.0, 50_050.0, 49_960.0, 50_120.0),),
     ),
+    # --- stops that MOVE. Until these landed, `_advance_breakeven` and
+    # `_advance_trail` could each be replaced by a bare `return` with the entire
+    # 4266-test suite green, and `test_backtest_golden_traces`'s `stop_reasons`
+    # filter listed a "breakeven_stop" no committed row could ever carry.
+    Scenario(
+        name="long_breakeven_stop_after_mfe",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=51_000.0,
+        breakeven_enabled=True,
+        bars=(
+            # +1.33R excursion arms breakeven: stop 49850 -> entry 50000.
+            (50_000.0, 50_200.0, 49_950.0, 50_150.0),
+            # Opens above the ARMED stop, then trades through it -> fills at
+            # entry, reason breakeven_stop. Under the initial 49850 stop this
+            # bar would not have exited at all.
+            (50_100.0, 50_120.0, 49_900.0, 49_950.0),
+        ),
+    ),
+    Scenario(
+        name="short_breakeven_stop_after_mfe",
+        side=Side.SHORT,
+        stop_px=SHORT_STOP,
+        target_px=49_000.0,
+        breakeven_enabled=True,
+        bars=(
+            (50_000.0, 50_050.0, 49_800.0, 49_850.0),
+            (49_900.0, 50_100.0, 49_880.0, 50_050.0),
+        ),
+    ),
+    Scenario(
+        name="long_trail_tightens_then_stops_out",
+        side=Side.LONG,
+        stop_px=LONG_STOP,
+        target_px=51_000.0,
+        atr_1m=100.0,
+        trail_k=3.0,
+        bars=(
+            # Chandelier (period 1, k 3.0) on a 50600 high with ATR 100 lifts the
+            # stop to 50600 - 300 = 50300, far above the 49850 it started at.
+            (50_000.0, 50_600.0, 49_950.0, 50_550.0),
+            (50_500.0, 50_520.0, 50_200.0, 50_250.0),
+        ),
+    ),
 )
 
 
@@ -284,9 +335,17 @@ def _position(scenario: Scenario) -> _OpenPosition:
         risk_pct=0.01,
         entry_fee=entry_fee,
         entry_slippage=entry_slip,
-        breakeven_enabled=False,
-        breakeven_at_r=1.0,
-        trail=None,
+        breakeven_enabled=scenario.breakeven_enabled,
+        breakeven_at_r=scenario.breakeven_at_r,
+        trail=(
+            None
+            if scenario.trail_k is None
+            else ChandelierTrail(
+                period=scenario.chandelier_period,
+                k=scenario.trail_k,
+                side=scenario.side.value,
+            )
+        ),
         initial_size=SIZE,
         tp_targets_px=scenario.tp_targets_px,
         tp_fractions=scenario.tp_fractions,

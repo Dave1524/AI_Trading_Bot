@@ -55,7 +55,15 @@ def test_golden_file_covers_every_scenario_in_the_catalogue() -> None:
 
 
 def test_the_golden_run_is_reproducible_within_a_process() -> None:
-    """No hidden ambient state (clock, uuid, git, cwd) leaks into a trace."""
+    """No PER-CALL nondeterminism (uuid, clock, unseeded RNG) reaches a trace.
+
+    Scoped deliberately: two calls in ONE process cannot detect cwd, git state,
+    or env, because those are constant for the process's lifetime. Those sources
+    are excluded by CONSTRUCTION instead — ``_run_scenario`` drives the
+    backtester white-box and emits no run_id, timestamp, or code_revision field
+    — not by this assertion. (An earlier docstring claimed it covered git and
+    cwd; it never could.)
+    """
     assert build_traces() == build_traces()
 
 
@@ -126,6 +134,59 @@ class TestGoldenDataObeysTheConservativePolicy:
     def test_no_trace_reports_an_impossible_exit_count(self, committed: list[dict]) -> None:
         for row in committed:
             assert row["n_exits"] >= 1, row["scenario"]
+
+    def test_every_stop_that_can_move_has_a_trace_where_it_did(
+        self, committed: list[dict]
+    ) -> None:
+        """``_advance_breakeven`` and ``_advance_trail`` were EACH replaceable by
+        a bare ``return`` with the full suite green — no fixture ever enabled
+        them, so the golden catalogue could not reach either reason and the
+        ``stop_reasons`` set below listed a ``breakeven_stop`` no row carried.
+
+        A stop that never leaves its initial level is precisely the
+        deleted-function symptom, so assert the movement, not just the label.
+        """
+        by_reason: dict[str, list[dict]] = {}
+        for row in committed:
+            by_reason.setdefault(row["exit_reason"], []).append(row)
+
+        for reason in ("breakeven_stop", "runner_trail_stop"):
+            rows = by_reason.get(reason, [])
+            assert rows, f"no golden trace reaches {reason} — that path is unpinned"
+            for row in rows:
+                start, moved = row["initial_stop_px"], row["stop_px_at_exit"]
+                assert moved != start, f"{row['scenario']}: {reason} never moved the stop"
+                if row["side"] == "LONG":
+                    assert moved > start, f"{row['scenario']}: long stop moved the wrong way"
+                else:
+                    assert moved < start, f"{row['scenario']}: short stop moved the wrong way"
+
+        # TWO different functions emit ``runner_trail_stop``: ``_advance_trail``
+        # on a plain position, and ``_advance_ladder_runner`` once a ladder's
+        # rungs are exhausted. Requiring only "a runner_trail_stop row exists"
+        # let the LADDER row satisfy the check while ``_advance_trail`` was dead
+        # — that mutant survived regeneration until this split was added.
+        # ``n_exits`` is the structural tell: 1 = no ladder, >1 = banked tranches.
+        trailed = by_reason["runner_trail_stop"]
+        assert any(row["n_exits"] == 1 for row in trailed), (
+            "no NON-ladder trail trace — `_advance_trail` is unpinned even though "
+            "`_advance_ladder_runner` covers the same exit_reason"
+        )
+        assert any(row["n_exits"] > 1 for row in trailed), (
+            "no ladder-runner trail trace — `_advance_ladder_runner` is unpinned"
+        )
+
+    def test_a_breakeven_stop_lands_exactly_on_entry(self, committed: list[dict]) -> None:
+        """The specific claim `_advance_breakeven` makes: the stop becomes the
+        ENTRY price. 'Moved somewhere tighter' would also satisfy the test above,
+        so pin the destination too."""
+        breakeven = [row for row in committed if row["exit_reason"] == "breakeven_stop"]
+        assert breakeven, "no breakeven trace to check"
+
+        for row in breakeven:
+            assert row["stop_px_at_exit"] == row["entry_px"], row["scenario"]
+            # Exiting AT entry is still a loss: the round trip's costs are unrecoverable.
+            assert row["net_realized_R"] < 0.0, row["scenario"]
 
     def test_costs_always_make_net_worse_than_gross(self, committed: list[dict]) -> None:
         """Net R must sit below gross R in every trace — the fee/slippage legs are
