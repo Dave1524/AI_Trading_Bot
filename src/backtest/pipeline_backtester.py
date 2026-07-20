@@ -25,6 +25,11 @@ from uuid import uuid4
 import pandas as pd
 
 from backtest.bar_exit_resolver import ExitContext, resolve_bar_exit, resolve_bar_ladder_exit
+from backtest.config_adapter import (
+    ARCHIVE_OVERLAYS,
+    OHLC_OVERLAYS,
+    build_research_config,
+)
 from backtest.data_source import BacktestDataSource
 from backtest.journal_bridge import (
     DEFAULT_BACKTEST_VARIANT,
@@ -41,10 +46,10 @@ from backtest.run_manifest import (
 )
 from backtest.simulator import ExecutionKPIs, SimResult, _NullRedisOps
 from backtest.strategy_adapter import StrategyAdapter
+from config.schema import GlobalConfig
 from domain.events import Candle
 from domain.types import Side
 from exits.chandelier import ChandelierTrail
-from exits.default_management_profiles import DEFAULT_MANAGEMENT_PROFILES
 from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
@@ -65,22 +70,7 @@ _DEFAULT_SLIPPAGE_BPS = 0.0  # per leg; 0 = back-compat (sim charged no slippage
 # Track-A honest cost: 2.5 fee + 3.5 slip per leg = 12 bps round trip — the live
 # cost floor the as-deployed path pays (brief AC6). The archive preset charges it
 # by default; OHLC (Track B) keeps 0 slip for back-compat unless overridden.
-_DEFAULT_ARCHIVE_SLIPPAGE_BPS = 3.5
 _DEFAULT_CHANDELIER_PERIOD = 3
-# Every OHLC source (yahoo/hl) stamps synthetic uniform timestamps 60_000 ms apart —
-# one base ``Timeframe.M1`` candle per source bar regardless of ``--interval`` (see
-# yahoo_source / hl_source). A strategy that samples ONE close per bar window buckets
-# on ``updated_ts_ms // *_bar_interval_ms``; its knob must therefore equal that 60_000
-# spacing or it under-samples. hl_ewmac shipped a 86_400_000 (1d) default → a 1440×
-# under-sample → its 256-bar warmup was never reached on any OHLC run (0 trades). The
-# preset pins EVERY per-strategy bar-window knob to the synthetic spacing so one source
-# bar advances every strategy's sampler by exactly one bar.
-_SYNTHETIC_BAR_INTERVAL_MS = 60_000
-_BAR_INTERVAL_MS_KNOBS = (
-    "ewmac_bar_interval_ms",
-    "carry_bar_interval_ms",
-    "v_reversal_bar_interval_ms",
-)
 # Ladder runner trail k (fix-hl-backtest-ratchet-exit-style): regime-independent,
 # mirrors live's ``tp_cfg.get("k_trail", 3.0)`` used uniformly for the runner-only
 # Chandelier (REC 2) — unlike the legacy whole-position trail, which instead reads
@@ -94,103 +84,61 @@ _FUNDING_INTERVAL_HOURS = 8.0
 _SECONDS_PER_HOUR = 3600.0
 
 
-# Interval-appropriate stop floors (fix-hl-interval-aware-stop-cost-floor). The 10 bps
-# ``min_atr_pct`` floor is calibrated for 1m noise; on a daily bar (range often >100 bps)
-# it places the stop a fraction of the move away, inflating R multiples and Sharpe. These
-# widen the floor to each interval's noise band. k_atr is NOT overridden — k × ATR already
-# scales with interval because the snapshot ATR is the fed-bar's ATR.
-_STOP_PARAMS_BY_INTERVAL: dict[str, dict[str, Any]] = {
-    "1h": {"min_atr_pct": 0.0050},  # 50 bps floor — hourly noise band (> 36 bps cost floor)
-    "1d": {"min_atr_pct": 0.0100},  # 100 bps floor — daily noise band
-}
-
-# Per-interval strategy params (fix-hl-timeframe-aware-strategy-params). The retest band is
-# an ATR fraction (auto-scales with no constant); rel_volume_min is the per-interval knob.
-# COUNTERINTUITIVE (verified on BTC-USD 2021-2024 daily): a daily breakout demands a LOWER,
-# not higher, multiplier — daily volume is smoother so relative-volume spikes are smaller
-# (p95 ≈ 1.6 vs the 1m world). The brief's 2.2 prior starves the setup to 0 trades; 1.8 (the
-# detected-break threshold) fires ~5 and keeps the high-conviction breaks that actually retest.
-# Nested interval → setup; live 1m is a pure no-op fallback.
-_TIMEFRAME_PARAMS: dict[str, dict[str, dict[str, Any]]] = {
-    "1d": {"hl_abrupte_ontsnapping": {"rel_volume_min": 1.8}},
-}
+# The interval stop-floor table and the per-interval strategy params used to be
+# hand-copied here from DEFAULT_HL_RISK_CONFIG ("keep in sync"). They drifted: the copy
+# carried only 1h/1d against live's 15m/1h/4h/1d, so a 4h research run silently fell
+# back to the 1m 10 bps floor. Both now resolve from the live builder via
+# config_adapter — there is no second copy to keep in sync.
 
 
 def default_backtest_config(bar_interval: str = "1d") -> dict[str, Any]:
-    """A price-action-mode config preset for OHLC research runs.
+    """Track-B preset: the live runtime defaults under the OHLC research overlays.
 
-    Microstructure gates OFF (no order book on OHLC); the optional-veto gates
-    (edge-vs-cost, no-trade-zone, volatile-veto) default OFF so a run produces
-    trades with current SPEC-009 stop/target/sizing defaults. Tuning these per
-    timeframe is the documented follow-up (the M1 thresholds do not transfer).
+    No longer a hand-written dict (HL PR-25 slice 3, P5). Every value resolves from
+    ``config.hl_runtime_defaults`` and deviates only through the named overlays in
+    ``OHLC_OVERLAYS``, each carrying a reason that reaches the run manifest:
+    ``ohlc_no_orderbook`` (no L2 on OHLC), ``synthetic_bar_spacing`` (uniform 60 s
+    source timestamps), ``optional_vetoes_off`` (attribution), and
+    ``zero_slippage_backcompat`` (understates cost; preserves pre-2026-07 Track-B
+    comparability).
 
-    ``bar_interval`` stamps the source interval so the stop engine overlays
-    interval-appropriate stop floors (``_STOP_PARAMS_BY_INTERVAL``); the cost
-    floor is enabled here too so HTF backtests match live's fee-aware sizing.
-
-    Every per-strategy bar-window knob is pinned to the OHLC sources' 60_000-ms
-    synthetic spacing (``_BAR_INTERVAL_MS_KNOBS``) so each source bar advances a
-    strategy's close sampler by exactly one bar — the parity that the hl_ewmac
-    0-trades bug (a 1d bucket over a 1m-spaced stream) violated.
+    The previous hand-written form had silently diverged from live on sizing risk,
+    the regime clock, and the interval stop-floor table — see ``config_adapter``.
     """
-    bar_interval_knobs = {
-        knob: _SYNTHETIC_BAR_INTERVAL_MS for knob in _BAR_INTERVAL_MS_KNOBS
-    }
-    return {
-        **bar_interval_knobs,
-        "require_microstructure_gates": False,
-        "risk_per_trade_pct": 0.005,
-        "max_leverage": 3.0,
-        "taker_fee_bps": _DEFAULT_TAKER_FEE_BPS,
-        "slippage_bps": _DEFAULT_SLIPPAGE_BPS,
-        "chandelier_period": _DEFAULT_CHANDELIER_PERIOD,
-        "time_stop_bars": 0,  # 0 = disabled; bar-count time-stop (not wall-clock)
-        "edge_vs_cost_enabled": False,
-        "no_trade_zone_enabled": False,
-        "volatile_regime_mode": "off",
-        "bar_interval": str(bar_interval),
-        "stop_params_by_interval": _STOP_PARAMS_BY_INTERVAL,
-        "min_stop_cost_mult": 3.0,
-        "edge_vs_cost_round_trip_bps": 12.0,
-        "timeframe_params": _TIMEFRAME_PARAMS,
-        # fix-hl-backtest-ratchet-exit-style: stop management once a tp_split ladder
-        # is present. "ratchet" matches current live behavior (stop -> entry after
-        # TP1, -> TP(k-1) after TPk, then Chandelier-trail the runner); "frozen"
-        # never moves the stop from its initial level (the research A/B toggle).
-        "exit_style": "ratchet",
-        # fix-hl-backtest-ratchet-exit-style-parity: without this, no strategy ever
-        # gets a tp_split ladder in the harness (management_profile_for() resolves to
-        # None), so --exit-style ratchet/frozen has nothing to act on and silently
-        # replays as identical single-target trades — not the as-deployed behavior
-        # the harness exists to measure. Same source live uses (run_hl.py).
-        "management_profiles": DEFAULT_MANAGEMENT_PROFILES,
-    }
+    return build_research_config(
+        _research_global_config(), overlays=OHLC_OVERLAYS, bar_interval=bar_interval
+    ).values
 
 
 def default_archive_config(bar_interval: str = "1m") -> dict[str, Any]:
     """Track-A preset: the as-deployed microstructure-gated pipeline over the archive.
 
-    Identical to the OHLC research preset (``default_backtest_config``) EXCEPT:
+    Same live-derived base as Track B, differing only in its overlays: the archive
+    replays a RECORDED L2 book and OI stream, so ``archive_recorded_l2`` runs the
+    entry confirmation exactly as live, and no ``zero_slippage_backcompat`` is
+    applied — the archive pays the honest ~12 bps round trip (2.5 fee + 3.5 slip
+    per leg). That is the one fidelity question the archive answers that OHLC cannot.
 
-    - **microstructure gates ON** (``require_microstructure_gates=True``) — the
-      recorded L2 book feeds ``l2_imbalance`` and the real OI stream feeds
-      ``funding_rate``, so the entry confirmation runs exactly as live. This is
-      the one fidelity question the archive can answer: does feeding the gated
-      pipeline real L2 + funding change which trades fire vs Track B's gates-OFF
-      OHLC approximation, and by how much.
-    - **honest live cost** — 2.5 fee + 3.5 slip per leg (12 bps round trip), the
-      cost floor the live path pays. Track B leaves slip at 0 for back-compat.
-
-    The recorded candle stream is 1m, so ``bar_interval`` defaults to ``"1m"`` —
-    the as-deployed live cadence (no HTF stop-floor overlay; the live 1m floor
-    governs). The optional-veto gates (edge-vs-cost, no-trade-zone, volatile)
-    stay OFF as in Track B so the ON/OFF divergence is attributable to the
-    microstructure gate alone.
+    The recorded candle stream is 1m, so ``bar_interval`` defaults to ``"1m"`` — the
+    as-deployed live cadence (no HTF stop-floor overlay; the live 1m floor governs).
     """
-    config = default_backtest_config(bar_interval=bar_interval)
-    config["require_microstructure_gates"] = True
-    config["slippage_bps"] = _DEFAULT_ARCHIVE_SLIPPAGE_BPS
-    return config
+    return build_research_config(
+        _research_global_config(), overlays=ARCHIVE_OVERLAYS, bar_interval=bar_interval
+    ).values
+
+
+def _research_global_config() -> GlobalConfig:
+    """The ``GlobalConfig`` the presets resolve live defaults from.
+
+    ``GlobalConfig()`` rather than ``load_config()`` deliberately: a preset that read
+    ``defaults.yaml`` off disk would make every backtest's resolved config — and so
+    its ``config_hash`` — depend on the caller's working directory and environment.
+    ``HyperliquidConfig.exits`` defaults to ``{}``, so the documented HL-isolated
+    fallbacks in ``hl_runtime_defaults`` govern, which is the same value live
+    resolves whenever that YAML block is absent. A run that must honour a tuned
+    ``defaults.yaml`` should call ``build_research_config`` with a loaded config.
+    """
+    return GlobalConfig()
 
 
 @dataclass

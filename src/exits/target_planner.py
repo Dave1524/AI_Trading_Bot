@@ -64,7 +64,13 @@ _DEFAULT_BREAKEVEN_ENABLED = True
 _DEFAULT_TIME_STOP_SEC = 3600
 _DEFAULT_TIME_STOP_SEC_RANGE = 1800
 _DEFAULT_SLIPPAGE_BPS_LEG = 5.0
-_DEFAULT_TAKER_FEE_BPS_LEG = 2.5
+# Public: the HL taker fee per leg, mirrored (not redefined) by defaults.yaml
+# hyperliquid.exits.target_planner.taker_fee_entry_bps/taker_fee_exit_bps. The
+# backtest cost model resolves its fee from here via config.hl_runtime_defaults
+# rather than restating 2.5 — one owner, so live and research cannot price a fill
+# differently (HL PR-25 slice 3, P5).
+TAKER_FEE_BPS_PER_LEG = 2.5
+_DEFAULT_TAKER_FEE_BPS_LEG = TAKER_FEE_BPS_PER_LEG
 _DEFAULT_EXPECTED_HOLD_HOURS = 4.0
 
 

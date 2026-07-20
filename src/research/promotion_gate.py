@@ -24,8 +24,9 @@ test ``test_hl_gate_dsr_definition_is_pinned_to_primitives`` holds this composit
 
 MC ruin is a NEW empirical trade-shuffle (deliberately NOT the parametric Bernoulli in
 ``src/validation/monte_carlo.py``): fixed-seed permutations of the ACTUAL trade sequence,
-compounded at ``risk_per_trade_pct`` (default 0.005 — the ``risk.hl_sizing`` structural
-convention), ruin = fraction of paths whose equity draws down ≥ 5% from its running peak.
+compounded at ``risk_per_trade_pct`` (the LIVE fraction, from
+``config.hl_runtime_defaults``), ruin = fraction of paths whose equity draws down ≥ 5%
+from its running peak.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Sequence
+
+from config.hl_runtime_defaults import DEFAULT_HL_RISK_PER_TRADE_PCT
 from dataclasses import dataclass, field
 from statistics import variance
 
@@ -63,7 +66,12 @@ PF_FLOOR = 1.5          # §5(2): PF ≥ 1.5 net of 12 bps (raised from 1.3, 202
 RUIN_EPSILON = 0.01     # §5(3): ≤ 1% of shuffles may breach the breaker
 DD_BREAKER_PCT = 0.05   # SPEC-000 drawdown_circuit_breaker: 5%
 COST_BPS = 12.0         # honest round trip — the series' stated cost basis
-DEFAULT_RISK_PER_TRADE_PCT = 0.005  # risk.hl_sizing structural-sizing convention
+# The LIVE risk fraction, resolved from the one HL runtime-default builder rather than
+# restated (HL PR-25 slice 3, P5). Was a hardcoded 0.005 while live risks 0.01, so the
+# ruin estimate compounded the trade sequence at half the risk a promoted config would
+# actually take — an optimistic ruin number on the one check meant to be pessimistic.
+# The harness that GENERATES the trades and the gate that JUDGES them must agree.
+DEFAULT_RISK_PER_TRADE_PCT = DEFAULT_HL_RISK_PER_TRADE_PCT
 DEFAULT_MC_PATHS = 2_000
 DEFAULT_MC_SEED = 20_260_705  # brief date — fixed seed keeps ruin reproducible
 
