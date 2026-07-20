@@ -24,6 +24,9 @@ from domain.types import Timeframe
 BASE_TS = 60_000
 _FUNDING_INTERVAL_HOURS = 8.0
 _SECONDS_PER_HOUR = 3600.0
+# The fixtures below emit candles 60 s apart; the accrual must derive that from
+# the stream rather than from whatever interval the config declares (PR-28).
+_OBSERVED_SPACING_SEC = 60.0
 
 
 def _candle(i: int, o: float, h: float, low: float, c: float) -> Candle:
@@ -81,12 +84,12 @@ class _FundingSource:
             yield c
 
 
-def _config() -> dict:
-    return {**default_backtest_config(bar_interval="1m"), "vol_atr_percentile": 101.0}
+def _config(bar_interval: str = "1m") -> dict:
+    return {**default_backtest_config(bar_interval=bar_interval), "vol_atr_percentile": 101.0}
 
 
-def _run(source) -> tuple[PipelineBacktester, object]:
-    bt = PipelineBacktester(config=_config(), capital_usd=10_000.0)
+def _run(source, bar_interval: str = "1m") -> tuple[PipelineBacktester, object]:
+    bt = PipelineBacktester(config=_config(bar_interval), capital_usd=10_000.0)
     result = bt.run("hl_v_reversal", source)
     return bt, result
 
@@ -136,3 +139,74 @@ def test_funding_scales_with_rate() -> None:
     f_single = _close_row(single)["funding_usd"]
     f_double = _close_row(double)["funding_usd"]
     assert f_double == pytest.approx(2.0 * f_single)
+
+
+# ------------------------------------------------------------------
+# HL PR-28 / Snag #57 part 3 — pro-ration derives from OBSERVED spacing
+# ------------------------------------------------------------------
+
+
+def test_funding_ignores_the_declared_interval() -> None:
+    """The DECLARED interval cannot change the accrual — only the stream can.
+
+    THE 1440x REGRESSION FIXTURE. ``_bar_seconds`` used to come from
+    ``config["bar_interval"]``, so declaring ``1d`` against these 60 s-spaced
+    candles yielded 3.0 funding intervals per bar instead of 1/480 — measured at
+    $182.34 against the honest $0.13, enough to flip a trade's net above its
+    gross. Reachable in production via ``--source archive --interval 1d``
+    (archive being the only source with real funding).
+
+    Both runs replay the SAME bytes; only the label differs. Any dependence of
+    the accrual on that label is the bug.
+    """
+    candles = _long_hold_candles()
+    _, declared_1m = _run(_FundingSource(candles, 0.0001), bar_interval="1m")
+    _, declared_1d = _run(_FundingSource(candles, 0.0001), bar_interval="1d")
+
+    assert _close_row(declared_1d)["funding_usd"] == pytest.approx(
+        _close_row(declared_1m)["funding_usd"]
+    )
+
+
+def test_funding_matches_the_hand_computed_per_bar_accrual() -> None:
+    """Pin the accrual to arithmetic done by hand, not to the code's own formula.
+
+    One bar of a 60 s stream is (60/3600)/8 = 1/480 of the per-8h funding
+    interval. Rebuilding the expectation from the row's own entry price/size and
+    the raw rate keeps this from degenerating into ``a == f(b)``: it would still
+    fail if ``_accrue_funding`` silently switched back to a declared-interval
+    divisor, which is the whole point.
+    """
+    candles = _long_hold_candles()
+    rate = 0.0001
+    _, run = _run(_FundingSource(candles, rate), bar_interval="1d")
+
+    entry_row = run.trade_ledger.iloc[0].to_dict()
+    exit_row = _close_row(run)
+    notional = entry_row["avg_fill_px"] * entry_row["filled_qty"]
+    bars_held = (exit_row["ts_ms"] - entry_row["ts_ms"]) / (_OBSERVED_SPACING_SEC * 1000.0)
+    per_bar_fraction = (_OBSERVED_SPACING_SEC / _SECONDS_PER_HOUR) / _FUNDING_INTERVAL_HOURS
+    expected_cost = -notional * rate * per_bar_fraction * bars_held
+
+    assert exit_row["funding_usd"] == pytest.approx(expected_cost, rel=1e-6)
+
+
+def test_funding_tracks_a_genuinely_slower_stream() -> None:
+    """A real 1 h stream accrues 60x a 1 m stream — spacing is measured, not assumed.
+
+    The complement of the test above: proving the accrual ignores the label is
+    only half the claim; it must still RESPOND to the stream's real cadence,
+    otherwise a hardcoded 60_000 ms would pass both.
+    """
+    minute_candles = _long_hold_candles()
+    hour_candles = [
+        c.model_copy(update={"exchange_ts": BASE_TS + i * 3_600_000})
+        for i, c in enumerate(minute_candles)
+    ]
+
+    _, minutes = _run(_FundingSource(minute_candles, 0.0001), bar_interval="1m")
+    _, hours = _run(_FundingSource(hour_candles, 0.0001), bar_interval="1m")
+
+    assert _close_row(hours)["funding_usd"] == pytest.approx(
+        60.0 * _close_row(minutes)["funding_usd"], rel=1e-6
+    )

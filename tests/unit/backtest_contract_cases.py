@@ -436,7 +436,7 @@ FUNDING_CARRY_CASE = ContractCase(
         "carry over the hold clears the round-trip cost floor; the rally then "
         "stops the short out."
     ),
-    config_overrides={"carry_hold_bars": 1440, "bar_interval": "1m"},
+    config_overrides={"carry_hold_bars": 1440},
     override_reasons={
         "carry_hold_bars": (
             "The OHLC preset's synthetic_bar_spacing overlay forces "
@@ -445,15 +445,14 @@ FUNDING_CARRY_CASE = ContractCase(
             "cost gate. Lengthening the hold restores a realistic rate instead of "
             "faking the rate."
         ),
-        "bar_interval": (
-            "This fixture emits 1m-spaced candles, and funding accrues pro-rated by "
-            "each bar's wall-clock share of the 8h interval. Left at the preset's "
-            "'1d' the carry credit is over-stated 1440x (measured: $182.34 vs the "
-            "honest $0.13), which flips the trade's net above its gross. Not a "
-            "harness defect — a real 1d replay carries 1d candles — but this "
-            "fixture must declare the cadence it actually emits."
-        ),
     },
+    # The `bar_interval: "1m"` override that used to sit here was a hand-correction
+    # for the 1440x funding bug, not a fixture property: the preset declared "1d"
+    # while these candles are 60 s apart, and `_accrue_funding` divided by the
+    # DECLARED interval ($182.34 against the honest $0.13). PR-28 derives the
+    # spacing from the stream, so the case now tests the SHIPPED preset unmodified
+    # — which is the point of a contract case. Its removal is load-bearing: put the
+    # bug back and this case fails on its own, with no override to mask it.
 )
 
 

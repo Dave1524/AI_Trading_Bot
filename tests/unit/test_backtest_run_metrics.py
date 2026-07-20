@@ -279,7 +279,9 @@ def _seed_run(
     expected_override: int | None = None,
 ) -> BacktestRunManifest:
     backtest_run_repo.initialize_backtest_runs(db)
-    cfg = {"x": 1}
+    # A manifest must declare the cadence it ran at — run_metrics refuses one
+    # that does not, rather than guessing (HL PR-28).
+    cfg = {"x": 1, "bar_interval": "1d"}
     manifest = BacktestRunManifest(
         run_id=run_id,
         strategy_id=strategy_id,
@@ -305,6 +307,7 @@ def _seed_run(
             event_digest="digest",
             event_count=n_trades,
             assumption_flags={},
+            observed_bar_ms=60_000,
         )
     elif status == "failed":
         backtest_run_repo.fail(db, run_id, "boom")
@@ -376,7 +379,7 @@ def test_missing_event_digest_raises(tmp_path) -> None:
     manifest = BacktestRunManifest(
         run_id="run-nodigest", strategy_id="hl_test", variant="bt_test",
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
-        config={}, config_sha256=config_hash({}), code_revision="abc1234",
+        config={"bar_interval": "1d"}, config_sha256=config_hash({"bar_interval": "1d"}), code_revision="abc1234",
         execution_model_version="ohlc-threshold-v0", started_at=1_000.0,
     )
     backtest_run_repo.start(db, manifest)
@@ -475,7 +478,7 @@ def test_null_net_realized_r_raises(tmp_path) -> None:
     manifest = BacktestRunManifest(
         run_id="run-nullr", strategy_id="hl_test", variant="bt_test",
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
-        config={}, config_sha256=config_hash({}), code_revision="abc1234",
+        config={"bar_interval": "1d"}, config_sha256=config_hash({"bar_interval": "1d"}), code_revision="abc1234",
         execution_model_version="ohlc-threshold-v0", started_at=1_000.0,
     )
     backtest_run_repo.start(db, manifest)
@@ -485,6 +488,7 @@ def test_null_net_realized_r_raises(tmp_path) -> None:
     backtest_run_repo.complete(
         db, "run-nullr", expected_trade_count=1, persisted_trade_count=1,
         event_digest="d", event_count=1, assumption_flags={},
+        observed_bar_ms=60_000,
     )
 
     with pytest.raises(run_metrics.RunMetricsError, match="NULL"):
@@ -497,7 +501,7 @@ def test_null_net_pnl_usd_raises(tmp_path) -> None:
     manifest = BacktestRunManifest(
         run_id="run-nullp", strategy_id="hl_test", variant="bt_test",
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
-        config={}, config_sha256=config_hash({}), code_revision="abc1234",
+        config={"bar_interval": "1d"}, config_sha256=config_hash({"bar_interval": "1d"}), code_revision="abc1234",
         execution_model_version="ohlc-threshold-v0", started_at=1_000.0,
     )
     backtest_run_repo.start(db, manifest)
@@ -507,6 +511,7 @@ def test_null_net_pnl_usd_raises(tmp_path) -> None:
     backtest_run_repo.complete(
         db, "run-nullp", expected_trade_count=1, persisted_trade_count=1,
         event_digest="d", event_count=1, assumption_flags={},
+        observed_bar_ms=60_000,
     )
 
     with pytest.raises(run_metrics.RunMetricsError, match="NULL"):
@@ -519,7 +524,7 @@ def test_ambiguous_capital_usd_raises(tmp_path) -> None:
     manifest = BacktestRunManifest(
         run_id="run-cap", strategy_id="hl_test", variant="bt_test",
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
-        config={}, config_sha256=config_hash({}), code_revision="abc1234",
+        config={"bar_interval": "1d"}, config_sha256=config_hash({"bar_interval": "1d"}), code_revision="abc1234",
         execution_model_version="ohlc-threshold-v0", started_at=1_000.0,
     )
     backtest_run_repo.start(db, manifest)
@@ -532,6 +537,7 @@ def test_ambiguous_capital_usd_raises(tmp_path) -> None:
     backtest_run_repo.complete(
         db, "run-cap", expected_trade_count=2, persisted_trade_count=2,
         event_digest="d", event_count=2, assumption_flags={},
+        observed_bar_ms=60_000,
     )
 
     with pytest.raises(run_metrics.RunMetricsError, match="ambiguous capital"):
@@ -555,7 +561,7 @@ def test_chronological_order_ties_break_on_id(tmp_path) -> None:
     manifest = BacktestRunManifest(
         run_id="run-tie", strategy_id="hl_test", variant="bt_test",
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
-        config={}, config_sha256=config_hash({}), code_revision="abc1234",
+        config={"bar_interval": "1d"}, config_sha256=config_hash({"bar_interval": "1d"}), code_revision="abc1234",
         execution_model_version="ohlc-threshold-v0", started_at=1_000.0,
     )
     backtest_run_repo.start(db, manifest)
@@ -572,6 +578,7 @@ def test_chronological_order_ties_break_on_id(tmp_path) -> None:
     backtest_run_repo.complete(
         db, "run-tie", expected_trade_count=2, persisted_trade_count=2,
         event_digest="d", event_count=2, assumption_flags={},
+        observed_bar_ms=60_000,
     )
 
     metrics = run_metrics.load_completed_run_metrics(db, "run-tie")

@@ -2020,3 +2020,63 @@ registered strategies ship `stop_style: ratchet` with a `tp_split`, so all 9 wer
 population this defect flattered.
 
 Gate: `make test-unit` **4305 passed / 1 skipped** (+26 vs master) · `make lint` clean.
+
+### [2026-07-20] — HL PR-28: bar interval as a derived fact, not a typed label
+
+Closes Snag #57, the second measurement defect of the PR-25 harness review.
+
+**The defect.** PR-25's thesis is that provenance must be *a consequence of the run, not a label
+the caller attaches* (`promotion_gate.evaluate_gate`). That held for `variant`/`run_id` and failed
+for interval in four places, because `--interval` was ONE knob meaning THREE things with a fourth
+copy downstream:
+
+| # | Meaning | Where it lived | Failure |
+|---|---|---|---|
+| a | the strategy's REGISTERED cadence | `StrategyMeta.bar_interval` | never checked — `hl_range_reversion` registers `1d`, `--source archive` defaults to `1m` |
+| b | the DATA's real event spacing | `yahoo_source`/`hl_source` `_M1_MS`, `ArchiveDataSource` | independent of the flag; archive took no interval parameter at all |
+| c | the funding pro-ration divisor | `config["bar_interval"]` → `_bar_seconds` | 1d declared over 60s bars = **1440x** over-accrual |
+| d | the gate's annualization input | `evaluate_promotion_gate --bar-interval` | operator-typed, checked against nothing |
+
+Measured: (a) produced 75 trades in ONE day at a 97.33% win rate and +$6,682 on $10k with no
+warning — a cadence artifact presented as an edge. (c) booked $182.34 against the honest $0.13,
+enough to flip a trade's net above its gross; it was documented only in a comment inside
+`tests/unit/backtest_contract_cases.py`, which `src/` never imports, and the `hl_funding_carry`
+case worked around it with a `bar_interval: "1m"` override rather than fixing it. (d) moved the
+DSR hurdle on one run across 0.375 (claiming 1m) / 0.426 (true 1d) / 1.544 (invented
+`--mean-bars-held 500`) — **every error ran in the promotion-easier direction**, since
+understating cadence LOWERS the bar.
+
+**The fix — one derived fact.** `ObservedBarSpacing` (`src/backtest/observed_spacing.py`) measures
+the stream's own cadence and becomes the single owner. Everything else falls out of it:
+
+- **(a)** `run_backtest._validate_interval` reconciles `--interval` against
+  `registry.get_meta(setup_id).bar_interval` at the `_validate_strategy` seam — before the DB,
+  the source, or a manifest exists, so a refused run leaves no `running` row claiming to be a
+  result. `--allow-interval-mismatch` is the explicit override; silence is not.
+- **(b)+(c)** `_accrue_funding` pro-rates by the bar's OBSERVED elapsed time. The 1440x path is
+  dead at the root rather than documented, and `FUNDING_CARRY_CASE` dropped its `bar_interval`
+  override — it now tests the shipped preset unmodified, which is the point of a contract case.
+- **(d)** `BacktestRunMetrics` carries `bar_interval` (off the manifest's `config_json`),
+  `observed_bar_ms` (new completion-time column) and a DERIVED `mean_bars_held` (journal
+  entry/exit spans ÷ observed spacing). `evaluate_gate` reads all three off the run;
+  `--bar-interval` survives only as an optional assertion that REFUSES on mismatch, and
+  `--mean-bars-held` is **deleted** — it was the purely invented input.
+
+**The label and the fact stay separate.** `bar_interval` (declared) and `observed_bar_ms`
+(measured) are two columns, not one reconciled value. A "1d" OHLC replay legitimately carries 60s
+synthetic timestamps; forcing agreement would either corrupt the label or fabricate calendar time.
+Keeping both is what lets a reader see the discrepancy — and it kept the fix out of trap #1b,
+which stays open by design and is now pinned by
+`test_derived_spacing_leaves_bt_row_timestamps_synthetic`.
+
+**Schema note.** `observed_bar_ms` ships in the base `CREATE TABLE` with no migration, preserving
+that table's deliberate no-migrations policy. Verified safe empirically: no existing database has
+a `backtest_runs` table at all — every research db predates P0, which PR-29 already refuses and
+re-runs from source.
+
+**Verification.** 4327 passed / 1 skipped, lint clean. Mutation-verified: the declared-interval
+funding divisor, nominal-spacing `mean_bars_held`, a non-refusing startup guard, a hardcoded
+60_000 ms spacing, and both a deleted and a downgraded gate refusal all die. One survivor
+(`bar_interval or metrics.bar_interval`) was diagnosed as an EQUIVALENT mutant — given the refusal
+that runs first, a mismatched caller value never reaches that line and a matching one is the same
+string — and killed at the refusal instead of chased with a test that would pin nothing.

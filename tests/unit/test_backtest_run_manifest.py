@@ -81,6 +81,7 @@ def _complete(
         event_digest=digest,
         event_count=event_count,
         assumption_flags=flags or {},
+        observed_bar_ms=60_000,
     )
 
 

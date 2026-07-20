@@ -111,6 +111,10 @@ class PromotionGateReport:
     n_trials: int = 0
     cost_bps: float = COST_BPS
     bar_interval: str = ""
+    # Both annualization inputs are RECORDED on the verdict (HL PR-28), so a
+    # report states which cadence and holding period produced it rather than
+    # leaving a reader to re-guess the numbers that set the DSR hurdle.
+    mean_bars_held: float | None = None
     risk_per_trade_pct: float = DEFAULT_RISK_PER_TRADE_PCT
     mc_paths: int = DEFAULT_MC_PATHS
     mc_seed: int = DEFAULT_MC_SEED
@@ -136,6 +140,7 @@ class PromotionGateReport:
             "n_trials": self.n_trials,
             "cost_bps": self.cost_bps,
             "bar_interval": self.bar_interval,
+            "mean_bars_held": self.mean_bars_held,
             "risk_per_trade_pct": self.risk_per_trade_pct,
             "mc_paths": self.mc_paths,
             "mc_seed": self.mc_seed,
@@ -146,7 +151,8 @@ class PromotionGateReport:
         lines = [
             f"§5 promotion gate  variant={self.variant or '?'} run_id={self.run_id or '?'} "
             f"trades={self.n_trades}  "
-            f"N(trials)={self.n_trials}  cost={self.cost_bps:g} bps  interval={self.bar_interval}",
+            f"N(trials)={self.n_trials}  cost={self.cost_bps:g} bps  "
+            f"interval={self.bar_interval} (derived)  hold={_num(self.mean_bars_held)} bars",
             f"  [{_tag(self.dsr_pass)}] DSR   confidence={_pct(self.dsr_confidence)} "
             f"(need ≥{DSR_CONFIDENCE:.0%})  sr/trade={_num(self.per_trade_sharpe)}  "
             f"benchmark={_num(self.deflated_benchmark)}",
@@ -165,8 +171,7 @@ def evaluate_gate(
     *,
     n_trials: int,
     trial_sharpes: Sequence[float],
-    bar_interval: str,
-    mean_bars_held: float | None = None,
+    bar_interval: str | None = None,
     risk_per_trade_pct: float = DEFAULT_RISK_PER_TRADE_PCT,
     mc_paths: int = DEFAULT_MC_PATHS,
     mc_seed: int = DEFAULT_MC_SEED,
@@ -185,6 +190,16 @@ def evaluate_gate(
     ``variant`` / ``run_id`` are read OFF the metrics rather than accepted as
     caller-supplied strings: provenance is now a consequence of the run that was
     loaded, not a label the caller attaches to it.
+
+    ``bar_interval`` and ``mean_bars_held`` — DSR's two annualization inputs —
+    now follow the same rule (HL PR-28). Both are read off the metrics; the
+    ``bar_interval`` parameter survives only as an optional ASSERTION and REFUSES
+    on mismatch, mirroring ``load_completed_run_metrics``'s treatment of
+    ``variant``. ``mean_bars_held`` has no parameter at all: it was previously
+    invented at the command line, where passing ``--mean-bars-held 500`` moved the
+    measured hurdle from 0.426 to 1.544. Understating cadence LOWERS the bar, so
+    every one of these errors ran in the promotion-easier direction — which is why
+    a mismatch raises rather than warns.
 
     Three REFUSALS (raise, no verdict) — distinct from a failing gate, which is an
     honest verdict: a non-``BacktestRunMetrics`` argument (``TypeError``), an
@@ -231,12 +246,19 @@ def evaluate_gate(
             "filled gapped stops at the stop price, which inflates net edge in "
             "exactly the direction that fakes clearing the 12 bps floor."
         )
+    if bar_interval is not None and bar_interval != metrics.bar_interval:
+        raise PromotionGateError(
+            f"run {metrics.run_id}: bar_interval mismatch — caller passed "
+            f"{bar_interval!r}, the run declared {metrics.bar_interval!r}. The "
+            "run's own manifest is authoritative; an interval the caller types "
+            "is the operator-typed copy PR-28 removed (Snag #57 part 4)."
+        )
     net_r = metrics.net_r
     variant = metrics.variant
     run_id = metrics.run_id
     reasons: dict = {}
     dsr_pass, confidence, sr, benchmark = _dsr_check(
-        net_r, n_trials, trial_sharpes, bar_interval, mean_bars_held, reasons
+        net_r, n_trials, trial_sharpes, metrics.bar_interval, metrics.mean_bars_held, reasons
     )
     pf_pass, pf = _pf_check(net_r, reasons)
     ruin_pass, ruin = _ruin_check(net_r, risk_per_trade_pct, mc_paths, mc_seed, reasons)
@@ -257,7 +279,8 @@ def evaluate_gate(
         assumption_flags=dict(metrics.assumption_flags),
         n_trades=len(net_r),
         n_trials=n_trials,
-        bar_interval=bar_interval,
+        bar_interval=metrics.bar_interval,
+        mean_bars_held=metrics.mean_bars_held,
         risk_per_trade_pct=risk_per_trade_pct,
         mc_paths=mc_paths,
         mc_seed=mc_seed,

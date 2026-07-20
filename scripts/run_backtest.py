@@ -73,7 +73,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--start", required=True, help="ISO start date (e.g. 2026-03-22)")
     parser.add_argument("--end", required=True, help="ISO end date (e.g. 2026-03-22)")
     parser.add_argument("--interval", default=None,
-                        help="bar interval (default: yahoo=1d, archive=1m)")
+                        help="bar interval (default: yahoo=1d, archive=1m); must match "
+                             "the strategy's registered bar_interval")
+    parser.add_argument("--allow-interval-mismatch", action="store_true",
+                        help="replay a strategy at an interval other than the one it "
+                             "registers (measures a different strategy than trades live)")
     parser.add_argument("--data-dir", default="data/raw",
                         help="archive root: {data_dir}/{stream}/{symbol}/{date}.jsonl.gz")
     parser.add_argument("--capital", type=float, default=10_000.0, help="starting capital USD")
@@ -109,6 +113,12 @@ def main(argv: list[str] | None = None) -> int:
         print(error)
         return 1
     interval = args.interval or _DEFAULT_INTERVAL[args.source]
+    # Runs before the DB/source/manifest exist, like _validate_strategy: an
+    # impossible run must leave no 'running' row claiming to be a result.
+    error = _validate_interval(args.strategy, interval, allow_mismatch=args.allow_interval_mismatch)
+    if error is not None:
+        print(error)
+        return 1
     variant = args.variant or _DEFAULT_VARIANT[args.source]
     db = DatabaseManager(args.db)
     hl_fills_repo.initialize_journal(db)
@@ -139,6 +149,39 @@ def _validate_strategy(setup_id: str) -> str | None:
     return (
         f"ERROR: unknown --strategy {setup_id!r}. "
         f"Registered strategies: {', '.join(registered)}"
+    )
+
+
+def _validate_interval(
+    setup_id: str, interval: str, *, allow_mismatch: bool = False
+) -> str | None:
+    """None when ``interval`` matches the strategy's REGISTERED cadence (P6/PR-28).
+
+    ``hl_range_reversion`` registers ``bar_interval="1d"`` while ``--source
+    archive`` defaults to ``1m``; nothing reconciled the two, so the default
+    invocation replayed a daily strategy against minute bars and reported 75
+    trades in a single day at a 97.33% win rate and +$6,682 on $10k. That is a
+    cadence artifact presented as an edge — the same "manufactures an edge that
+    isn't there" failure the fill model exists to prevent, reached by a different
+    route.
+
+    Shares ``_validate_strategy``'s seam and ordering: it runs AFTER that check,
+    because an unregistered ``setup_id`` has no cadence to reconcile against and
+    would raise a confusing lookup error instead of the operator-facing message.
+    ``allow_mismatch`` is the deliberate escape hatch — an explicit override is
+    fine, silence is not.
+    """
+    if allow_mismatch:
+        return None
+    registered = registry.get_meta(setup_id).bar_interval
+    if interval == registered:
+        return None
+    return (
+        f"ERROR: --interval {interval!r} contradicts the cadence "
+        f"{setup_id!r} registers ({registered!r}). Replaying a {registered} "
+        f"strategy on {interval} bars measures a different strategy than the one "
+        "that would trade live. Pass --interval "
+        f"{registered}, or --allow-interval-mismatch to override deliberately."
     )
 
 
