@@ -24,24 +24,32 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any
 
-# The execution model a NEW run records (HL PR-25 slice 4, P1/P7).
+# The execution model a NEW run records (HL PR-25 slice 4 P1/P7; PR-27 R5).
 #
 # "ohlc-threshold-v0" was honestly named: it never read ``bar.open``, so a bar
 # gapping clean through a stop still filled at the more favourable stop price.
-# "ohlc-threshold-v1" is the genuine conservative policy — see
-# ``bar_exit_resolver``'s module docstring for its four rules. The version is
-# bumped rather than the old behaviour patched in place precisely so pre-v1 rows
-# stay DISTINGUISHABLE: they remain auditable, but they are not promotable.
-EXECUTION_MODEL_VERSION = "ohlc-threshold-v1"
+# "ohlc-threshold-v1" added the conservative gap/target/ambiguity rules but only
+# ever tested the stop as it stood at bar OPEN, so a level installed mid-bar by a
+# ratchet, breakeven or trail advance did not bind until the NEXT bar.
+# "ohlc-threshold-v2" adds R5: any stop the bar itself creates is re-resolved
+# against that same bar. See ``bar_exit_resolver``'s module docstring.
+#
+# The version is bumped rather than the old behaviour patched in place precisely
+# so pre-v2 rows stay DISTINGUISHABLE: they remain auditable, but they are not
+# promotable. v1 was not merely less precise — it was optimistic in a way that
+# GROWS WITH BAR WIDTH, so it is worst on exactly the HTF/daily re-basing the
+# strategy pivot depends on. A v1 run must not retroactively become
+# "conservative" by being re-read under v2's rules.
+EXECUTION_MODEL_VERSION = "ohlc-threshold-v2"
 
 # The versions the §5 promotion gate will compute a verdict for (P7: "promotion
 # requires the accepted execution-model version and fails closed if that field is
-# absent or unrecognised"). Deliberately EXCLUDES v0: its optimistic gap fills
-# inflate measured net edge, which is exactly the error that manufactures a
-# strategy appearing to clear the ~12 bps fee floor. A run recorded under any
-# other string — empty, legacy, or from a future model this build does not know —
-# is refused rather than assumed compatible.
-ACCEPTED_EXECUTION_MODEL_VERSIONS = frozenset({"ohlc-threshold-v1"})
+# absent or unrecognised"). Deliberately EXCLUDES v0 and v1: both credit the
+# trade with intrabar assumptions it did not earn, which is exactly the error
+# that manufactures a strategy appearing to clear the ~12 bps fee floor. A run
+# recorded under any other string — empty, legacy, or from a future model this
+# build does not know — is refused rather than assumed compatible.
+ACCEPTED_EXECUTION_MODEL_VERSIONS = frozenset({"ohlc-threshold-v2"})
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

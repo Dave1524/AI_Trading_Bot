@@ -1956,3 +1956,67 @@ ineligible for promotion, had no implementation record at all.
 
 Gate: `make test-unit` 4279 passed / 1 skipped · `make test-hl` 4278 passed / 1 skipped ·
 `make lint` clean.
+
+### [2026-07-20] — HL PR-27: exit policy v2, a stop the bar itself creates is resolved against that bar
+
+Closes Snag #54, the highest-severity finding of the PR-25 harness review.
+
+**The defect.** `ohlc-threshold-v1` resolved intrabar ambiguity against the trade, but only for
+the stop as it stood at bar OPEN. Every mechanism that MOVES a stop — the ladder ratchet
+(`_fill_ladder_tranche`), the breakeven advance, the Chandelier trail — arms off the current
+bar's extreme and only bound from the NEXT bar. The level the bar itself created was never
+tested against that bar's own adverse extreme.
+
+This was a live-vs-harness divergence, not an internal inconsistency. Live re-checks the stop
+before the scale-out on every ~1s cycle (`hl_executor_agent._exit_on_stop_or_target`), so on a 1d
+bar live gets ~86,400 looks at the path where the harness got one and resolved it favourably. It
+contradicted the stated purpose of `default_management_profiles.py` ("Centralised so the backtest
+harness cannot silently drift from live's exit behaviour"), and **the divergence grows with bar
+width** — worst on exactly the HTF/daily re-basing the strategy pivot depends on.
+
+**Measured magnitude.** On the review's reproduction (entry 50 000, stop 49 850, rungs
+50 300/50 600 @ 40/40, one bar `open 50 100 / high 50 700 / low 49 900 / close 50 650`):
+
+| reading | net R | P7 flags |
+|---|---|---|
+| v1 as shipped — rungs and dip in ONE bar | **2.865** | `gaps=0 ambiguities=0` |
+| same dip one bar later (v1's own semantics) | 2.398 | `gaps=0 ambiguities=0` |
+| **v2 (shipped here)** | **0.400** | `ambiguities=1` |
+
+The committed golden trace `long_ladder_both_rungs_and_dip_one_bar` records 0.39952. Note the
+flags column: v1 reported a fully-affected run as clean, because the ambiguity never reached the
+resolver at all.
+
+**The fix — one rung per pass.** `_manage_ladder` now loops `resolve → fill → re-resolve`,
+banking at most ONE rung per pass, and both stop-moving paths funnel through a shared
+`_resolve_intrabar_stop_move`. Banking the whole touched prefix and only then re-resolving was
+rejected: it would still let a later rung fill at a moment the stop TP1 installed had already
+been breached. The loop terminates because every pass returns, breaks on no fills, or shrinks
+`remaining` by one. An intrabar-created stop differs from a standing one in exactly two ways —
+R1's gap-at-open does not apply (the level was not there to be gapped through, and the bar
+demonstrably traded to it), and the exit is always ambiguous (nothing says whether the adverse
+extreme preceded the move that created the level catching it).
+
+**A banked rung is never retroactively unbanked.** What changes is whether the REMAINDER survives.
+
+**P7 counters.** `same_bar_ambiguities` can now see this class at all. `adverse_stop_gaps` keeps
+its meaning as the total, but `protective_stop_gaps` partitions out the subset that actually
+means "this trade took a worse loss than its plan allowed for" — the total read **74 of 75
+trades** on a 97%-winner archive run, because it counted a profit-locking trailing stop
+identically to a catastrophic protective gap, and a counter on for ~99% of trades carries no
+information.
+
+**RE-BASELINE — every pre-v2 `bt_*` result is superseded and mechanically ineligible.**
+`ACCEPTED_EXECUTION_MODEL_VERSIONS` is now `{ohlc-threshold-v2}`; v1 joins v0 as
+auditable-but-unpromotable. v1 was not merely less precise, it was optimistic in a way that
+scales with bar width, so it must not retroactively become "conservative" by being re-read under
+v2's rules. This extends the [2026-07-17] pre-P0 and [2026-07-20] slice-3 / slice-4
+supersessions. The candidate re-runs themselves are PR-29's deliverable, not this PR's.
+
+**Expect measured edge to SHRINK on laddered and HTF strategies. That is the point.** All 9
+registered strategies ship `stop_style: ratchet` with a `tp_split`, so all 9 were exposed; a
+98-trade daily `hl_range_reversion` run decomposed to −$3,441 across 90 non-ladder trades and
++$4,027 across the 8 laddered ones, which is to say the entire positive result sat in the
+population this defect flattered.
+
+Gate: `make test-unit` **4305 passed / 1 skipped** (+26 vs master) · `make lint` clean.

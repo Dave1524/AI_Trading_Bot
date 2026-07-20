@@ -25,6 +25,7 @@ from uuid import uuid4
 import pandas as pd
 
 from backtest.bar_exit_resolver import (
+    STOP_HIT,
     BarExit,
     ExitContext,
     resolve_bar_exit,
@@ -279,7 +280,11 @@ class PipelineBacktester:
         self._db = db
         self._digest = hashlib.sha256()
         self._event_count = 0
-        self._assumption_flags = {"adverse_stop_gaps": 0, "same_bar_ambiguities": 0}
+        self._assumption_flags = {
+            "adverse_stop_gaps": 0,
+            "protective_stop_gaps": 0,
+            "same_bar_ambiguities": 0,
+        }
         if db is not None:
             hl_fills_repo.initialize_journal(db)
             backtest_run_repo.initialize_backtest_runs(db)
@@ -523,8 +528,35 @@ class PipelineBacktester:
         if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
             self._close(float(candle.close), "time_stop", candle.exchange_ts)
             return
+        stop_before = pos.stop_px
         self._advance_breakeven(pos)
         self._advance_trail(pos, candle, snapshot)
+        if pos.stop_px != stop_before:
+            self._resolve_intrabar_stop_move(pos, candle)
+
+    def _resolve_intrabar_stop_move(self, pos: _OpenPosition, candle: Candle) -> None:
+        """Test a stop THIS bar installed against THIS bar's adverse extreme (R5).
+
+        Both stop-moving paths funnel through here — the ladder's post-ratchet /
+        post-trail check and the plain position's post-breakeven / post-trail
+        check — so the two cannot drift apart the way the counting sites once did.
+
+        No ``target_px``: the bar's targets were already resolved against the
+        stop that stood at the open. Re-offering them here would hand the trade a
+        second, more favourable bite at the same bar, which is precisely the
+        asymmetry the whole policy exists to remove.
+        """
+        ctx = ExitContext(
+            side=pos.side,
+            stop_px=pos.stop_px,
+            stop_reason=pos.stop_reason,
+            stop_moved_intrabar=True,
+        )
+        bar_exit = resolve_bar_exit(ctx, candle)
+        if bar_exit is None:
+            return
+        self._count_exit_assumptions(bar_exit)
+        self._close(bar_exit.exit_px, bar_exit.exit_reason, candle.exchange_ts)
 
     # --- Multi-rung ladder management (fix-hl-backtest-ratchet-exit-style) ---
 
@@ -534,26 +566,55 @@ class PipelineBacktester:
         """Multi-rung ladder position management, mirroring live's per-cycle
         order: stop checked before the scale-out, every crossed rung fills at
         its own price, the stop ratchets between fills (unless frozen), then
-        the runner Chandelier-trails once the ladder is exhausted."""
-        remaining = pos.tp_targets_px[pos.tranches_filled :]
-        ctx = ExitContext(side=pos.side, stop_px=pos.stop_px, stop_reason=pos.stop_reason)
-        ladder_exit = resolve_bar_ladder_exit(ctx, candle, remaining)
-        if ladder_exit.stop_exit is not None:
-            self._count_exit_assumptions(ladder_exit.stop_exit)
-            self._close(ladder_exit.stop_exit.exit_px, ladder_exit.stop_exit.exit_reason, candle.exchange_ts)
-            return
-        for fill_px in ladder_exit.fills:
-            if self._is_final_ladder_rung(pos):
-                self._close(fill_px, "target_hit", candle.exchange_ts)
+        the runner Chandelier-trails once the ladder is exhausted.
+
+        ONE RUNG PER PASS (R5). Live re-checks the stop before the scale-out on
+        every ~1s cycle, so between TP1 and TP2 it gets thousands of stop looks;
+        banking the whole touched prefix in one go and only then re-resolving
+        would still let a later rung fill at a moment the stop that TP1 installed
+        had already been breached. Re-resolving after each fill is what makes the
+        parity claim in ``default_management_profiles`` true rather than
+        approximately true.
+
+        Terminates because every pass either returns, breaks on no fills, or
+        banks exactly one rung — and ``remaining`` shrinks by one each time.
+        """
+        stop_moved_intrabar = False
+        while True:
+            remaining = pos.tp_targets_px[pos.tranches_filled :]
+            ctx = ExitContext(
+                side=pos.side,
+                stop_px=pos.stop_px,
+                stop_reason=pos.stop_reason,
+                stop_moved_intrabar=stop_moved_intrabar,
+            )
+            ladder_exit = resolve_bar_ladder_exit(ctx, candle, remaining)
+            if ladder_exit.stop_exit is not None:
+                self._count_exit_assumptions(ladder_exit.stop_exit)
+                self._close(
+                    ladder_exit.stop_exit.exit_px,
+                    ladder_exit.stop_exit.exit_reason,
+                    candle.exchange_ts,
+                )
                 return
-            self._fill_ladder_tranche(pos, fill_px)
+            if not ladder_exit.fills:
+                break
+            if self._is_final_ladder_rung(pos):
+                self._close(ladder_exit.fills[0], "target_hit", candle.exchange_ts)
+                return
+            stop_before = pos.stop_px
+            self._fill_ladder_tranche(pos, ladder_exit.fills[0])
+            stop_moved_intrabar = stop_moved_intrabar or pos.stop_px != stop_before
         pos.bars_held += 1
         self._accrue_funding(pos, candle, snapshot)
         self._sample_excursion(pos, candle)
         if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
             self._close(float(candle.close), "time_stop", candle.exchange_ts)
             return
+        stop_before = pos.stop_px
         self._advance_ladder_runner(pos, candle, snapshot)
+        if pos.stop_px != stop_before:
+            self._resolve_intrabar_stop_move(pos, candle)
 
     @staticmethod
     def _is_final_ladder_rung(pos: _OpenPosition) -> bool:
@@ -624,13 +685,26 @@ class PipelineBacktester:
     def _count_exit_assumptions(self, bar_exit: BarExit) -> None:
         """Tally one resolved stop against the run's P7 assumption flags.
 
-        The ONE place either counter moves — both the no-ladder and the ladder
-        path funnel their stop exit through here, so the two cannot drift. The
-        counts are surfaced, never used to discard or "correct" a trade: an
-        affected run stays promotable-in-principle but visibly annotated.
+        The ONE place any counter moves — the no-ladder path, the ladder path and
+        the R5 re-resolve all funnel their stop exit through here, so they cannot
+        drift. The counts are surfaced, never used to discard or "correct" a
+        trade: an affected run stays promotable-in-principle but visibly
+        annotated.
+
+        ``adverse_stop_gaps`` is the total and is kept for continuity, but it
+        read **74 of 75 trades** on a 97%-winner archive run — because it counts
+        a profit-locking trailing stop gapping through identically to a
+        protective stop gapping through. A counter that is on for ~99% of trades
+        carries no information and cannot do P7's job, so
+        ``protective_stop_gaps`` partitions out the subset that actually means
+        "this trade took a worse loss than its plan allowed for": the stop still
+        carrying its original ``stop_hit`` nature, never a ratchet, breakeven or
+        trail level that only exists because the trade went the right way first.
         """
         if bar_exit.gapped:
             self._assumption_flags["adverse_stop_gaps"] += 1
+            if bar_exit.exit_reason == STOP_HIT:
+                self._assumption_flags["protective_stop_gaps"] += 1
         if bar_exit.ambiguous:
             self._assumption_flags["same_bar_ambiguities"] += 1
 

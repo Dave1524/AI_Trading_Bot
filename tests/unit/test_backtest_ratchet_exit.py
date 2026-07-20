@@ -106,9 +106,15 @@ def _ladder_pos(
 
 class TestGapFill:
     def test_gap_through_two_rungs_banks_both_at_own_prices(self):
+        # The LOW stays above the level the second ratchet installs (TP1), so
+        # this remains a test of R2 — each rung banks at its own price — alone.
+        # It ran on a 49_900 low until v2: beneath the post-TP1 stop at entry,
+        # which R5 now closes inside this same bar. That case moved to
+        # test_backtest_intrabar_stop_moves; leaving it here would have made
+        # this test's real subject the intrabar policy rather than the gap.
         bt = _bt()
         bt._pos = _ladder_pos()
-        bt._manage_open(_candle(0, 50_000.0, 50_700.0, 49_900.0, 50_700.0), {"atr_1m": 100.0})
+        bt._manage_open(_candle(0, 50_350.0, 50_700.0, 50_320.0, 50_700.0), {"atr_1m": 100.0})
 
         pos = bt._pos
         assert pos is not None
@@ -123,9 +129,11 @@ class TestGapFill:
 
 class TestRatchetStyle:
     def test_tp1_fill_ratchets_to_entry_and_holds_between_fills(self):
+        # Low above entry: the subject is that the ratchet HOLDS across later
+        # bars, not whether the bar that installed it also breached it (R5).
         bt = _bt()
         bt._pos = _ladder_pos()
-        bt._manage_open(_candle(0, 50_000.0, TP1, 49_900.0, TP1), {"atr_1m": 100.0})
+        bt._manage_open(_candle(0, 50_100.0, TP1, 50_050.0, TP1), {"atr_1m": 100.0})
 
         pos = bt._pos
         assert pos.tranches_filled == 1
@@ -140,7 +148,7 @@ class TestRatchetStyle:
     def test_no_runner_policy_closes_full_at_last_rung_blended(self):
         bt = _bt()
         bt._pos = _ladder_pos(tp_fractions=(0.5, 0.5))
-        bt._manage_open(_candle(0, 50_000.0, TP1, 49_900.0, TP1), {"atr_1m": 100.0})
+        bt._manage_open(_candle(0, 50_100.0, TP1, 50_050.0, TP1), {"atr_1m": 100.0})
         assert bt._pos.size == pytest.approx(0.005)
         assert bt._pos.tranches_filled == 1
 
@@ -227,8 +235,14 @@ class TestJournalNExits:
         bt = _bt(db=db)
         bt._pos = _ladder_pos()
 
-        bt._manage_open(_candle(0, 50_000.0, TP1, 49_900.0, TP1), {"atr_1m": 100.0})
-        bt._manage_open(_candle(1, TP1, TP2, TP1 - 50.0, TP2), {"atr_1m": 100.0})
+        # Each rung's bar keeps its LOW above the stop that rung installs, so the
+        # subject stays n_exits across three bars rather than R5's intrabar
+        # close. Bar 0 held a 49_900 low (below the post-TP1 stop at entry) and
+        # bar 1 a TP1-50 low (below the post-TP2 stop at TP1) — both now exit
+        # inside their own bar, which is what test_backtest_intrabar_stop_moves
+        # covers deliberately.
+        bt._manage_open(_candle(0, 50_100.0, TP1, 50_050.0, TP1), {"atr_1m": 100.0})
+        bt._manage_open(_candle(1, 50_350.0, TP2, 50_320.0, TP2), {"atr_1m": 100.0})
         assert bt._pos.tranches_filled == 2
         assert bt._pos.stop_px == pytest.approx(TP1)
 
