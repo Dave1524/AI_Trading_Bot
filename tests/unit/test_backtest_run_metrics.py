@@ -188,9 +188,13 @@ def test_run_metrics_reconciles_ladder_run_ending_mid_position(
 
     # Bar 1 fills TP1 (tranche 1); bar 2 fills TP2 (tranche 2). No 3rd bar —
     # the runner (20% remainder) is still open when we flush "at data end".
+    # Each bar's LOW clears the stop its own rung installs (entry after TP1,
+    # TP1 after TP2). Under ohlc-threshold-v2 a low beneath that level closes
+    # the remainder inside the same bar (R5), which would end the run one
+    # tranche early and make this a different test than the one it claims to be.
     bars = [
-        _candle(1, entry_px, tp1, entry_px - 50.0, tp1),
-        _candle(2, tp1, tp2, tp1 - 50.0, tp2),
+        _candle(1, entry_px + 100.0, tp1, entry_px + 50.0, tp1),
+        _candle(2, tp1 + 50.0, tp2, tp1 + 20.0, tp2),
     ]
     for c in bars:
         bt._fold_event(c)

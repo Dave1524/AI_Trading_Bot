@@ -7,7 +7,7 @@ pathology). The secondary model (a later slice) learns ``P(y=1)`` from entry-tim
 vetoes the sub-cost trades.
 
 Path resolution REUSES the harness's ``resolve_bar_exit`` — the whole
-``ohlc-threshold-v1`` conservative policy, not just the stop-wins tie-break:
+``ohlc-threshold-v2`` conservative policy, not just the stop-wins tie-break:
 an adverse stop gap fills at the bar OPEN, a crossed TP earns no price
 improvement, and an ambiguous bar resolves the stop (see
 ``src/backtest/bar_exit_resolver.py`` for the four rules). Sharing the resolver is

@@ -1,9 +1,9 @@
-"""P1/P7 conformance for the conservative OHLC execution policy (ohlc-threshold-v1).
+"""P1/P7 conformance for the conservative OHLC execution policy (ohlc-threshold-v2).
 
 Three layers, deliberately not sharing code with each other or with production:
 
-1. POLICY (``bar_exit_resolver``) — the four v1 rules asserted symmetrically for
-   LONG and SHORT on hand-built bars.
+1. POLICY (``bar_exit_resolver``) — the rules asserted symmetrically for LONG and
+   SHORT on hand-built bars.
 2. LEDGER (``PipelineBacktester``) — whole-trade traces whose expected net USD /
    net R / n_exits come from :func:`_oracle_net_usd` below: a plain arithmetic
    reconstruction from entry/exit prices, quantities, and the config's bps. It
@@ -17,13 +17,17 @@ edge. That is the failure mode that manufactures a strategy appearing to clear t
 ~12 bps fee floor when it does not, so every ambiguous bar below must resolve
 AGAINST the trade.
 
-The v1 rules under test (``bar_exit_resolver`` module docstring is the spec):
+The rules under test (``bar_exit_resolver`` module docstring is the spec):
   R1  a protective stop gapped through at the bar OPEN fills at the adverse open,
       never at the more favourable stop price;
   R2  a crossed TP fills at its stated limit price — no price improvement, even
       when the bar opens beyond it;
   R3  a bar containing both a stop and a TP resolves the STOP;
-  R4  a multi-rung bar banks no later rung once a stop is selected.
+  R4  a multi-rung bar banks no later rung once a stop is selected;
+  R5  a stop the bar itself installed (ratchet / breakeven / trail) is resolved
+      against that same bar — the v2 addition. Its dedicated behavioural suite is
+      ``test_backtest_intrabar_stop_moves``; what lives here is R5's effect on
+      the P7 counters and on the accepted-version set.
 """
 
 from __future__ import annotations
@@ -531,7 +535,14 @@ class TestRunAssumptionFlags:
 
         bt._manage_open(_bar(open=49_000.0, high=49_100.0, low=48_900.0), NO_ATR)
 
-        assert bt.assumption_flags == {"adverse_stop_gaps": 1, "same_bar_ambiguities": 0}
+        # A stop still carrying its original ``stop_hit`` nature: this trade took
+        # a worse loss than its plan allowed for, so it counts in BOTH the total
+        # and the protective partition.
+        assert bt.assumption_flags == {
+            "adverse_stop_gaps": 1,
+            "protective_stop_gaps": 1,
+            "same_bar_ambiguities": 0,
+        }
 
     def test_an_ambiguous_bar_increments_only_the_ambiguity_counter(
         self, trace_db: DatabaseManager
@@ -541,7 +552,11 @@ class TestRunAssumptionFlags:
 
         bt._manage_open(_bar(open=50_000.0, high=TP1 + 50.0, low=LONG_STOP - 50.0), NO_ATR)
 
-        assert bt.assumption_flags == {"adverse_stop_gaps": 0, "same_bar_ambiguities": 1}
+        assert bt.assumption_flags == {
+            "adverse_stop_gaps": 0,
+            "protective_stop_gaps": 0,
+            "same_bar_ambiguities": 1,
+        }
 
     def test_a_clean_stop_increments_neither(self, trace_db: DatabaseManager) -> None:
         bt = _trace_bt(trace_db)
@@ -549,7 +564,11 @@ class TestRunAssumptionFlags:
 
         bt._manage_open(_bar(open=50_000.0, high=50_010.0, low=LONG_STOP - 10.0), NO_ATR)
 
-        assert bt.assumption_flags == {"adverse_stop_gaps": 0, "same_bar_ambiguities": 0}
+        assert bt.assumption_flags == {
+            "adverse_stop_gaps": 0,
+            "protective_stop_gaps": 0,
+            "same_bar_ambiguities": 0,
+        }
 
     def test_a_ladder_stop_gap_after_partials_is_counted(
         self, trace_db: DatabaseManager
@@ -564,7 +583,16 @@ class TestRunAssumptionFlags:
         bt._manage_open(_bar(open=49_600.0, high=TP2 + 10.0, low=49_500.0), NO_ATR)
 
         assert bt._pos is None
-        assert bt.assumption_flags == {"adverse_stop_gaps": 1, "same_bar_ambiguities": 1}
+        # THE case the partition exists for: the gapped stop is the entry-level
+        # RATCHET, a level that only exists because the trade went the right way
+        # first. It gaps, so it counts in the total — but calling it a protective
+        # gap is what let ``adverse_stop_gaps`` read 74 of 75 trades on a
+        # 97%-winner run and carry no information at all.
+        assert bt.assumption_flags == {
+            "adverse_stop_gaps": 1,
+            "protective_stop_gaps": 0,
+            "same_bar_ambiguities": 1,
+        }
         # The runner leg fills at the gapped OPEN (49_600), not at the entry-level
         # ratcheted stop — visible through both the blended exit and the net.
         legs = [(TP1, SIZE * 0.4), (49_600.0, SIZE * 0.6)]
@@ -585,7 +613,11 @@ class TestRunAssumptionFlags:
 
         bt._reset("hl_v_reversal", trace_db)
 
-        assert bt.assumption_flags == {"adverse_stop_gaps": 0, "same_bar_ambiguities": 0}
+        assert bt.assumption_flags == {
+            "adverse_stop_gaps": 0,
+            "protective_stop_gaps": 0,
+            "same_bar_ambiguities": 0,
+        }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -595,17 +627,24 @@ class TestRunAssumptionFlags:
 
 class TestExecutionModelVersionIsAcceptedOrRefused:
     def test_the_shipped_version_is_the_conservative_one(self) -> None:
-        assert EXECUTION_MODEL_VERSION == "ohlc-threshold-v1"
+        assert EXECUTION_MODEL_VERSION == "ohlc-threshold-v2"
         assert EXECUTION_MODEL_VERSION in ACCEPTED_EXECUTION_MODEL_VERSIONS
 
-    def test_the_optimistic_v0_model_is_not_accepted_for_promotion(self) -> None:
-        """v0 never read ``bar.open``, so its stop fills were optimistic on gaps.
-        Rows written under it stay auditable but can never clear the gate — that
-        is the whole reason the policy is versioned rather than patched in place."""
-        assert "ohlc-threshold-v0" not in ACCEPTED_EXECUTION_MODEL_VERSIONS
+    @pytest.mark.parametrize("superseded", ["ohlc-threshold-v0", "ohlc-threshold-v1"])
+    def test_every_superseded_model_is_refused_for_promotion(
+        self, superseded: str
+    ) -> None:
+        """Each earlier model credited the trade with an intrabar assumption it
+        did not earn: v0 filled a gapped stop at the stop price, v1 never tested
+        a stop the bar itself installed. Rows written under either stay auditable
+        but can never clear the gate — the whole reason the policy is versioned
+        rather than patched in place. Patching would have made every historical
+        v1 row retroactively claim a conservatism it was never computed with."""
+        assert superseded not in ACCEPTED_EXECUTION_MODEL_VERSIONS
 
     @pytest.mark.parametrize(
-        "version", ["ohlc-threshold-v0", "", "v1", "ohlc-threshold-v2", "unknown"]
+        "version",
+        ["ohlc-threshold-v0", "ohlc-threshold-v1", "", "v2", "ohlc-threshold-v3", "unknown"],
     )
     def test_gate_refuses_a_run_whose_execution_model_is_not_accepted(
         self, version: str
@@ -684,7 +723,7 @@ def _gate_metrics(*, execution_model_version: str) -> BacktestRunMetrics:
         provenance_clean=True,
         execution_model_version=execution_model_version,
         config_sha256="0" * 64,
-        assumption_flags={"adverse_stop_gaps": 0, "same_bar_ambiguities": 0},
+        assumption_flags={"adverse_stop_gaps": 0, "protective_stop_gaps": 0, "same_bar_ambiguities": 0},
         n_trades=len(series),
         net_r=series,
         gross_r=series,
@@ -764,7 +803,11 @@ class TestFlagsReachTheManifestAndTheReader:
         bt = _run_v_reversal(trace_db, _v_shape_then((145.0, 146.0, 140.0, 142.0)))
 
         record = backtest_run_repo.load_completed(trace_db, bt.run_id)
-        assert record.assumption_flags == {"adverse_stop_gaps": 1, "same_bar_ambiguities": 0}
+        assert record.assumption_flags == {
+            "adverse_stop_gaps": 1,
+            "protective_stop_gaps": 1,
+            "same_bar_ambiguities": 0,
+        }
         row = _only_journal_row(trace_db)
         assert row["exit_reason"] == "stop_hit"
         assert row["exit_px"] == pytest.approx(145.0), "must fill at the gapped open"
@@ -774,7 +817,11 @@ class TestFlagsReachTheManifestAndTheReader:
         bt = _run_v_reversal(trace_db, _v_shape_then((154.5, 154.5, 140.0, 142.0)))
 
         record = backtest_run_repo.load_completed(trace_db, bt.run_id)
-        assert record.assumption_flags == {"adverse_stop_gaps": 0, "same_bar_ambiguities": 0}
+        assert record.assumption_flags == {
+            "adverse_stop_gaps": 0,
+            "protective_stop_gaps": 0,
+            "same_bar_ambiguities": 0,
+        }
         row = _only_journal_row(trace_db)
         assert row["exit_px"] == pytest.approx(148.42575), "unchanged: no gap, fills at the stop"
 
@@ -789,7 +836,11 @@ class TestFlagsReachTheManifestAndTheReader:
             trace_db, bt.run_id, variant="bt_yahoo", require_clean_revision=False
         )
 
-        assert metrics.assumption_flags == {"adverse_stop_gaps": 1, "same_bar_ambiguities": 0}
+        assert metrics.assumption_flags == {
+            "adverse_stop_gaps": 1,
+            "protective_stop_gaps": 1,
+            "same_bar_ambiguities": 0,
+        }
         assert metrics.execution_model_version == EXECUTION_MODEL_VERSION
 
     def test_the_run_records_the_conservative_execution_model(
@@ -798,4 +849,4 @@ class TestFlagsReachTheManifestAndTheReader:
         bt = _run_v_reversal(trace_db, _v_shape_then((154.5, 154.5, 140.0, 142.0)))
 
         record = backtest_run_repo.load_completed(trace_db, bt.run_id)
-        assert record.manifest.execution_model_version == "ohlc-threshold-v1"
+        assert record.manifest.execution_model_version == "ohlc-threshold-v2"

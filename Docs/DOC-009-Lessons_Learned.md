@@ -1088,3 +1088,34 @@ No new lessons — docs-only correction, implementation matched brief.
 - **A fixture that hardcodes a feature OFF makes the feature deletable.** `breakeven_enabled=False` and `trail=None` in every scenario meant two production functions could each be replaced by a bare `return` with 4266 tests green. Grep fixture builders for hardcoded `False`/`None` on behaviour flags — each one is a silently unreachable branch.
 - **For a test-integrity PR, the RED must be a mutation, not a missing function.** A new test that passes immediately proves nothing about the defect it was written for. Install the named surviving mutation, watch the new test die, revert, watch it pass. A test that does not kill its named mutation has failed its only purpose and must be rewritten.
 - **Prove environment-independence by removing the environment, not by asserting you did.** Rather than claiming the suite no longer reads git, run it with `git` replaced by a stub that exits 127. That surfaced the one remaining reader immediately — and showed it was harmless, because it asserts the dirty flag's TYPE and never its VALUE, so it cannot invert. "Reads the environment" and "inverts under mutation" are different hazards; only the second corrupts a mutation pass.
+
+## [2026-07-20] — HL PR-27: what the ladder-stop fix taught
+
+- **A conservative rule applied at one instant is not a conservative policy.** v1 resolved every
+  ambiguity against the trade *for the stop as it stood at bar open*, and was genuinely careful
+  about it — which is exactly why nobody looked again. The hole was not a missing rule but a
+  missing **re-application** of the rule after the state it depends on changed. When a policy
+  reads mutable state, ask what happens when that state moves between the read and the end of the
+  window.
+- **A test can be defeated by a mutant it does not name.** Six mutations were run against the full
+  suite; five died, and one survived: removing the re-resolve after the *ladder's* runner trail.
+  The trail was covered — on the non-ladder path — and that coverage read as sufficient. Two call
+  sites doing "the same thing" need two tests, or one shared seam. The surviving mutant is the
+  only reason `test_the_ladder_runner_trail_is_re_resolved_too` exists.
+- **Semantic guards earn their keep on the NEXT change, not the one that adds them.** The guards
+  added in PR-26 immediately caught a real defect here: the golden trace builder snapshotted
+  `pos.stop_px` at the top of each bar, which was correct only while a moved stop could not fire
+  until the next bar. Under v2 it recorded 49 850 for a trade that died at 50 000. A byte-only
+  golden file would have accepted that silently on regeneration.
+- **Check what a fixture is quietly relying on before "fixing" it.** Nine tests broke. Two of them
+  asserted the defect as intended behaviour — one commented *"both within the SAME bar"*. The rest
+  had bars whose lows happened to sit under the stop their own rung installed, incidental to what
+  they were testing. Each was repaired by removing the confound (lifting the low) rather than by
+  relaxing the assertion, and the behaviour they used to cover moved to a file that owns it.
+- **The regeneration escape hatch was tested, not assumed.** Applying the v1 mutant, regenerating
+  the golden file, and re-running left 9 behavioural tests red — because they never read the
+  golden file. That is the property worth having; byte-comparison alone would have laundered it.
+- **A counter that is almost always on is not a counter.** `adverse_stop_gaps` read 74 of 75
+  trades because it treated a profit-locking trail gap as equivalent to a protective stop gap.
+  Partitioning it (`protective_stop_gaps`) cost three lines and restored the signal. Before
+  trusting an instrumentation field, check its base rate.
