@@ -18,6 +18,10 @@ from agents.concerns import (
 from agents.staleness_gate import is_data_fresh
 from allocator.config import AllocationConfig
 from allocator.families import resolve_families
+from config.hl_runtime_defaults import (
+    DEFAULT_HL_MAX_LEVERAGE,
+    DEFAULT_HL_RISK_PER_TRADE_PCT,
+)
 from config.schema import GlobalConfig
 from domain.types import Side
 from exits.management_profile import management_profile_from
@@ -71,8 +75,14 @@ _STALE_INTERVAL_MULTIPLIER = 1.5
 # standard); max_leverage is the per-trade notional cap as a MULTIPLE of capital (3x) —
 # NOT the shared RiskConfig.max_position_pct fraction (which the loader validator caps
 # at <=1x leverage and Polymarket also reads).
-_DEFAULT_HL_RISK_PER_TRADE_PCT = 0.01
-_DEFAULT_HL_MAX_LEVERAGE = 3.0
+#
+# Owned by config.hl_runtime_defaults since HL PR-25 slice 3 (P5) so the backtest
+# harness resolves the SAME fallbacks. While these were private to this module the
+# harness could not read them and hardcoded 0.005 — every research trade sized at half
+# live's risk, invisible in net R but not in net USD or the gate's ruin estimate.
+# Re-exported under the original names so this module's readers are unchanged.
+_DEFAULT_HL_RISK_PER_TRADE_PCT = DEFAULT_HL_RISK_PER_TRADE_PCT
+_DEFAULT_HL_MAX_LEVERAGE = DEFAULT_HL_MAX_LEVERAGE
 
 
 class HLRiskAgent(BaseAgent):

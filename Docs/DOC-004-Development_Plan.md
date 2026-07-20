@@ -1697,3 +1697,60 @@ thesis cell earns exactly ONE pre-registered promotion attempt — declared here
 - Gate: `make test-hl` **2563 passed** · `make lint` GREEN. New: `src/research/promo_1h_registry_seed.py`
   (A1-sibling seeder, +6 tests). Artifacts: `data/research/promo_1h/{journal.db, gate_btc_12.json,
   gate_eth_12.json}`; ledger `experiments.jsonl` +4 rows (N 12→16).
+
+### [2026-07-20] — HL PR-25 slice 3 (P5): one HL runtime-default builder + typed research overlays
+
+**What shipped.** `src/config/hl_runtime_defaults.py` is now the sole HL runtime-default
+builder — pure, side-effect-free, a function of its `GlobalConfig` argument alone. It composes
+values from their existing homes (`risk/hl_default_risk_config.py`, the newly extracted
+`strategy/hl_default_strategy_config.py` + `strategy/hl_default_regime_config.py`, and the
+YAML-backed `hyperliquid.exits.*` sub-dicts); it defines no values of its own beyond the
+HL-isolated sizing fallbacks it adopted from `HLRiskAgent` (which now imports them).
+`scripts/run_hl.py` consumes it via `hl_risk_config()` / `hl_strategy_config()` /
+`hl_regime_config()` — verified byte-identical to the pre-change inline dicts (53/47/13 keys),
+so **no live behaviour change**. `src/backtest/config_adapter.py` resolves the research config
+as *live defaults + typed, named overlays*; `default_backtest_config` / `default_archive_config`
+are now overlay sets rather than hand-written dicts.
+
+**Three divergences found and closed** — none of them deliberate:
+
+| Key | Live | Harness (before) | Consequence |
+|---|---|---|---|
+| `risk_per_trade_pct` | 0.01 | 0.005 | every research trade sized at HALF live's risk |
+| `regime_adx_key` / `regime_atr_key` | `adx_15m` / `atr_15m` | absent → `adx_1m` / `atr_1m` | regime picks k_atr (2.5 vs 1.5) — every stop moved |
+| `stop_params_by_interval` | 15m/1h/4h/1d | hand-copied 1h/1d subset | a 4h run fell back to the 1m 10 bps floor |
+
+The sizing divergence survived because **net R is invariant to it** (R normalises by stop
+distance). `net_pnl_usd` and the promotion gate's Monte-Carlo ruin input are not invariant, and
+`research/promotion_gate.py` independently defaulted to 0.005 — so the ruin estimate compounded
+the trade sequence at half the risk a promoted config would actually take. It now resolves from
+the builder.
+
+**RE-BASELINE REQUIRED — prior `bt_*` DOLLAR figures are superseded.** Every backtest run
+predating this commit sized at 0.5% risk and classified regime on the wrong clock. Net-R series
+are unaffected by the sizing change but ARE affected by the regime-clock change (different k_atr
+→ different stop → different R). Do not compare a post-slice-3 run's `net_pnl_usd`, equity, or
+ruin figure against a pre-slice-3 one. This extends, and does not replace, the [2026-07-17]
+pre-P0 supersession.
+
+**Research assumptions are now typed and auditable.** Five overlays, each with a reason
+persisted into `backtest_runs.config_json` (and therefore into `config_sha256`) under the
+reserved `_research_overlays` key: `ohlc_no_orderbook`, `synthetic_bar_spacing`,
+`synthetic_regime_clock`, `optional_vetoes_off`, `zero_slippage_backcompat`. An unknown overlay
+raises; an overlay that overrides nothing fails its own test. Note `zero_slippage_backcompat`
+preserves Track B's existing 0-slippage behaviour but now states plainly that it prices a round
+trip at ~5 bps against the 12 bps floor, so a Track-B result cannot clear the gate on its own.
+
+**`synthetic_regime_clock` is a genuine finding, not a convenience.** Naively making the harness
+read live's `adx_15m` crippled HTF Track-B runs: OHLC sources stamp synthetic uniform
+timestamps, so the engine's 15m aggregate spans 15 SOURCE bars — 15 calendar days on a `1d`
+replay — leaving ~450 bars of a ~730-bar daily backtest in `unknown` regime with zero trades.
+Track B therefore declares the base clock as a named assumption; **Track A (archive) keeps live's
+key**, because its recorded candles carry real timestamps and real 15m structure.
+
+**Verification.** `make test-unit` 4178 passed / 1 skipped and `make lint` clean, both run with
+`git status --porcelain` EMPTY (clean-tree snapshot, per the CLAUDE.md warning about VCS-state
+tests). `make test-slow` 8 passed / 47 deselected. 18 deliberate source mutations were run
+against the parity suite; the two that initially SURVIVED (a derived disposition catalogue, and
+a key silently dropped from the resolved config) are recorded in DOC-009 [2026-07-20] and both
+now redden.

@@ -102,6 +102,14 @@ def _cfg() -> dict:
         "spread_bps_lockout": 1e9,     # neutralise the spread lockout
         "structure_anchor": False,     # tight ATR stop (no range-derived widening)
         "structure_target": False,     # arithmetic target (reachable on the test ramp)
+        # FIXTURE LENGTH, not a design claim. Track A correctly inherits live's 15m
+        # regime clock (HL PR-25 slice 3 — its recorded candles carry real timestamps),
+        # but adx_15m needs ~30 15m bars to warm and this fixture is 160 1m candles
+        # (~10). Left on adx_15m the classifier returns 'unknown' for every snapshot
+        # and nothing fires, so the wiring under test is never reached. A real archive
+        # run replays ~26k candles and warms the 15m clock long before its first entry.
+        "regime_adx_key": "adx_1m",
+        "regime_atr_key": "atr_1m",
     }
 
 
@@ -241,18 +249,36 @@ def _oi_dict(ts: int, close: float) -> dict:
             "funding_rate": 0.0001, "mark_px": close, "oracle_px": close}
 
 
+# The archive preset applies NO regime-clock overlay — Track A's recorded candles
+# carry real timestamps, so it inherits live's adx_15m (HL PR-25 slice 3). That needs
+# ~30 closed 15m bars to warm, i.e. ~450 1m candles. This fixture runs 600 so the CLI
+# path reaches a classified regime with no test-local override, which is also what
+# proves the claim that a REAL archive run (~26k candles/day) warms it well before its
+# first entry. Shortening this below ~450 silently returns the run to 'unknown' regime
+# and zero rows — the failure looks like a labeling bug, not a warmup one.
+_ARCHIVE_WARMUP_CANDLES = 600
+
+
 def _write_uptrend_archive(root, day: date) -> None:
     """Uptrend (fires entries) + a final deep-drop bar that pierces the protective
     stop, so the open trend entries resolve as stop_hit (complete) under the REAL
     archive preset (structural stop ON) — deterministic complete rows for the CLI."""
     candles, books, ois = [], [], []
-    for i in range(160):
+    for i in range(_ARCHIVE_WARMUP_CANDLES):
         close = 100.0 + i * 0.05
         ts = _BASE_TS + i * 60_000
         candles.append(_candle_dict(i, close))
         books.append(_book_dict(ts - 2, close))
         ois.append(_oi_dict(ts - 1, close))
-    candles.append(_candle_dict(160, 95.0, high=107.95, low=90.0))  # crash pierces every open stop
+    crash_close = 100.0 + _ARCHIVE_WARMUP_CANDLES * 0.05
+    candles.append(  # crash pierces every open stop
+        _candle_dict(
+            _ARCHIVE_WARMUP_CANDLES,
+            crash_close - 35.0,
+            high=crash_close,
+            low=crash_close - 40.0,
+        )
+    )
     stamp = f"{day:%Y-%m-%d}"
     _write_gz(root / "candle" / "BTC" / f"{stamp}.jsonl.gz", candles)
     _write_gz(root / "l2book" / "BTC" / f"{stamp}.jsonl.gz", books)

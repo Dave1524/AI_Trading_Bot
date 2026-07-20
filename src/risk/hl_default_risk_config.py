@@ -152,7 +152,10 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # that bar's noise band, not the 1m 10-bps floor (which is absurdly tight on a
     # 4h bar whose range is typically >100 bps). k_atr is NOT overridden — k × ATR
     # already scales with interval because the snapshot's ATR is the bar's ATR.
-    # These values mirror _STOP_PARAMS_BY_INTERVAL in pipeline_backtester.py.
+    # SOLE owner of this table since HL PR-25 slice 3 (P5) — the backtest harness
+    # resolves it from here via config.hl_runtime_defaults. It previously kept a
+    # hand-copied "keep in sync" mirror that had already drifted to a 1h/1d subset,
+    # so a 4h research run silently fell back to the 1m 10 bps floor.
     # Live 1m path: no bar_interval stamp → no overlay → byte-identical to pre-A1.
     "stop_params_by_interval": {
         "15m": {"min_atr_pct": 0.0020},   # 20 bps floor — 15m noise band
@@ -161,7 +164,8 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
         "1d":  {"min_atr_pct": 0.0100},   # 100 bps floor — daily noise band (A3 GO candidates run here)
     },
     # ── A3 Per-interval strategy params (Phase A3 — live HTF deploy of GO candidates) ──
-    # Mirrors _TIMEFRAME_PARAMS in pipeline_backtester.py (keep in sync).
+    # SOLE owner (HL PR-25 slice 3, P5): both the live TA config and the backtest
+    # harness read this table through config.hl_runtime_defaults. No second copy.
     # GO candidates at 1d: hl_range_reversion (Sharpe 2.78 BTC / 2.40 ETH OOS) and
     # hl_v_reversal (Sharpe 1.87 BTC / 1.73 ETH OOS). NO-GO (hl_onderbreking) and
     # PRUNE (hl_abrupte_ontsnapping) stay at bar_interval="1m" — no rows for them here.
