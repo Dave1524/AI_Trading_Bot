@@ -28,9 +28,11 @@ test-all:
 test-scenarios:
 	$(PYTHON) -m pytest tests -k scenario -v
 
-# HL sprint: unit tests only (tests/unit/test_hl_*.py) — use during active HL development
+# HL gate: the whole unit suite. The former -k "test_hl" filter deselected 1695
+# tests — the backtest harness, exit engine, HTF work and strategies all live in
+# files without the prefix — and bought nothing back, since this runs in ~6s.
 test-hl:
-	TZ=UTC PYTHONPATH=src $(PYTHON) -m pytest tests/unit/ -k "test_hl" -n auto -q -m "not hl_net"
+	TZ=UTC PYTHONPATH=src $(PYTHON) -m pytest tests/unit/ -n auto -q -m "not hl_net"
 
 # HL sprint: tests requiring real testnet/mainnet access — never run in CI
 test-hl-net:

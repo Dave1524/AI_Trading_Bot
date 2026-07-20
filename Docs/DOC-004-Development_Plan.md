@@ -1698,6 +1698,60 @@ thesis cell earns exactly ONE pre-registered promotion attempt — declared here
   (A1-sibling seeder, +6 tests). Artifacts: `data/research/promo_1h/{journal.db, gate_btc_12.json,
   gate_eth_12.json}`; ledger `experiments.jsonl` +4 rows (N 12→16).
 
+### [2026-07-17] — HL PR-25 slice 1 (P2): `backtest_runs` manifest + run state machine
+
+*Backfilled 2026-07-20 — this entry was missing, while two later entries already cited a
+"[2026-07-17] pre-P0 supersession" that had no record to point at.*
+
+**What shipped** (PR #55, `a13e1af`). Every replay gets an immutable, completed-or-not run
+identity, so a promotion gate can refuse what it cannot identify. Identity and counts only —
+slice 2 owns money.
+
+- **`backtest_runs` table**: every column in the base `CREATE TABLE`, no migrations list,
+  `CHECK(status IN ('running','completed','failed'))`. The absent migrations list is the point —
+  it designs the index-before-migration class out rather than leaving it to be remembered.
+- **`run_manifest.py`** (pure, no DB): frozen manifest/record/provenance dataclasses, canonical
+  JSON + SHA-256 config hash, `code_revision()`, tolerant `source_provenance()`,
+  `EXECUTION_MODEL_VERSION = "ohlc-threshold-v0"`.
+- **`backtest_run_repo.py`**: function module, matching every other repo here. Reconciliation
+  lives inside `complete()` so no caller can skip it; a count mismatch raises and leaves the row
+  `running`. `load_completed` is fail-closed on unknown/running/failed.
+- **`pipeline_backtester.run()`**: start before the loop, `try` wrapping the `for` *statement*
+  (`ArchiveDataSource.events()` is a generator — load failures surface from the iteration
+  protocol, not the body), `fail()` chained so it cannot mask the original error.
+
+**Named "ohlc-threshold-v0", never "conservative"** — `bar_exit_resolver` did not read `bar.open`,
+so those fills were optimistic on gaps. P1/P7's real policy became v1 (slice 4) and these rows
+stay distinguishable. **This is the supersession the later entries cite:** every run predating
+this table has no `backtest_runs` row and is refused by the gate outright — not re-interpreted
+under stricter rules, but ineligible as evidence.
+
+Gate: `make test-unit` 4086 passed / 1 skipped, `make lint` clean.
+
+### [2026-07-19] — HL PR-25 slice 2 (P3): run-scoped net metrics service + `net_pnl_usd`
+
+*Backfilled 2026-07-20 alongside slice 1.*
+
+**What shipped** (PR #56, `60537f1`). A nullable `hl_trade_journal.net_pnl_usd` (backtest rows
+only; live/legacy stay NULL) and a single run-scoped metrics service, `src/backtest/run_metrics.py`,
+that reads only a COMPLETED manifest plus its journal rows. All promotion-series readers migrated
+onto it; the duplicate net-R queries were deleted with no fallback.
+
+- **B1** — `equity_curve`'s final point is post-flush, so it is genuinely net of the exit
+  fee/slippage leg. Without this the three-way reconciliation invariant is a tautology.
+- **B3** — `resolve_completed_run_id()` replaces `net_r_for_variant()`: an eligibility filter over
+  `status='completed'`, closing the hole where a crashed run's rows could seed the append-only
+  experiment registry and permanently inflate `n_trials` for every future DSR read.
+- **B4** — the `net_realized_R IS NOT NULL` filter became a refusal, not a silent shrink of the
+  promotion series.
+- **B6** — `DatabaseManager(read_only=True)` opens `file:…?mode=ro` and skips the mkdir/WAL
+  pragmas, so the promotion gate's read-only promise is real.
+- **B-DIRTY** — the promotion gate and both registry seeders refuse unknown/`-dirty` code
+  revisions. (The *producer* of that suffix went untested until PR-26; see [2026-07-20].)
+
+Gross fields (`realized_R`, `mae_R`, `mfe_R`, `total_r`) stay labelled observational and cannot
+feed promotion.
+
 ### [2026-07-20] — HL PR-25 slice 3 (P5): one HL runtime-default builder + typed research overlays
 
 **What shipped.** `src/config/hl_runtime_defaults.py` is now the sole HL runtime-default
@@ -1869,3 +1923,36 @@ the wiring claim — a hardcoded pipeline value would have failed it. Its real d
 reading ambient git, and a docstring implying it covered `code_revision()` itself, which it
 never could. Both are now separated: wiring pinned in the e2e test, resolution logic pinned
 with the seam stubbed.
+
+### [2026-07-20] — Post-merge sweep: the HL gate was measuring 60% of the suite
+
+Three small items closed after PR #60 merged, none of them worth a brief. The first is not small
+in consequence.
+
+**`make test-hl` deselected 1695 of 4280 tests.** Snag #62 recorded this as "does not collect the
+backtest test tree." The real scope was far wider: the `-k "test_hl"` filter collected **2585**
+tests and silently dropped the entire backtest harness (17 files), the exit engine
+(`test_exits_ratchet`, `test_break_even`), HTF re-basing (`test_htf_gate`, `test_htf_trend`), the
+HL strategies (`test_range_levels`, `test_abrupte_ontsnapping`, `test_onderbreking`), the research
+gates (`test_tier0_screen`, `test_monte_carlo_gate`) and venue routing (`test_adapters`,
+`test_venue_execution_router`). CLAUDE.md names `make test-hl` as *the default gate for HL work* —
+so the repo's declared gate proved nothing about most of the active track.
+
+The filter existed to save time. The full unit suite runs in **6.2 seconds**, so it was buying
+nothing while costing 40% of the coverage, and it depended on a `test_hl_*` naming convention that
+had to be *remembered* on every new file — the precise failure class the global "make the bug
+impossible, not remembered" rule targets. Fix: drop the `-k` filter, keep `-m "not hl_net"`.
+`make test-hl` now reports 4278 passed / 1 skipped. CLAUDE.md's Testing block corrected; it had
+described the target as an "HL-only subset".
+
+**DOC-010 row 42 was malformed.** Snag #42 was concatenated onto the end of #40's row
+(`…in the UI." || 42 |`), making it invisible to anything parsing row starts — including a max-ID
+scan during the PR-25 review, which is why the new snags were numbered from 53.
+
+**Slices 1 and 2 had no DOC-004 entry.** Backfilled above as [2026-07-17] and [2026-07-19]. Two
+later entries already cited a "[2026-07-17] pre-P0 supersession" that pointed at nothing — the
+manifest table and the metrics service, the two changes that make every historical result
+ineligible for promotion, had no implementation record at all.
+
+Gate: `make test-unit` 4279 passed / 1 skipped · `make test-hl` 4278 passed / 1 skipped ·
+`make lint` clean.

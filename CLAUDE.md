@@ -141,7 +141,7 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 
 - **Always `make test` / `make test-hl` / `make test-unit`** — never raw `pytest` (Makefile sets PYTHONPATH=src).
   - `make test-unit` — fastest, active development
-  - `make test-hl` — HL-only subset
+  - `make test-hl` — the whole unit suite minus `hl_net` (network) tests. It was an `-k "test_hl"` subset until 2026-07-20, when that filter was found to deselect 1695 of 4280 tests — the entire backtest harness, exit engine, HTF work and strategies. Snag #62.
   - `make test-slow` — Polymarket e2e (500-trade sims, docker, heartbeats); run before merge
   - `make test-all` — full suite (CI)
   - `make lint` — fast syntax/import check (~1s; Python-only, no `node_modules` needed)
