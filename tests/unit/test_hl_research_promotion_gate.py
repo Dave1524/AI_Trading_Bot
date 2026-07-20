@@ -19,6 +19,7 @@ import pytest
 
 from backtest.journal_bridge import record_backtest_trade
 from backtest.run_manifest import (
+    EXECUTION_MODEL_VERSION,
     BacktestRunError,
     BacktestRunManifest,
     BacktestSourceProvenance,
@@ -57,6 +58,7 @@ def _metrics(
     run_id="test-run",
     provenance_clean=True,
     code_revision="abc1234",
+    execution_model_version=EXECUTION_MODEL_VERSION,
 ) -> BacktestRunMetrics:
     """Mint the metrics object the gate demands, standing in for a DB read.
 
@@ -71,8 +73,9 @@ def _metrics(
         strategy_id="test_strategy",
         code_revision=code_revision,
         provenance_clean=provenance_clean,
-        execution_model_version="v1",
+        execution_model_version=execution_model_version,
         config_sha256="0" * 64,
+        assumption_flags={"adverse_stop_gaps": 0, "same_bar_ambiguities": 0},
         n_trades=len(series),
         net_r=series,
         gross_r=series,
@@ -207,13 +210,77 @@ def test_hl_gate_ruin_is_deterministic_under_seed() -> None:
 # --- Verdict & report shape ---------------------------------------------------------
 
 
-def test_hl_gate_overall_is_and_of_three_booleans_in_dict() -> None:
-    report = _gate(_STRONG_EDGE)
-    payload = report.to_dict()
+class TestEveryCriterionGatesTheVerdict:
+    """Each §5 criterion must be load-bearing in ``overall_pass`` ON ITS OWN.
 
-    assert payload["overall_pass"] is (
-        payload["dsr_pass"] and payload["pf_pass"] and payload["ruin_pass"]
-    )
+    This class replaces an assertion that rebuilt the conjunction from the SAME
+    report (``overall_pass is (dsr and pf and ruin)``). Both sides moved together,
+    so it could only ever discriminate a conjunct that happened to be the sole
+    False — and the fixture it used measures ``(True, True, False)``. Dropping
+    DSR *or* PF from the verdict survived the full suite green; only ruin was
+    pinned, and only by accident.
+
+    So: one fixture per criterion, each failing EXACTLY the criterion under test
+    while the other two pass WITH MARGIN — asserted, not assumed, because a
+    fixture that drifts into a second failure silently stops pinning anything.
+    A criterion deleted from the conjunction turns its own test red here.
+    """
+
+    def test_dsr_alone_can_sink_the_verdict(self) -> None:
+        """Six trades: PF 2.5 and zero ruin, but n is far too small for 95%."""
+        report = _gate([1.0, -0.4] * 3, risk_per_trade_pct=0.005)
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (False, True, True)
+        assert report.overall_pass is False
+        # Margins: the two PASSING checks must not be near their thresholds.
+        assert report.profit_factor > PF_FLOOR + 0.5
+        assert report.ruin_fraction < RUIN_EPSILON / 2
+        assert report.dsr_confidence < DSR_CONFIDENCE - 0.1
+
+    def test_pf_alone_can_sink_the_verdict(self) -> None:
+        """600 trades at a 1.4 profit factor: DSR is comfortable, ruin is nil,
+        and the 1.5 floor is the only thing standing in the way."""
+        report = _gate(
+            [1.0] * 350 + [-1.0] * 250,
+            n_trials=1,
+            trial_sharpes=[0.5],
+            risk_per_trade_pct=0.0005,
+        )
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (True, False, True)
+        assert report.overall_pass is False
+        assert report.dsr_confidence > DSR_CONFIDENCE + 0.02
+        assert report.ruin_fraction < RUIN_EPSILON / 2
+        assert report.profit_factor < PF_FLOOR - 0.05
+
+    def test_ruin_alone_can_sink_the_verdict(self) -> None:
+        """The same strong edge, risked at 2% per trade: DSR and PF are
+        emphatic, and the trade-shuffle breaches the 5% breaker regardless."""
+        report = _gate(_STRONG_EDGE, risk_per_trade_pct=0.02)
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (True, True, False)
+        assert report.overall_pass is False
+        assert report.dsr_confidence > DSR_CONFIDENCE + 0.02
+        assert report.profit_factor > PF_FLOOR + 0.5
+        assert report.ruin_fraction > RUIN_EPSILON * 10
+
+    def test_all_three_passing_is_the_only_route_to_promotable(self) -> None:
+        """The complement — otherwise a verdict hardwired to False would satisfy
+        all three tests above."""
+        report = _gate(
+            [1.0] * 350 + [-0.2] * 250,
+            n_trials=1,
+            trial_sharpes=[0.5],
+            risk_per_trade_pct=0.0005,
+        )
+
+        assert (report.dsr_pass, report.pf_pass, report.ruin_pass) == (True, True, True)
+        assert report.overall_pass is True
+
+
+def test_hl_gate_report_dict_is_typed_and_json_able() -> None:
+    payload = _gate(_STRONG_EDGE).to_dict()
+
     for key in ("dsr_pass", "pf_pass", "ruin_pass", "overall_pass"):
         assert isinstance(payload[key], bool)
     for key in ("variant", "n_trades", "n_trials", "cost_bps"):
@@ -361,6 +428,7 @@ def _completed_run_db(
     run_id="run-1",
     code_revision="abc1234",
     db_name="journal.db",
+    execution_model_version=EXECUTION_MODEL_VERSION,
 ):
     """A REAL completed run: manifest + one journal row per net-R value.
 
@@ -383,7 +451,7 @@ def _completed_run_db(
         config={},
         config_sha256=config_hash({}),
         code_revision=code_revision,
-        execution_model_version="ohlc-threshold-v0",
+        execution_model_version=execution_model_version,
         started_at=1_000.0,
     )
     backtest_run_repo.start(db, manifest)
@@ -471,6 +539,66 @@ def test_hl_gate_cli_fails_closed_on_missing_registry(tmp_path, capsys) -> None:
 
     assert rc == 0  # the fail-closed report IS the honest output
     assert "registry" in capsys.readouterr().out
+
+
+def test_hl_gate_cli_errors_on_pre_v1_execution_model(tmp_path, capsys) -> None:
+    """P7: a run recorded under the OPTIMISTIC pre-v1 fill model is refused at the
+    CLI boundary, not merely inside ``evaluate_gate``.
+
+    This test is what makes ``_completed_run_db``'s default version bump safe. That
+    fixture now records ``EXECUTION_MODEL_VERSION`` (it claims to mirror what
+    ``PipelineBacktester.run`` leaves behind, and under v1 that is what it leaves
+    behind) — so without this case, a regression that dropped the check entirely
+    would go unnoticed: every other fixture would simply be recording an accepted
+    version.
+    """
+    db = _completed_run_db(
+        tmp_path, _STRONG_EDGE, run_id="run-v0", execution_model_version="ohlc-threshold-v0"
+    )
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-v0",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d",
+    ])
+
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "execution_model_version" in out
+    assert "ohlc-threshold-v0" in out
+
+
+def test_hl_gate_report_carries_the_execution_model_and_flags(tmp_path, capsys) -> None:
+    """P7 requires the flags REPORTED. A run whose manifest recorded gap/ambiguity
+    counts must surface them in the verdict rather than have them stop at the DB."""
+    db = _completed_run_db(tmp_path, _STRONG_EDGE, run_id="run-flags")
+    _set_assumption_flags(db, "run-flags", {"adverse_stop_gaps": 4, "same_bar_ambiguities": 2})
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-flags",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d",
+    ])
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert EXECUTION_MODEL_VERSION in out
+    assert "adverse_stop_gaps=4" in out
+    assert "same_bar_ambiguities=2" in out
+
+
+def _set_assumption_flags(db_path, run_id: str, flags: dict) -> None:
+    """Stamp flags onto an already-completed manifest row.
+
+    Written directly rather than replayed: this file tests the GATE's reporting
+    contract, and the producer side (``PipelineBacktester`` counting real gapped
+    bars) is pinned independently in ``test_backtest_exit_trace_conformance``.
+    """
+    db = DatabaseManager(str(db_path))
+    db.execute(
+        "UPDATE backtest_runs SET assumption_flags_json = ? WHERE run_id = ?",
+        (json.dumps(flags, sort_keys=True), run_id),
+    )
+    db.commit()
+    db.close()
 
 
 def test_hl_gate_cli_errors_on_missing_db(tmp_path, capsys) -> None:

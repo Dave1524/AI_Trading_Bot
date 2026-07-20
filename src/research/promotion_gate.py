@@ -39,7 +39,7 @@ from config.hl_runtime_defaults import DEFAULT_HL_RISK_PER_TRADE_PCT
 from dataclasses import dataclass, field
 from statistics import variance
 
-from backtest.run_manifest import BacktestRunError
+from backtest.run_manifest import ACCEPTED_EXECUTION_MODEL_VERSIONS, BacktestRunError
 from backtest.run_metrics_types import BacktestRunMetrics
 from research.deflated_sharpe import (
     expected_max_sharpe,
@@ -103,6 +103,10 @@ class PromotionGateReport:
     reasons: dict = field(default_factory=dict)  # per-check failure reasons / flags
     variant: str = ""
     run_id: str = ""
+    # P7: the accepted model this verdict was computed under, and the run's
+    # execution-uncertainty counts. REPORTED, never subtracted from the series.
+    execution_model_version: str = ""
+    assumption_flags: dict = field(default_factory=dict)
     n_trades: int = 0
     n_trials: int = 0
     cost_bps: float = COST_BPS
@@ -126,6 +130,8 @@ class PromotionGateReport:
             "reasons": dict(self.reasons),
             "variant": self.variant,
             "run_id": self.run_id,
+            "execution_model_version": self.execution_model_version,
+            "assumption_flags": dict(self.assumption_flags),
             "n_trades": self.n_trades,
             "n_trials": self.n_trials,
             "cost_bps": self.cost_bps,
@@ -147,6 +153,7 @@ class PromotionGateReport:
             f"  [{_tag(self.pf_pass)}] PF    {_num(self.profit_factor)} (need ≥{PF_FLOOR:g})",
             f"  [{_tag(self.ruin_pass)}] ruin  {_pct(self.ruin_fraction)} of {self.mc_paths} "
             f"shuffles breach {DD_BREAKER_PCT:.0%} DD (need ≤{RUIN_EPSILON:.0%})",
+            f"  exec model: {self.execution_model_version or '?'}  {_flags(self.assumption_flags)}",
             f"  VERDICT: {'PROMOTABLE' if self.overall_pass else 'NOT promotable'}",
         ]
         lines += [f"    - {check}: {reason}" for check, reason in sorted(self.reasons.items())]
@@ -179,12 +186,19 @@ def evaluate_gate(
     caller-supplied strings: provenance is now a consequence of the run that was
     loaded, not a label the caller attaches to it.
 
-    Two REFUSALS (raise, no verdict) — distinct from a failing gate, which is an
-    honest verdict: a non-``BacktestRunMetrics`` argument (``TypeError``), and an
-    unknown/dirty ``code_revision`` (:class:`PromotionGateError`, B-DIRTY). The
-    reader already refuses dirty builds by default; the escape hatch
+    Three REFUSALS (raise, no verdict) — distinct from a failing gate, which is an
+    honest verdict: a non-``BacktestRunMetrics`` argument (``TypeError``), an
+    unknown/dirty ``code_revision`` (:class:`PromotionGateError`, B-DIRTY), and an
+    ``execution_model_version`` outside ``ACCEPTED_EXECUTION_MODEL_VERSIONS``
+    (P7). The reader already refuses dirty builds by default; the escape hatch
     ``require_clean_revision=False`` exists to INSPECT a run, and inspecting is
     not promoting — so the gate enforces it too rather than trusting its caller.
+    The execution-model check has NO escape hatch by design: a run replayed under
+    the optimistic pre-v1 fill model is not a candidate at any confidence level.
+
+    ``metrics.assumption_flags`` are deliberately NOT a refusal input. P7 requires
+    them reported, and forbids silently discarding or "correcting" affected
+    trades — so they ride into the report and out to the CLI, and a human decides.
 
     Still a pure computation — it consumes the metrics VALUE, never a DB handle;
     ``research.evaluate_promotion_gate`` is the caller that does the read. The
@@ -208,6 +222,15 @@ def evaluate_gate(
             "require_clean_revision=False mints this object for INSPECTION; a "
             "verdict off an unidentifiable build is unreproducible."
         )
+    if metrics.execution_model_version not in ACCEPTED_EXECUTION_MODEL_VERSIONS:
+        raise PromotionGateError(
+            f"run {metrics.run_id}: execution_model_version="
+            f"{metrics.execution_model_version!r} is not accepted for promotion "
+            f"(accepted: {sorted(ACCEPTED_EXECUTION_MODEL_VERSIONS)}). P7 fails "
+            "CLOSED here rather than assuming compatibility: the pre-v1 model "
+            "filled gapped stops at the stop price, which inflates net edge in "
+            "exactly the direction that fakes clearing the 12 bps floor."
+        )
     net_r = metrics.net_r
     variant = metrics.variant
     run_id = metrics.run_id
@@ -230,6 +253,8 @@ def evaluate_gate(
         reasons=reasons,
         variant=variant,
         run_id=run_id,
+        execution_model_version=metrics.execution_model_version,
+        assumption_flags=dict(metrics.assumption_flags),
         n_trades=len(net_r),
         n_trials=n_trials,
         bar_interval=bar_interval,
@@ -325,6 +350,14 @@ def _breaches_drawdown(sequence: Sequence[float], risk: float) -> bool:
 
 def _tag(passed: bool) -> str:
     return "PASS" if passed else "FAIL"
+
+
+def _flags(flags: dict) -> str:
+    """Render the P7 assumption counters. Silence would be the wrong default —
+    'no flags' and 'flags not carried through' must not look identical."""
+    if not flags:
+        return "assumptions: none recorded"
+    return "assumptions: " + ", ".join(f"{k}={v}" for k, v in sorted(flags.items()))
 
 
 def _pct(value: float | None) -> str:

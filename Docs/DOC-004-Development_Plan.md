@@ -1754,3 +1754,118 @@ tests). `make test-slow` 8 passed / 47 deselected. 18 deliberate source mutation
 against the parity suite; the two that initially SURVIVED (a derived disposition catalogue, and
 a key silently dropped from the resolved config) are recorded in DOC-009 [2026-07-20] and both
 now redden.
+
+### [2026-07-20] — HL PR-25 slice 4 (P1/P7 + P4/P6): conservative exit policy, golden traces, registry coverage
+
+**What shipped.** `bar_exit_resolver` now implements a named, versioned conservative OHLC
+execution policy — `ohlc-threshold-v1` — replacing the honestly-named-but-optimistic
+`ohlc-threshold-v0`. Four rules, applied symmetrically to LONG and SHORT:
+
+| Rule | Behaviour | Was (v0) |
+|---|---|---|
+| R1 | a stop gapped through at the bar OPEN fills at the adverse open | filled at the *stop* price |
+| R2 | a crossed TP fills at its stated limit — no price improvement | same (now pinned by test) |
+| R3 | a bar holding both a stop and a TP resolves the STOP | same (now pinned for gaps too) |
+| R4 | a multi-rung bar banks no later rung once a stop is selected | same (now pinned after partials) |
+
+R1 is the real behaviour change. `v0` never read `bar.open` at all, so a bar gapping clean
+through a protective stop was booked at the stop price — an improvement the trade never earned.
+Measured on the committed golden trace `long_gapped_stop` (entry 50 000, stop 49 850, gap open
+49 000, 12 bps round trip): **−1.3994R → −7.0627R**, a 5× understatement of the loss. The error
+is one-directional — it only ever *inflates* measured net edge, which is precisely how a strategy
+comes to look like it clears the ~12 bps fee floor when it does not.
+
+**P7 — the uncertainty is now counted and surfaced, never "corrected".** Each run tallies
+`adverse_stop_gaps` and `same_bar_ambiguities` into `backtest_runs.assumption_flags_json`; the
+counts ride through `backtest.run_metrics` into the CLI summary and the §5 gate report. No
+affected trade is discarded or adjusted — P7 forbids that, so the flags annotate a run and a
+human judges it.
+
+**P7 — the execution model is a promotion precondition.** `ACCEPTED_EXECUTION_MODEL_VERSIONS`
+is `{"ohlc-threshold-v1"}` and `research.promotion_gate.evaluate_gate` refuses anything outside
+it, including an absent or unrecognised value. Deliberately **no escape hatch** (unlike B-DIRTY's
+`require_clean_revision=False`): inspecting a pre-v1 run is fine, promoting one is not.
+
+**RE-BASELINE REQUIRED — every pre-slice-4 `bt_*` result is superseded, and now *mechanically*
+ineligible.** Prior runs recorded `execution_model_version="ohlc-threshold-v0"` and are refused
+by the gate rather than merely discouraged. Any run whose window contained an adverse stop gap
+overstated its net R; the size of the overstatement scales with gap frequency, so daily/HTF
+replays (where gaps are routine) are affected most. This extends, and does not replace, the
+[2026-07-17] pre-P0 and [2026-07-20] slice-3 supersessions.
+
+**P7 golden traces.** `tests/unit/golden/backtest_exit_traces.json` freezes 14 deterministic
+scenarios (LONG/SHORT × clean stop, gapped stop, TP gap, same-bar ambiguity, 40/40/20 ladder,
+gap through both rungs, gapped runner, runner trail, time stop, end-of-data) and is compared
+byte-for-byte. Driven white-box on purpose: `run()` mints a uuid4, stamps `time.time()`, and
+shells out to `git status`, none of which may enter a golden file. Because the documented fix
+for a red golden test is "regenerate", the suite also asserts semantic invariants over the
+*committed* data — verified by regenerating under the optimistic mutant, which produced a file
+with zero gapped rows and tripped the non-vacuity guard.
+
+**P4/P6 — coverage is derived from the registry.** `tests/unit/backtest_contract_cases.py`
+carries one deterministic contract case per registered strategy, and the catalogue must match
+`registry.list_registered()` exactly (missing *and* stale both fail). All **9** strategies reach
+a real closed trade with asserted accounting and a run-metrics dollar reconciliation — a case
+that merely constructs without raising is explicitly rejected, and a temporarily-registered
+probe strategy is proven to fail as uncovered. `hl_breakout` (needs `spread_bps` from `L2Book`)
+and `hl_funding_carry` (needs `funding_rate` from `OI`) interleave those events, since neither
+gate is bypassed by `require_microstructure_gates=False`. `scripts/run_backtest.py` now
+validates `--strategy` before opening a DB, constructing a source, or minting a manifest.
+
+**Verification.** `make test-unit` **4266 passed / 1 skipped** (baseline 4178; +88) and
+`make lint` clean. The CLAUDE.md clean-tree requirement was satisfied by its *intent* rather
+than by committing (the brief forbade a commit): `code_revision()` short-circuits on
+`HL_CODE_REVISION` before touching git, so the suite was run three ways — real git state,
+pinned-clean, and pinned-dirty — returning identical 4266/1 each time. No test's outcome
+depends on tree cleanliness. **15 deliberate source mutations** were run (optimistic-fill
+revert, ambiguity flag, both flag call sites, reader and manifest plumbing, version constant,
+accepted-version set, gate check removal, catalogue deletion, hollow contract case, CLI
+validation removal, source-table drift); **all 15 reddened**. Two of my own tests were wrong
+and were fixed rather than accommodated — see DOC-009 [2026-07-20].
+
+### [2026-07-20] — HL PR-26 (post-review): make the promotion criteria and provenance actually pinned
+
+A full read-only `/review` of the harness (five parallel reviewers, every blocker
+independently reproduced) found that the PR-25 suite could not detect several of the
+safety properties it was written to guarantee. Recorded in DOC-010 as Snags #54–#63.
+This entry covers the two closed here — **#55 and #56**. Tests only: **zero `src/`
+changes**, confirmed by `git diff --stat -- src/ scripts/`.
+
+**What was broken.** Three defects, each mutation-verified as surviving the full
+4266-test suite:
+
+| Defect | Mutation that survived |
+|---|---|
+| The verdict assertion rebuilt `dsr and pf and ruin` from the SAME report | `overall_pass = pf_pass and ruin_pass` (DSR stops gating); `= dsr_pass and ruin_pass` (PF stops gating) |
+| `code_revision()` untested as a PRODUCER — every `-dirty` in the suite was a hardcoded fixture string | `return sha` instead of `return f"{sha}-dirty" if dirty else sha` → every dirty build reports clean, B-DIRTY never fires |
+| `_advance_breakeven` / `_advance_trail` unreachable — all fixtures hardcoded `breakeven_enabled=False`, `trail=None` | a bare `return` as each function's first statement |
+
+Only the ruin conjunct was pinned, and only by accident: the fixture measured
+`(True, True, False)` with `ruin_fraction=0.017` against `ε=0.01`.
+
+**What landed.** `TestEveryCriterionGatesTheVerdict` — three fixtures, each failing
+EXACTLY one criterion while the other two pass WITH MARGIN (asserted, not assumed),
+derived empirically rather than guessed, plus an all-pass complement so a verdict
+hardwired to `False` cannot satisfy them. `TestCodeRevisionProducesHonestProvenance` —
+`code_revision()` with the `_run_git` seam stubbed across clean / dirty / empty-sha /
+`SubprocessError` / `OSError`, including a producer→consumer bridge asserting the string
+it emits on a dirty tree is one `run_metrics._is_clean_revision` actually rejects. Three
+golden scenarios (`long_breakeven_stop_after_mfe`, `short_breakeven_stop_after_mfe`,
+`long_trail_tightens_then_stops_out`) reach the two dead paths, with semantic guards that
+survive REGENERATION. An autouse `HL_CODE_REVISION` fixture in `tests/unit/conftest.py`
+removes real `git` from ~21 call sites, and `test_backtest_pipeline_e2e.py`'s revision
+assertion compares against that pinned value instead of re-calling the producer.
+
+**Verification.** `make test-unit` **4279 passed / 1 skipped** (up 13), `make lint` clean,
+`make test-hl` 2585 passed. All **eight** mutants above reddened against the FULL suite.
+Git-independence proven empirically rather than asserted: with `git` replaced by a stub
+exiting 127, **4278 of 4279 pass** — the single failure is
+`test_hl_registry_resolves_git_sha_when_available`, an out-of-scope deliberate integration
+test that asserts `isinstance(git_dirty, bool)` and therefore cannot invert under mutation.
+Golden file: 57 insertions, **0 deletions** — new coverage re-priced no existing trace.
+
+**Correction to the review's framing.** The old e2e assertion was NOT a pure tautology for
+the wiring claim — a hardcoded pipeline value would have failed it. Its real defects were
+reading ambient git, and a docstring implying it covered `code_revision()` itself, which it
+never could. Both are now separated: wiring pinned in the e2e test, resolution logic pinned
+with the seam stubbed.

@@ -6,10 +6,20 @@ cost > 0 at the touched barrier, NOT raw TP-before-SL (which reproduces the win-
 pathology). The secondary model (a later slice) learns ``P(y=1)`` from entry-time features and
 vetoes the sub-cost trades.
 
-Path resolution REUSES the live ``resolve_bar_exit`` (intrabar stop-vs-target touch with the
-pessimistic stop-wins tie-break, ``src/backtest/bar_exit_resolver.py``); this module adds the
-net-of-fee R accounting, the vertical barrier / censoring, and the ``[t0, t1]`` label window
-each row carries for CPCV purging.
+Path resolution REUSES the harness's ``resolve_bar_exit`` — the whole
+``ohlc-threshold-v1`` conservative policy, not just the stop-wins tie-break:
+an adverse stop gap fills at the bar OPEN, a crossed TP earns no price
+improvement, and an ambiguous bar resolves the stop (see
+``src/backtest/bar_exit_resolver.py`` for the four rules). Sharing the resolver is
+deliberate — a label computed under a more optimistic fill model than the
+backtest would train the secondary model to keep exactly the trades the harness
+then prices as losses. This module adds the net-of-fee R accounting, the vertical
+barrier / censoring, and the ``[t0, t1]`` label window each row carries for CPCV
+purging.
+
+Consequence of v1 (HL PR-25 slice 4): gapped-stop paths now label MORE negatively
+than they did under the pre-v1 model. That is the intended direction — the label
+is supposed to describe what the trade would actually have paid.
 
 R geometry is size-independent price space: ``r_dist = |entry - stop|`` is the R denominator,
 so a clean stop is exactly ``-1.0`` R gross and the per-R cost is ``round_trip_bps/1e4 ×

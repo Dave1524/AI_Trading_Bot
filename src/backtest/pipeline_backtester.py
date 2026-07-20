@@ -24,7 +24,12 @@ from uuid import uuid4
 
 import pandas as pd
 
-from backtest.bar_exit_resolver import ExitContext, resolve_bar_exit, resolve_bar_ladder_exit
+from backtest.bar_exit_resolver import (
+    BarExit,
+    ExitContext,
+    resolve_bar_exit,
+    resolve_bar_ladder_exit,
+)
 from backtest.config_adapter import (
     ARCHIVE_OVERLAYS,
     OHLC_OVERLAYS,
@@ -274,6 +279,7 @@ class PipelineBacktester:
         self._db = db
         self._digest = hashlib.sha256()
         self._event_count = 0
+        self._assumption_flags = {"adverse_stop_gaps": 0, "same_bar_ambiguities": 0}
         if db is not None:
             hl_fills_repo.initialize_journal(db)
             backtest_run_repo.initialize_backtest_runs(db)
@@ -315,7 +321,7 @@ class PipelineBacktester:
             persisted_trade_count=self._persisted_trade_count(),
             event_digest=self._digest.hexdigest(),
             event_count=self._event_count,
-            assumption_flags={},
+            assumption_flags=dict(self._assumption_flags),
         )
 
     def _fail_manifest(self, exc: BaseException) -> None:
@@ -508,6 +514,7 @@ class PipelineBacktester:
         )
         bar_exit = resolve_bar_exit(ctx, candle)
         if bar_exit is not None:
+            self._count_exit_assumptions(bar_exit)
             self._close(bar_exit.exit_px, bar_exit.exit_reason, candle.exchange_ts)
             return
         pos.bars_held += 1
@@ -532,6 +539,7 @@ class PipelineBacktester:
         ctx = ExitContext(side=pos.side, stop_px=pos.stop_px, stop_reason=pos.stop_reason)
         ladder_exit = resolve_bar_ladder_exit(ctx, candle, remaining)
         if ladder_exit.stop_exit is not None:
+            self._count_exit_assumptions(ladder_exit.stop_exit)
             self._close(ladder_exit.stop_exit.exit_px, ladder_exit.stop_exit.exit_reason, candle.exchange_ts)
             return
         for fill_px in ladder_exit.fills:
@@ -612,6 +620,19 @@ class PipelineBacktester:
             pos.stop_px = tightened
             pos.stop_reason = "runner_trail_stop"
             pos.runner_trailing = True
+
+    def _count_exit_assumptions(self, bar_exit: BarExit) -> None:
+        """Tally one resolved stop against the run's P7 assumption flags.
+
+        The ONE place either counter moves — both the no-ladder and the ladder
+        path funnel their stop exit through here, so the two cannot drift. The
+        counts are surfaced, never used to discard or "correct" a trade: an
+        affected run stays promotable-in-principle but visibly annotated.
+        """
+        if bar_exit.gapped:
+            self._assumption_flags["adverse_stop_gaps"] += 1
+        if bar_exit.ambiguous:
+            self._assumption_flags["same_bar_ambiguities"] += 1
 
     def _accrue_funding(
         self, pos: _OpenPosition, candle: Candle, snapshot: dict[str, Any]
@@ -862,6 +883,17 @@ class PipelineBacktester:
     def run_id(self) -> str:
         """Immutable identifier for the most recently replayed backtest run."""
         return self._run_id
+
+    @property
+    def assumption_flags(self) -> dict[str, int]:
+        """P7 execution-model uncertainty counters for the current run.
+
+        ``adverse_stop_gaps`` — stops filled at a gapped bar open rather than at
+        the stop price; ``same_bar_ambiguities`` — bars holding both a stop and a
+        reachable target, resolved against the trade. A copy, so a reader cannot
+        mutate the run's own tally.
+        """
+        return dict(self._assumption_flags)
 
 
 def _excursion(side: Side, entry_px: float, mark_px: float) -> float:

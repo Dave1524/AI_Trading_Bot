@@ -11,15 +11,18 @@ via the pipeline alone would prove nothing.
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 
 import pytest
 
+from backtest import run_manifest, run_metrics
 from backtest.run_manifest import (
     BacktestRunError,
     BacktestRunManifest,
     BacktestSourceProvenance,
     RunNotCompletedError,
     canonical_json,
+    code_revision,
     config_hash,
 )
 from storage import backtest_run_repo, hl_fills_repo
@@ -289,3 +292,97 @@ def test_arbitrary_status_violates_check_constraint(db: DatabaseManager) -> None
                 "{}", "hash", "abc123", "ohlc-threshold-v0", 1000.0,
             ),
         )
+
+
+def _fake_git(sha: str, porcelain: str):
+    """Stand in for ``_run_git``, dispatching on the argv the real one receives.
+
+    Stubbing the SEAM rather than the function under test is the whole point: a
+    test that shells out to real git reads ambient state, and ambient-state tests
+    invert under mutation testing — mutating any source file dirties the tree, so
+    the test flips green exactly when mutation evidence is being trusted most
+    (DOC-009 [2026-07-19], trap #5).
+    """
+
+    def _dispatch(args: list[str]) -> str:
+        if args[:1] == ["rev-parse"]:
+            return sha
+        if args[:1] == ["status"]:
+            return porcelain
+        raise AssertionError(f"unexpected git invocation: {args!r}")
+
+    return _dispatch
+
+
+class TestCodeRevisionProducesHonestProvenance:
+    """``code_revision()`` tested as a PRODUCER, which nothing did before.
+
+    Every ``-dirty`` elsewhere in this suite is a hardcoded fixture string fed to
+    a reader — those prove the reader refuses a dirty-LOOKING revision. None of
+    them touch this function, so deleting its suffix logic left the whole suite
+    green while every dirty build began reporting clean: ``provenance_clean``
+    True, the B-DIRTY refusal silent, and a verdict computed off an
+    unidentifiable build. The function's own docstring calls the suffix "what
+    actually distinguishes them"; that claim is now enforced.
+    """
+
+    def test_env_override_short_circuits_before_git_runs(self, monkeypatch) -> None:
+        def _must_not_run(args: list[str]) -> str:
+            raise AssertionError("git ran despite HL_CODE_REVISION being set")
+
+        monkeypatch.setattr(run_manifest, "_run_git", _must_not_run)
+        monkeypatch.setenv("HL_CODE_REVISION", "pinned0")
+
+        assert code_revision() == "pinned0"
+
+    def test_clean_worktree_returns_the_bare_sha(self, monkeypatch) -> None:
+        monkeypatch.delenv("HL_CODE_REVISION", raising=False)
+        monkeypatch.setattr(run_manifest, "_run_git", _fake_git("abc1234", ""))
+
+        assert code_revision() == "abc1234"
+
+    def test_dirty_worktree_appends_the_dirty_suffix(self, monkeypatch) -> None:
+        """The assertion the whole B-DIRTY apparatus rests on."""
+        monkeypatch.delenv("HL_CODE_REVISION", raising=False)
+        monkeypatch.setattr(run_manifest, "_run_git", _fake_git("abc1234", " M src/x.py"))
+
+        assert code_revision() == "abc1234-dirty"
+
+    def test_the_emitted_dirty_revision_is_one_the_reader_actually_refuses(
+        self, monkeypatch
+    ) -> None:
+        """The producer/consumer bridge — the gap neither side's tests covered.
+
+        The reader is separately proven to reject strings ending in ``-dirty``,
+        and the test above proves this function appends one. Neither establishes
+        that the string this function EMITS on a dirty tree is a string that
+        reader classifies as unclean. Assert the round trip over the real pair.
+        """
+        monkeypatch.delenv("HL_CODE_REVISION", raising=False)
+
+        monkeypatch.setattr(run_manifest, "_run_git", _fake_git("abc1234", " M src/x.py"))
+        assert run_metrics._is_clean_revision(code_revision()) is False
+
+        # The complement, or a reader that refused everything would satisfy the
+        # line above just as well.
+        monkeypatch.setattr(run_manifest, "_run_git", _fake_git("abc1234", ""))
+        assert run_metrics._is_clean_revision(code_revision()) is True
+
+    def test_an_empty_sha_is_unknown_not_a_bare_dirty_marker(self, monkeypatch) -> None:
+        monkeypatch.delenv("HL_CODE_REVISION", raising=False)
+        monkeypatch.setattr(run_manifest, "_run_git", _fake_git("", " M src/x.py"))
+
+        assert code_revision() == "unknown"
+        assert run_metrics._is_clean_revision("unknown") is False
+
+    @pytest.mark.parametrize(
+        "failure", [subprocess.SubprocessError("boom"), OSError("no git on PATH")]
+    )
+    def test_a_git_failure_degrades_to_unknown(self, monkeypatch, failure) -> None:
+        def _raise(args: list[str]) -> str:
+            raise failure
+
+        monkeypatch.delenv("HL_CODE_REVISION", raising=False)
+        monkeypatch.setattr(run_manifest, "_run_git", _raise)
+
+        assert code_revision() == "unknown"
