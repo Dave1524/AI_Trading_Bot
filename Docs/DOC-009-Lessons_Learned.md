@@ -1156,3 +1156,6 @@ No new lessons — docs-only correction, implementation matched brief.
   never reaches that line and a matching one is the same string — the mutant is semantically
   equivalent. Mutating the refusal itself killed it twice over. Chasing an equivalent mutant with a
   new test adds a test that pins nothing.
+
+### [2026-07-21] — Live rolling-Kelly position-size estimator (SPEC-009 S4.3 "the learner")
+No new lessons — implementation matched brief.

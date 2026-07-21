@@ -44,6 +44,7 @@ from redis_layer.keys import (
     hl_risk_feedback,
     regime_current,
 )
+from risk.hl_kelly_estimator import KellyStats, estimate_kelly_stats
 from risk.hl_kill_switch import HLKillSwitch
 from risk.hl_limits import HLRiskLimits
 from risk.hl_edge_vs_cost import edge_vs_cost_reason
@@ -51,6 +52,8 @@ from risk.hl_no_trade_zone import no_trade_zone_reason
 from risk.hl_position_anomaly import is_size_anomalous
 from risk.hl_volatile_gate import volatile_regime_reason, volatile_regime_size_factor
 from risk.hl_sizing import compute_size, compute_size_from_stop
+from storage import journal_repo
+from storage.database import DatabaseManager
 from strategy.base import Signal
 from strategy.feedback import FEEDBACK_TTL_SEC
 from strategy.registry import StrategyNotRegisteredError, get_meta
@@ -96,10 +99,16 @@ class HLRiskAgent(BaseAgent):
         risk_config: dict,
         strategy_config: dict,
         capital_usd: float = 10_000.0,
+        db: DatabaseManager | None = None,
     ) -> None:
         super().__init__("hl_risk", config, redis_client)
         self._hl_config = hl_config
         self._risk_config = risk_config
+        self._db = db
+        # SPEC-009 S4.3 "the learner": per-setup (last-computed-ts, stats) cache
+        # throttling the SQLite read to kelly_refresh_interval_sec. None db (the
+        # default) leaves this feature entirely inert.
+        self._kelly_cache: dict[str, tuple[float, KellyStats | None]] = {}
         # Story 222: per-symbol rolling window of APPROVED sizes (USD) for the
         # position-size anomaly gate. Deques are created lazily per symbol with
         # maxlen=window. In-memory only (lost on restart → gate is a no-op until
@@ -837,7 +846,7 @@ class HLRiskAgent(BaseAgent):
                 signal,
                 self._capital_usd,
                 stop_plan.stop_distance,
-                self._sizing_config(stop_plan),
+                self._sizing_config(stop_plan, signal.setup_id),
             )
         else:
             logger.warning(
@@ -887,7 +896,7 @@ class HLRiskAgent(BaseAgent):
             return _DEFAULT_HL_MAX_LEVERAGE
         return lev if lev > 0 else _DEFAULT_HL_MAX_LEVERAGE
 
-    def _sizing_config(self, stop_plan: StopPlan) -> dict:
+    def _sizing_config(self, stop_plan: StopPlan, setup_id: str) -> dict:
         """HL sizing sub-dict (HL-isolated risk%/leverage cap) + VOLATILE reduce flag.
 
         Phase 0 keystone: the live sizing knobs are the HL-isolated
@@ -898,12 +907,74 @@ class HLRiskAgent(BaseAgent):
         when the YAML block omits a key. reduce_size carries
         StopPlan.reduce_size_signal so compute_size_from_stop halves risk in the
         VOLATILE regime (SPEC-009 S4.2).
+
+        SPEC-009 S4.3 "the learner": when the live rolling-Kelly estimate for
+        ``setup_id`` is available (``kelly_estimation_enabled`` AND enough
+        history), populate fractional_kelly_enabled + the three kelly_* inputs
+        so hl_sizing's existing cap formula picks them up. Every other case
+        (feature off, no db, under-sampled setup) leaves this dict byte-identical
+        to the pre-existing output — a strict opt-in addition.
         """
         cfg = self.config.hyperliquid.sizing_config()
         cfg.setdefault("risk_per_trade_pct", _DEFAULT_HL_RISK_PER_TRADE_PCT)
         cfg.setdefault("max_leverage", _DEFAULT_HL_MAX_LEVERAGE)
         cfg["reduce_size"] = stop_plan.reduce_size_signal
+
+        kelly_stats = self._kelly_stats_for(setup_id)
+        if kelly_stats is not None:
+            cfg["fractional_kelly_enabled"] = True
+            cfg["kelly_win_rate"] = kelly_stats.win_rate
+            cfg["kelly_avg_win_r"] = kelly_stats.avg_win_r
+            cfg["kelly_avg_loss_r"] = kelly_stats.avg_loss_r
         return cfg
+
+    def _kelly_stats_for(self, setup_id: str) -> KellyStats | None:
+        """Live rolling-Kelly estimate for ``setup_id``, throttled and fail-safe.
+
+        Inert (returns None, no DB access) unless a ``db`` was constructed AND
+        ``kelly_estimation_enabled`` is True in hyperliquid.exits.sizing — the
+        default is off, so this is a strict opt-in. Throttled per setup_id via
+        ``_kelly_cache`` (kelly_refresh_interval_sec) so the SQLite read never
+        runs on every 1s risk cycle. A DB or estimation error logs a warning and
+        yields None (falls back to today's fixed-fractional sizing) — never
+        raises, never blocks the cycle.
+        """
+        if self._db is None:
+            return None
+        sizing_cfg = self.config.hyperliquid.sizing_config()
+        if not sizing_cfg.get("kelly_estimation_enabled", False):
+            return None
+
+        now = time.time()
+        refresh_interval = float(sizing_cfg.get("kelly_refresh_interval_sec", 60.0))
+        cached = self._kelly_cache.get(setup_id)
+        if cached is not None and (now - cached[0]) < refresh_interval:
+            return cached[1]
+
+        min_trades = int(sizing_cfg.get("kelly_min_trades", 100))
+        try:
+            series = journal_repo.get_recent_realized_r(self._db, setup_id, min_trades)
+            stats = estimate_kelly_stats(series, min_trades)
+        except Exception:
+            logger.warning(
+                "[hl_risk] Kelly estimate failed setup=%s — fixed-fractional fallback",
+                setup_id,
+                exc_info=True,
+            )
+            stats = None
+
+        if stats is not None and (cached is None or cached[1] is None):
+            logger.info(
+                "[hl_risk] Kelly stats populated setup=%s win_rate=%.3f "
+                "avg_win_r=%.3f avg_loss_r=%.3f count=%d",
+                setup_id,
+                stats.win_rate,
+                stats.avg_win_r,
+                stats.avg_loss_r,
+                stats.count,
+            )
+        self._kelly_cache[setup_id] = (now, stats)
+        return stats
 
     def _write_feedback(self, symbol: str, reason: str, confidence: float) -> None:
         """Write one-way Risk → TA rejection feedback (Story 213 / AGT-03).

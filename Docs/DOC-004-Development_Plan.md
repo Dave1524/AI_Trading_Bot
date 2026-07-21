@@ -2155,3 +2155,44 @@ with the mutant, and the follow-on mutants ran against unfixed source. The evide
 tests went red exactly as predicted, for the wrong reason. Mutation testing must restore from a
 **commit**, and each restore must be verified clean before the next mutant. Re-run properly, all
 three mutants died.
+
+### [2026-07-21] — Live rolling-Kelly position-size estimator (SPEC-009 S4.3 "the learner")
+- Spec: SPEC-009 §4.3
+- Track: HL
+- Files modified: `src/storage/journal_repo.py`, `src/agents/hl_risk_agent.py`, `config/defaults.yaml`, `scripts/run_hl.py`, `tests/unit/test_hl_sizing_config.py`
+- Files created: `src/risk/hl_kelly_estimator.py`, `tests/unit/test_hl_kelly_estimator.py`, `tests/unit/test_hl_journal_repo_recent_r.py`, `tests/unit/test_hl_risk_agent_kelly.py`
+- New interfaces: `risk.hl_kelly_estimator.KellyStats` / `estimate_kelly_stats()`, `storage.journal_repo.get_recent_realized_r()`
+- Tests added: `test_hl_kelly_estimator.py` (6), `test_hl_journal_repo_recent_r.py` (5), `test_hl_risk_agent_kelly.py` (6), plus 2 new assertions in `test_hl_sizing_config.py`
+
+SPEC-009 S4.3 shipped the Kelly-cap **formula** (`hl_sizing._apply_kelly_cap` / `_kelly_units`) but
+never the **learner** feeding it — `kelly_win_rate` / `kelly_avg_win_r` / `kelly_avg_loss_r` were
+static YAML values, absent by default, so the cap stayed permanently disabled. This closes that gap
+without touching `hl_sizing.py`'s already-correct math.
+
+`hl_kelly_estimator.estimate_kelly_stats()` is a pure function: an ordered (most-recent-first)
+`realized_R` series in, `KellyStats | None` out. It rolls only the head `kelly_min_trades` trades
+(so the estimate adapts as edge drifts rather than being diluted by a setup's earliest trades
+forever) and returns `None` — never zero/NaN — below the trade-count floor or when the window has
+zero winners or zero losers, matching `hl_sizing.py`'s existing "`None` disables" contract.
+`avg_loss_r` is a positive magnitude by construction; the brief flagged that
+`journal_repo.get_scorecard_rows`'s signed `avg_loss_R` column would silently invert the Kelly
+fraction if fed straight in, so this is a distinct, non-reused code path.
+
+`journal_repo.get_recent_realized_r()` supplies the series: `ORDER BY exit_ts_ms DESC LIMIT n`,
+reusing `_attribution_where`'s existing `variant`/churn-filter composition (not duplicating the SQL
+fragment) plus an explicit `setup_id` clause. `HLRiskAgent._kelly_stats_for()` wires it in behind
+three independent gates — a constructed `db` (opt-in via a new `db: DatabaseManager | None = None`
+constructor param, wired one call site in `scripts/run_hl.py` next to the existing `HLExecutorAgent`
+db wiring), the new `kelly_estimation_enabled` toggle (default `False`), and a per-setup
+`_kelly_cache` throttle on `kelly_refresh_interval_sec` (default 60s) so the SQLite read never runs
+on the 1s risk cycle. A DB or estimation exception logs a warning and yields `None` — fail-safe to
+today's fixed-fractional sizing, never raises. `HLRiskAgent._sizing_config()` is now
+byte-identical to its pre-existing output in every case except "toggle on AND enough live history
+for this `setup_id`" — a strict opt-in addition confirmed by a same-agent test that seeds 500 rows
+with the toggle off and asserts the dict is unchanged.
+
+**Verification.** `make test-hl` 4360 passed / 1 skipped, `make lint` clean, `make preflight` 6
+passed / 0 failed, clean tree. SOLID audit: no SDK leaks introduced, no venue switches in agents,
+`hl_kelly_estimator.py` has zero imports (pure dataclass + function). Ships with
+`kelly_estimation_enabled: false` — zero behavior change until a future brief runs the
+`scripts/run_backtest.py` A/B and flips it on.
