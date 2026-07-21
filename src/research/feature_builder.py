@@ -34,7 +34,8 @@ from features.ta import (
     StreamingVWAP,
 )
 from features.volume_profile import (
-    NODE_Z_DEFAULT,
+    HVN_Z_DEFAULT,
+    LVN_POC_FRACTION_DEFAULT,
     VALUE_AREA_PCT_DEFAULT,
     VOLUME_PROFILE_BINS_DEFAULT,
     VP_FEATURE_KEYS,
@@ -74,14 +75,16 @@ class ResearchFeatureBuilder:
         volume_sma_window: int = 20,
         vp_bins: int = VOLUME_PROFILE_BINS_DEFAULT,
         vp_value_area_pct: float = VALUE_AREA_PCT_DEFAULT,
-        vp_node_z: float = NODE_Z_DEFAULT,
+        vp_hvn_z: float = HVN_Z_DEFAULT,
+        vp_lvn_poc_fraction: float = LVN_POC_FRACTION_DEFAULT,
     ) -> None:
         self._range_window_bars = range_window_bars
         self._range_min_bars = range_min_bars
         self._volume_sma_window = volume_sma_window
         self._vp_bins = vp_bins
         self._vp_value_area_pct = vp_value_area_pct
-        self._vp_node_z = vp_node_z
+        self._vp_hvn_z = vp_hvn_z
+        self._vp_lvn_poc_fraction = vp_lvn_poc_fraction
         self._ta: dict[str, dict] = {}
         self._book: dict[str, OrderBook] = {}
         self._prev_close: dict[str, float] = {}
@@ -193,7 +196,8 @@ class ResearchFeatureBuilder:
                     self._range_min_bars,
                     bins=self._vp_bins,
                     value_area_pct=self._vp_value_area_pct,
-                    node_z=self._vp_node_z,
+                    hvn_z=self._vp_hvn_z,
+                    lvn_poc_fraction=self._vp_lvn_poc_fraction,
                 ),
             }
         return self._ta[symbol]

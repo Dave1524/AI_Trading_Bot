@@ -2243,3 +2243,43 @@ skipped (Python-only diff). Backtest harness gate skipped — no `src/strategy/`
 strategy's edge changed; confirmed by `git diff --stat`. SOLID audit: no SDK leaks introduced, no
 venue switches, no `contracts/` import in HL code, research isolation intact. Known limitation
 recorded as Snag #65 (LVN rarely fires on a realistic spiky profile).
+
+### [2026-07-21] — Volume-profile LVN threshold: the thin arm was dead by construction (Snag #65)
+- Spec: follow-up to the volume-profile entry above; closes Snag #65
+- Track: HL
+- Files modified: `src/features/volume_profile.py`, `src/features/online.py`, `src/research/feature_builder.py`, `tests/unit/test_volume_profile.py`
+- Files created: none
+- New interfaces: `HVN_Z_DEFAULT` / `LVN_POC_FRACTION_DEFAULT` replace `NODE_Z_DEFAULT`; ctor knob `node_z` → `hvn_z` + `lvn_poc_fraction` (engine/builder: `vp_node_z` → `vp_hvn_z` + `vp_lvn_poc_fraction`)
+- Tests added: `test_lvn_fires_on_a_spiky_profile` (regression), `test_lvn_poc_fraction_threshold_is_honoured`; `test_nodes_are_side_correct_relative_to_poc` strengthened to require all four nodes non-None
+
+The node classifier shipped with `vol <= mean - node_z*std` as the thin test. That reads as the
+mirror of the thick test, but bin volume is **non-negative and right-skewed**: on any spiky profile
+`std` exceeds `mean`, the threshold goes negative, and no bin can clear it. The thin arm was dead on
+exactly the profiles it exists to describe — hand-computed on the reported fixture, mean 360.4 /
+std 1025.3 gives a threshold of **-664.9** against a variable whose floor is 0, while the thick arm
+(threshold 1385.7) selected six bins normally.
+
+**Fix: let the statistic match the variable's support.** Volume is bounded below by zero and
+unbounded above, so the two directions are genuinely not symmetric and forcing one statistic onto
+both was the error:
+
+- **HVN** (unbounded direction) keeps the z-score, `vol >= mean + hvn_z*std`. "Unusually thick" is
+  exactly what a standard deviation measures, and nothing was wrong with this arm.
+- **LVN** (bounded direction) is measured relative to the POC, `vol <= lvn_poc_fraction * poc_volume`
+  (default 0.30). Scale-free, never degenerate, and it is the standard market-profile definition of
+  a low-volume node.
+
+Two alternatives were computed and rejected on the fixtures rather than on taste: a fixed low
+**percentile** picks the plateau instead of the gap when fewer than `p` of bins are empty (the 20th
+percentile of the gap fixture is 400, not 0, so it would report a busy bin as thin); a **median/MAD**
+rule dies the opposite way, since MAD is 0 whenever more than half the bins share a value, and on the
+reported spiky profile the median IS the near-empty background so nothing sits below it.
+
+The knob was renamed rather than reused: one name (`node_z`) governing two different statistics
+invites exactly the "just widen it" reflex that makes this bug worse, since raising a z-score makes
+the thin arm **more** dead. `hvn_z` and `lvn_poc_fraction` tighten in opposite directions and now say
+so in their names, docstrings, and a dedicated test.
+
+**Verification.** `make test-hl` 4390 passed / 1 skipped, `make lint` clean, `make preflight` 6
+passed / 0 failed. Still additive: no consumer reads `vp_*`, no `src/strategy/` file touched, live
+book byte-identical.

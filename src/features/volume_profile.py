@@ -15,6 +15,23 @@ Each bar spreads its volume UNIFORMLY across the bins its [low, high] covers. At
 1m a bar routinely spans several bins, so assigning the full volume to a single
 point price (close, or hlc3) manufactures spurious POC spikes.
 
+The two node arms use DIFFERENT statistics, and the asymmetry is deliberate: it
+mirrors the asymmetry of the variable itself. Bin volume is bounded below by zero
+and unbounded above, so:
+
+  - HVN (unbounded direction) uses a z-score, ``vol >= mean + hvn_z*std``. Well
+    defined, and "unusually thick" is exactly what a standard deviation measures.
+  - LVN (bounded direction) is measured RELATIVE TO THE POC,
+    ``vol <= lvn_poc_fraction * poc_volume``. A symmetric ``mean - z*std`` cannot
+    work here: bin volume is right-skewed, so on any spiky profile std exceeds
+    mean, the threshold goes negative, and no bin can ever clear it — the thin arm
+    dies on exactly the profiles it exists to describe. That was Snag #65; the
+    regression is pinned by ``test_lvn_fires_on_a_spiky_profile``.
+
+Raising ``hvn_z`` makes the thick arm stricter; LOWERING ``lvn_poc_fraction`` makes
+the thin arm stricter. They tighten in opposite directions — do not treat them as
+one knob.
+
 Levels are computed from the window state BEFORE the current bar is appended —
 identical to ``RollingRangeLevels.update``. The two families must agree on which
 bar is the last one included, or every comparison between them is off by one bar.
@@ -37,7 +54,8 @@ from features.range_levels import RANGE_MIN_BARS_DEFAULT, RANGE_WINDOW_BARS_DEFA
 # Module-level defaults (match OnlineFeatureEngine ctor kwargs)
 VOLUME_PROFILE_BINS_DEFAULT: int = 50
 VALUE_AREA_PCT_DEFAULT: float = 0.70
-NODE_Z_DEFAULT: float = 1.0
+HVN_Z_DEFAULT: float = 1.0
+LVN_POC_FRACTION_DEFAULT: float = 0.30
 
 # A profile whose per-bin volumes differ only at float-rounding scale IS flat, so it
 # has no statistically meaningful nodes. Comparing std against the mean (rather than
@@ -101,11 +119,12 @@ class RollingVolumeProfile:
     """Rolling-window volume profile that emits VolumeProfileLevels after min_bars.
 
     Args:
-        window_bars:     Bars in the rolling window (default 1440 ~ 24h).
-        min_bars:        Minimum bars before any levels are returned (default 60).
-        bins:            Price bins the window is divided into (default 50).
-        value_area_pct:  Fraction of window volume the value area must hold (default 0.70).
-        node_z:          Z-score distance from mean bin volume that marks a node (default 1.0).
+        window_bars:       Bars in the rolling window (default 1440 ~ 24h).
+        min_bars:          Minimum bars before any levels are returned (default 60).
+        bins:              Price bins the window is divided into (default 50).
+        value_area_pct:    Fraction of window volume the value area must hold (default 0.70).
+        hvn_z:             Z-score above mean bin volume that marks a thick bin (default 1.0).
+        lvn_poc_fraction:  Share of POC volume below which a bin is thin (default 0.30).
     """
 
     def __init__(
@@ -115,12 +134,14 @@ class RollingVolumeProfile:
         *,
         bins: int = VOLUME_PROFILE_BINS_DEFAULT,
         value_area_pct: float = VALUE_AREA_PCT_DEFAULT,
-        node_z: float = NODE_Z_DEFAULT,
+        hvn_z: float = HVN_Z_DEFAULT,
+        lvn_poc_fraction: float = LVN_POC_FRACTION_DEFAULT,
     ) -> None:
         self._min_bars = min_bars
         self._bins = bins
         self._value_area_pct = value_area_pct
-        self._node_z = node_z
+        self._hvn_z = hvn_z
+        self._lvn_poc_fraction = lvn_poc_fraction
         self._bars: deque[tuple[float, float, float]] = deque(maxlen=window_bars)
 
     def update(self, high: float, low: float, volume: float) -> VolumeProfileLevels | None:
@@ -238,14 +259,14 @@ class RollingVolumeProfile:
     def _nodes(
         self, volumes: list[float], poc_idx: int, window_low: float, width: float
     ) -> dict[str, float | None]:
-        """Classify bins as thin (LVN) or thick (HVN) by z-score against the profile."""
+        """Classify bins as thin (LVN) or thick (HVN); see the module docstring on the asymmetry."""
         mean = sum(volumes) / self._bins
         std = self._stdev(volumes, mean)
         if std <= abs(mean) * _FLAT_PROFILE_REL_TOL:
             return {"lvn_above": None, "lvn_below": None, "hvn_above": None, "hvn_below": None}
 
-        thick = mean + self._node_z * std
-        thin = mean - self._node_z * std
+        thick = mean + self._hvn_z * std
+        thin = self._lvn_poc_fraction * volumes[poc_idx]
         return {
             "lvn_above": self._nearest(volumes, poc_idx, 1, lambda v: v <= thin, window_low, width),
             "lvn_below": self._nearest(volumes, poc_idx, -1, lambda v: v <= thin, window_low, width),

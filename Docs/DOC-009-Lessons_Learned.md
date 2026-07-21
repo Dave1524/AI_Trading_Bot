@@ -1170,6 +1170,16 @@ No new lessons — implementation matched brief.
   test ("LVN lands in the trough between the two peaks") was not achievable and would have been
   quietly rewritten to match whatever the code did. Generalisable: whenever a threshold is expressed
   as `mean ± k*std` on a bounded-below quantity, check that the lower arm stays inside the support.
+  **Resolved same day (Snag #65).** The fix was not a better symmetric threshold but *dropping the
+  symmetry*: the statistic should match the variable's support, and volume's support is asymmetric
+  (floor at 0, no ceiling). So the unbounded direction keeps the z-score and the bounded direction
+  became relative-to-peak (`vol <= lvn_poc_fraction * poc_volume`). Two alternatives were rejected by
+  computing them on the fixtures, not by taste: a fixed low percentile reports a busy bin as thin
+  whenever fewer than `p` of bins are empty, and a median/MAD rule degenerates to MAD=0 the moment
+  more than half the bins share a value. **Corollary on naming:** the original single knob `node_z`
+  governed both arms, which invites "just widen it" — the reflex that makes this specific bug worse,
+  since raising a z-score makes the thin arm *more* dead. When one knob starts governing two
+  different statistics, split it; a name that hides a direction reversal is a latent bug report.
 - **An exact-equality "is it degenerate?" check on a derived float aggregate is a phantom-signal
   generator.** A perfectly uniform volume profile does NOT produce `std == 0`: the bin edges are
   computed as `window_low + i*width`, so the last bin's overlap differs from the others at ~1e-16 and

@@ -14,7 +14,8 @@ import pytest
 
 from features.range_levels import RollingRangeLevels
 from features.volume_profile import (
-    NODE_Z_DEFAULT,
+    HVN_Z_DEFAULT,
+    LVN_POC_FRACTION_DEFAULT,
     VALUE_AREA_PCT_DEFAULT,
     VOLUME_PROFILE_BINS_DEFAULT,
     RollingVolumeProfile,
@@ -46,7 +47,8 @@ def test_volume_profile_default_constants():
     """Module constants have the documented defaults."""
     assert VOLUME_PROFILE_BINS_DEFAULT == 50
     assert VALUE_AREA_PCT_DEFAULT == 0.70
-    assert NODE_Z_DEFAULT == 1.0
+    assert HVN_Z_DEFAULT == 1.0
+    assert LVN_POC_FRACTION_DEFAULT == 0.30
 
 
 # ---------------------------------------------------------------------------
@@ -263,8 +265,8 @@ def _gap_bars() -> list[_Bar]:
     """Two occupied blocks with a genuinely empty [100, 102] gap.
 
     Window 90..110, bin width 0.4. Bins 0..24 and 30..49 hold 400 each; bins
-    25..29 hold exactly 0 → mean 360, std 120, so the LVN threshold (240) selects
-    precisely the empty gap bins.
+    25..29 hold exactly 0. The POC bin holds 400, so the thin threshold
+    (0.30 x 400 = 120) selects precisely the empty gap bins and nothing else.
     """
     return [(100.0, 90.0, 1000.0)] * 10 + [(110.0, 102.0, 1000.0)] * 8
 
@@ -283,6 +285,42 @@ def test_empty_gap_is_reported_as_a_low_volume_node():
     assert result.hvn_above is None and result.hvn_below is None
 
 
+def _spiky_bimodal_bars() -> list[_Bar]:
+    """A realistically spiky profile: two heavy clusters over a near-empty background.
+
+    Window 90..110, bin width 0.4. Bins hold 0.4 each except bin12=2000.4,
+    bin13=bin14=4000.4, bin35=bin36=3200.4, bin37=1600.4 — so mean 360.4 and
+    std ~1025.3. This is the shape that killed the symmetric z-score LVN arm:
+    ``mean - 1.0*std`` is **-664.9**, and bin volume cannot go below zero, so no
+    bin could ever qualify as thin.
+    """
+    return (
+        [(96.0, 95.0, 1000.0)] * 10
+        + [(105.0, 104.0, 1000.0)] * 8
+        + _wide(2, volume=10.0)
+    )
+
+
+def test_lvn_fires_on_a_spiky_profile():
+    """Regression, Snag #65: the thin arm must stay alive when std > mean.
+
+    A threshold of ``mean - z*std`` goes negative on any right-skewed, non-negative
+    distribution, silently disabling LVN on exactly the profiles it should describe.
+    The thin arm is measured relative to the POC instead, which has no such failure.
+    """
+    vp = RollingVolumeProfile(window_bars=100, min_bars=5)
+    _feed(vp, _spiky_bimodal_bars())
+    result = vp.update(high=100.0, low=100.0, volume=1.0)
+
+    assert result is not None
+    assert result.lvn_above is not None, "thin arm dead above the POC on a spiky profile"
+    assert result.lvn_below is not None, "thin arm dead below the POC on a spiky profile"
+    assert result.lvn_below < result.poc < result.lvn_above
+    # The thick arm was never affected and must keep working.
+    assert result.hvn_above is not None
+    assert result.hvn_below is not None
+
+
 def _two_peak_bars() -> list[_Bar]:
     """The gap fixture plus volume peaks at [98,99] and [104,105]."""
     return _gap_bars() + [(99.0, 98.0, 500.0)] * 5 + [(105.0, 104.0, 500.0)] * 5
@@ -295,29 +333,59 @@ def test_nodes_are_side_correct_relative_to_poc():
     result = vp.update(high=100.0, low=100.0, volume=1.0)
 
     assert result is not None
-    # Non-vacuity: this fixture must actually produce nodes on both sides.
+    # Non-vacuity: this fixture must produce all FOUR nodes, so no arm can pass by
+    # being silently None (which is how Snag #65 hid).
     assert result.hvn_above is not None
     assert result.hvn_below is not None
     assert result.lvn_above is not None
+    assert result.lvn_below is not None
 
     assert result.hvn_above > result.poc
     assert result.hvn_below < result.poc
     assert result.lvn_above > result.poc
+    assert result.lvn_below < result.poc
 
 
-def test_node_z_threshold_is_honoured():
-    """A high z threshold admits fewer nodes than a low one."""
+def test_hvn_z_threshold_is_honoured():
+    """A high z threshold admits fewer thick bins than a low one."""
     bars = _two_peak_bars()
-    strict = RollingVolumeProfile(window_bars=100, min_bars=5, node_z=3.0)
-    loose = RollingVolumeProfile(window_bars=100, min_bars=5, node_z=0.5)
+    strict = RollingVolumeProfile(window_bars=100, min_bars=5, hvn_z=3.0)
+    loose = RollingVolumeProfile(window_bars=100, min_bars=5, hvn_z=0.5)
     _feed(strict, bars)
     _feed(loose, bars)
     strict_result = strict.update(high=100.0, low=100.0, volume=1.0)
     loose_result = loose.update(high=100.0, low=100.0, volume=1.0)
 
     assert strict_result is not None and loose_result is not None
-    assert strict_result.hvn_above is None, "z=3.0 must be too strict for this profile"
+    assert strict_result.hvn_above is None, "hvn_z=3.0 must be too strict for this profile"
     assert loose_result.hvn_above is not None
+
+
+def test_lvn_poc_fraction_threshold_is_honoured():
+    """The two arms tighten in OPPOSITE directions — lowering the fraction is stricter.
+
+    The two-peak fixture has three tiers over a 1400-volume POC: a 900 shoulder, a
+    400 plateau, and the empty gap. A fraction of 0.1 (threshold 140) admits only
+    the gap; 0.5 (threshold 700) also admits the plateau, so the nearest thin bin
+    moves CLOSER to the POC. Guards against anyone "widening" the thin arm by
+    raising it as if it were a z-score.
+    """
+    bars = _two_peak_bars()
+    strict = RollingVolumeProfile(window_bars=100, min_bars=5, lvn_poc_fraction=0.1)
+    loose = RollingVolumeProfile(window_bars=100, min_bars=5, lvn_poc_fraction=0.5)
+    _feed(strict, bars)
+    _feed(loose, bars)
+    strict_result = strict.update(high=100.0, low=100.0, volume=1.0)
+    loose_result = loose.update(high=100.0, low=100.0, volume=1.0)
+
+    assert strict_result is not None and loose_result is not None
+    # Strict: only the empty gap qualifies, so nothing thin exists below the POC.
+    assert strict_result.lvn_below is None
+    assert strict_result.lvn_above is not None
+    # Loose: the plateau qualifies too, so a thin bin now exists on both sides and
+    # the nearest one above sits closer to the POC.
+    assert loose_result.lvn_below is not None
+    assert loose_result.lvn_above < strict_result.lvn_above
 
 
 # ---------------------------------------------------------------------------
