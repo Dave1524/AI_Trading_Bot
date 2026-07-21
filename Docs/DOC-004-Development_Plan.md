@@ -2080,3 +2080,78 @@ funding divisor, nominal-spacing `mean_bars_held`, a non-refusing startup guard,
 (`bar_interval or metrics.bar_interval`) was diagnosed as an EQUIVALENT mutant — given the refusal
 that runs first, a mismatched caller value never reaches that line and a matching one is the same
 string — and killed at the refusal instead of chased with a test that would pin nothing.
+
+### [2026-07-21] — HL PR-30: completion audit trail, exit-bar excursion, exit-timing pins
+
+Closes the last three MEDIUM items of the PR-25 harness review (Snags #58/#59/#60). None was a
+promotion-safety defect — that is precisely why they outlived four slices of trust-hardening aimed
+at `net`. They are the audit trail, the research inputs, and the test that guards a test.
+
+**Snag #58 — the completion path had no audit trail.** `_complete_manifest()` sat *outside* the
+`try`, so `complete()`'s reconcile raise never reached `_fail_manifest()`: the row stayed `running`
+with a NULL `error_summary` forever while the raw exception propagated. Moved inside the `try`.
+
+Deliberately **not** a `finally`, despite the original brief specifying `try/except/finally`: the
+completion write belongs to the success path and the failure write to the exception path, so there
+is no unconditional cleanup for a `finally` to own. A row stranded at `running` by SIGKILL stays
+possible and no in-process construct can close that — which is why every reader treats `running`
+as fail-closed rather than relying on the writer to be exhaustive.
+
+The repo's own test had been pinning the *symptom*: `..._raises_and_leaves_run_running` asserted
+`status == "running"`. It now asserts `failed` with a populated `error_summary`, and is renamed.
+A test that encodes the defect as the requirement is how a defect becomes permanent.
+
+**Snag #59 — MAE/MFE never sampled the bar that closed the trade.** Both exit paths early-return
+the moment a fill resolves, and `_sample_excursion` sat downstream of them, so the bar carrying the
+worst price a trade ever saw was dropped from its own excursion record. The two call sites
+collapsed into ONE at the top of `_manage_open`, above the ladder dispatch — before any exit can
+return, both paths, once per bar.
+
+Measured on the 98-trade seven-year `hl_range_reversion` daily replay:
+
+| | before | after |
+|---|---|---|
+| trades booking `mae_R = 0.0` | 66 / 98 | 1 / 98 |
+| mean `mae_R` | −0.182 | −0.919 |
+| worst single trade | 0.00 | −4.89 R |
+| rows corrected | — | 90 / 98 |
+| `net_realized_R` | **identical on all 98 trades** | **identical on all 98 trades** |
+
+Two-thirds of the book read as "never went against me". Any MAE-based stop-tightening study,
+target-geometry screen, or RESEARCH-001 meta-label feature built on those columns was reading a
+distribution compressed toward zero — biased toward concluding the stop was never threatened.
+
+`net` is untouched by construction (excursions are reported, never traded on) and that is now
+measured rather than asserted. The one real coupling is that `_advance_breakeven` **reads**
+`pos.mfe_px`, so sampling earlier could in principle arm a breakeven stop a bar early. It cannot —
+it never runs on a bar that exits, and on a surviving bar it already saw the sample — and
+`TestSamplingTheExitBarDoesNotMoveAnExit` pins that as behaviour instead of leaving it an argument.
+
+**Snag #60 — exit timing was pinned only by a file the code regenerates.** Firing the time stop one
+bar late was caught by exactly one test, the golden byte comparison; running the documented
+regeneration command installed the bug as the new baseline, fully green. The fee/fill-price class
+was already safe (`_oracle_net_usd` is an independent reimplementation) but the oracle takes legs
+as hand-written *input*, so it is structurally blind to *when* an exit fires.
+
+`tests/unit/test_backtest_exit_timing.py` takes the bar sequence as input and the exit bar as
+output, so no regeneration can launder it. Parametrized across **both** time-stop sites
+(`_manage_open` and `_manage_ladder`) — one concept, every site — so a fix applied to one and
+missed at the other fails red rather than passing on whichever path the fixture happened to take.
+
+**Test rig extracted, not copied.** The three exit-policy suites now share
+`tests/unit/backtest_position_driver.py`. A stop-policy fixture duplicated across suites is the
+Shotgun-Surgery shape these tests exist to catch.
+
+**Verification.** `make test-hl` 4343 passed / 1 skipped, `make lint` clean, clean tree.
+Mutation-verified against a committed baseline: the time stop one bar late (`>=` → `>`) reddens 6,
+reconstructing the pre-fix excursion ordering reddens 5, and restoring `_complete_manifest()` to
+outside the `try` reddens the reconcile test. Survivors were checked, not assumed: M1's two
+survivors are the `time_stop_bars=0` cases and M2's two are the breakeven guards — both correctly
+insensitive to their mutant.
+
+**Method note (trap #5, the hard way).** The first mutation pass was invalidated mid-run:
+`git checkout -- <file>` restores from HEAD, so it silently wiped the *uncommitted* fixes along
+with the mutant, and the follow-on mutants ran against unfixed source. The evidence looked fine —
+tests went red exactly as predicted, for the wrong reason. Mutation testing must restore from a
+**commit**, and each restore must be verified clean before the next mutant. Re-run properly, all
+three mutants died.

@@ -290,7 +290,7 @@ def test_rerun_creates_second_completed_manifest_leaving_first_untouched(
     assert second_record.persisted_trade_count == 1
 
 
-def test_persisted_count_diverging_from_journal_raises_and_leaves_run_running(
+def test_persisted_count_diverging_from_journal_raises_and_marks_the_run_failed(
     journal_db: DatabaseManager,
 ) -> None:
     """FIX 1 (PR-25 slice-1 review): ``complete()``'s reconcile is only meaningful
@@ -302,12 +302,19 @@ def test_persisted_count_diverging_from_journal_raises_and_leaves_run_running(
     matches.
 
     This test forces a REAL divergence: after the trade's journal row has already
-    committed (inside ``_build_result``, called at the end of the try block) but
-    before ``_complete_manifest`` runs (called after the try/except in ``run()``),
+    committed (inside ``_build_result``) but before ``_complete_manifest`` runs,
     delete the row straight out of ``hl_trade_journal``. ``expected_trade_count``
     (1, from ``_closed_count``) then no longer matches ``persisted_trade_count``
     (0, from the real query) — proving the reconcile actually inspects the
     journal instead of trusting the pipeline's own bookkeeping.
+
+    FIX 2 (Snag #58): the run must land at 'failed' WITH an ``error_summary``.
+    This test previously asserted ``status == 'running'`` — it pinned the defect
+    rather than the requirement, because ``_complete_manifest`` sat outside the
+    ``try`` and its exception never reached ``_fail_manifest``. Both statuses are
+    equally fail-closed to every reader, so nothing unpromotable ever became
+    promotable; what was lost was the audit trail on the one failure mode that
+    means the journal and the pipeline disagree.
     """
     bt = PipelineBacktester(config=_config(), capital_usd=10_000.0)
     real_build_result = bt._build_result
@@ -325,8 +332,10 @@ def test_persisted_count_diverging_from_journal_raises_and_leaves_run_running(
 
     record = backtest_run_repo.load(journal_db, bt.run_id)
     assert record is not None
-    assert record.status == "running"
-    assert record.finished_at is None
+    assert record.status == "failed"
+    assert record.finished_at is not None
+    assert record.error_summary is not None
+    assert "BacktestRunError" in record.error_summary
 
 
 def test_manifest_event_count_config_sha_and_code_revision_are_wired(
