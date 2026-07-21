@@ -239,6 +239,22 @@ class PipelineBacktester:
         marks the run 'completed'. No journal rollback on failure — trade rows
         commit per-trade, so 'failed' is an out-of-band exclusion marker, not a
         transactional undo.
+
+        ``_complete_manifest()`` sits INSIDE the ``try`` (Snag #58). Completion is
+        itself fallible — ``complete()`` raises on any expected-vs-persisted count
+        mismatch, and the write can hit a locked database — and while it sat after
+        the ``except`` those failures left the row at 'running' with a NULL
+        ``error_summary`` forever, contradicting this method's own promise to
+        record 'failed' on any exception. Reconcile failure is exactly the case
+        most worth an audit trail: it means the journal and the pipeline's own
+        bookkeeping disagree.
+
+        Deliberately NOT a ``finally``: the completion write must run only on the
+        success path and the failure write only on the exception path, so there is
+        no unconditional cleanup for a ``finally`` to own. A row stranded at
+        'running' by SIGKILL remains possible and no in-process construct can close
+        that — the state machine treats 'running' as fail-closed for every reader
+        precisely so it need not.
         """
         self._reset(strategy_id, db)
         if db is not None:
@@ -256,6 +272,8 @@ class PipelineBacktester:
                     self._engine.on_event(event)
             self._flush_open_position()
             result = self._build_result()
+            if self._db is not None:
+                self._complete_manifest()
         except BaseException as exc:
             if self._db is not None:
                 try:
@@ -265,8 +283,6 @@ class PipelineBacktester:
                     # it as the cause and re-raise the ORIGINAL exception.
                     raise exc from fail_exc
             raise
-        if db is not None:
-            self._complete_manifest()
         return result
 
     # ------------------------------------------------------------------
@@ -516,6 +532,17 @@ class PipelineBacktester:
     def _manage_open(self, candle: Candle, snapshot: dict[str, Any]) -> None:
         pos = self._pos
         assert pos is not None
+        # BEFORE any exit can return (Snag #59). This bar belongs to the trade's
+        # path whether or not it is the bar that closes it, and both exit paths
+        # early-return the moment a fill resolves — so sampling downstream of them
+        # dropped the exit bar from every trade's excursion record. One site above
+        # the ladder dispatch covers both paths exactly once per bar.
+        #
+        # Order-sensitive: ``_advance_breakeven`` READS ``pos.mfe_px``. It is
+        # unaffected because it never runs on a bar that exits, and on a surviving
+        # bar it already saw this sample — pinned by
+        # ``test_backtest_exit_bar_excursion.TestSamplingTheExitBarDoesNotMoveAnExit``.
+        self._sample_excursion(pos, candle)
         if pos.tp_targets_px:
             self._manage_ladder(pos, candle, snapshot)
             return
@@ -532,7 +559,6 @@ class PipelineBacktester:
             return
         pos.bars_held += 1
         self._accrue_funding(pos, candle, snapshot)
-        self._sample_excursion(pos, candle)
         if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
             self._close(float(candle.close), "time_stop", candle.exchange_ts)
             return
@@ -615,7 +641,6 @@ class PipelineBacktester:
             stop_moved_intrabar = stop_moved_intrabar or pos.stop_px != stop_before
         pos.bars_held += 1
         self._accrue_funding(pos, candle, snapshot)
-        self._sample_excursion(pos, candle)
         if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
             self._close(float(candle.close), "time_stop", candle.exchange_ts)
             return
@@ -758,6 +783,15 @@ class PipelineBacktester:
         pos.funding_usd += side_sign * accrual
 
     def _sample_excursion(self, pos: _OpenPosition, candle: Candle) -> None:
+        """Widen MAE/MFE by this bar's extremes. Called once per bar from the top
+        of ``_manage_open``, INCLUDING the bar that closes the trade (Snag #59).
+
+        Reported, never traded on: ``mae_R``/``mfe_R`` reach the journal and feed
+        MAE-based stop studies, target-geometry screens and RESEARCH-001 meta-label
+        features. They are not gate inputs, so a truncated distribution biased
+        research rather than promotion — which is why the defect survived four
+        slices of trust-hardening aimed at ``net``.
+        """
         for mark in (float(candle.high), float(candle.low)):
             excursion = _excursion(pos.side, pos.entry_px, mark)
             pos.mae_px = min(pos.mae_px, excursion)
