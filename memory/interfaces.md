@@ -2287,3 +2287,10 @@ Research-only (§9). One-time-per-journal backfill that makes the honest DSR `N`
 - `net_r_for_variant(db_path, variant) -> list[float]` — per-trade `realized_R` oldest-exit-first, read-only URI connection (canonical db untouched).
 - `seed(db_path, registry_path, *, git_sha=None, git_dirty=None, timestamp=None) -> list[ExperimentRow]` — appends all 12 idempotently; traded config → `oos_fold_sharpes=[sharpe_ratio(net_r)]`, `in_sample_sharpe=sr`; <2-trade config → `[]`/`None`. Returns 12 rows.
 - CLI: `python -m research.a1_registry_seed --db data/research/backtest_a1.db --registry data/research/experiments.jsonl` (exit 0 = seeded, 1 = db not found). Tests: `tests/unit/test_hl_research_a1_registry_seed.py` (11).
+
+### risk/hl_kelly_estimator.py — SPEC-009 S4.3 "the learner" (rolling-Kelly estimator)  [2026-07-21]
+- `@dataclass KellyStats(win_rate: float, avg_win_r: float, avg_loss_r: float, count: int)` — `avg_loss_r` is a POSITIVE magnitude, NOT signed like `journal_repo.get_scorecard_rows`'s `avg_loss_R` column.
+- `estimate_kelly_stats(realized_r_series: list[float], min_trades: int) -> KellyStats | None` — rolls the most-recent `min_trades` trades (the series' head, most-recent-first) into a `KellyStats`; `None` (never zero/NaN) below-threshold or when the window has zero winners or zero losers.
+
+### storage/journal_repo.py::get_recent_realized_r — rolling-window read feeding the Kelly learner  [2026-07-21]
+- `get_recent_realized_r(db, setup_id, n, variant="live", min_hold_sec=DEFAULT_CHURN_MIN_HOLD_SEC) -> list[float]` — most-recent `n` `realized_R` values for one `setup_id`, newest exit first; reuses `_attribution_where`'s variant/churn filters plus an explicit `setup_id` clause.

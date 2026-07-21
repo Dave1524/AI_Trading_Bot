@@ -127,6 +127,7 @@ def _run_decomposed_stack(cfg, meta, redis_client, args, logger):
         risk_config=_DEFAULT_RISK_CONFIG,
         strategy_config=_DEFAULT_STRATEGY_CONFIG,
         capital_usd=args.capital,
+        db=db,
     )
     threading.Thread(
         target=risk_agent.start, daemon=True, name="hl-risk-agent"

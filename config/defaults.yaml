@@ -282,6 +282,9 @@ hyperliquid:
       fractional_kelly_enabled: false  # cap is infinity (off) until kelly_min_trades of history exist
       fractional_kelly_fraction: 0.25  # quarter-Kelly default (0.25-0.5); applied as a ceiling only
       kelly_min_trades: 100            # min trades before the learner may enable Kelly [VERIFY]
+      kelly_estimation_enabled: false  # master toggle for the live estimator (HLRiskAgent); independent of
+                                       # fractional_kelly_enabled, which stays the static all-off fallback
+      kelly_refresh_interval_sec: 60.0  # throttle for the SQLite read off the risk agent's 1s critical path
     target_planner:             # SPEC-009 S5/S5.1/S5.2/S5.3/S7 — net-of-costs take-profit targets
       # Phase 1 (HL structural-R) — reachable structural target. When the published range
       # levels are present, net_target_1_px is the NEAREST structural level in the profit

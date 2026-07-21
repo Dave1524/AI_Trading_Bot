@@ -252,6 +252,8 @@ size_units = min(fixed_fractional_size, fractional_Kelly_size)
 
 Kelly sizing requires statistically significant win/loss data (minimum 100 trades per setup [VERIFY: standard convention]). Before that data exists, `fractional_Kelly_cap = ∞` (disabled). Story 03 provides the infrastructure; the learner enables Kelly when the data gate passes.
 
+**"The learner" is now implemented** (`risk/hl_kelly_estimator.py` + `storage/journal_repo.get_recent_realized_r`, 2026-07-21) — a rolling window of the most-recent `kelly_min_trades` live, non-churn closed trades per `setup_id` feeds `estimate_kelly_stats()`, which `HLRiskAgent._sizing_config()` wires into the existing `kelly_win_rate` / `kelly_avg_win_r` / `kelly_avg_loss_r` cap inputs above. Ships **off by default** behind a new `kelly_estimation_enabled` toggle (independent of the static `fractional_kelly_enabled` fallback); flip it on only after an A/B against `scripts/run_backtest.py` confirms the Kelly-capped run does not reduce net-R relative to today's fixed-fractional sizing.
+
 ### S4.4 Volatility-targeted allocation — DEFERRED to v2
 
 Extension point: future versions may normalize size to a target portfolio volatility (`position_size ∝ target_vol / asset_vol`). The sizing module SHOULD be written with a pluggable `size_adjustment_fn` hook (default: identity) so the extension does not require a rewrite. See hl_exit_engine_feedback.md §Dynamic Risk Allocation.

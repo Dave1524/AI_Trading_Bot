@@ -76,6 +76,10 @@ class TestHyperliquidConfigAccessor:
         assert sizing["fractional_kelly_enabled"] is False
         assert sizing["fractional_kelly_fraction"] == 0.25
         assert sizing["kelly_min_trades"] == 100
+        # hl-kelly-sizing-estimator brief: the live estimator's own toggle/throttle,
+        # independent of the static fractional_kelly_enabled fallback above.
+        assert sizing["kelly_estimation_enabled"] is False
+        assert sizing["kelly_refresh_interval_sec"] == 60.0
 
     def test_sizing_config_is_a_plain_dict(self):
         cfg = load_config()

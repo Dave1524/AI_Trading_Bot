@@ -234,6 +234,37 @@ def get_trade_series_by_setup_regime(
     return series
 
 
+def get_recent_realized_r(
+    db: DatabaseManager,
+    setup_id: str,
+    n: int,
+    variant: str | None = "live",
+    min_hold_sec: float | None = DEFAULT_CHURN_MIN_HOLD_SEC,
+) -> list[float]:
+    """Most-recent ``n`` realized_R values for one setup_id, newest exit first.
+
+    Feeds risk.hl_kelly_estimator.estimate_kelly_stats's rolling-window learner
+    (SPEC-009 S4.3) — the LIMIT n keeps the read itself bounded on the same
+    interval-aware cadence the caller throttles at. Extends _attribution_where's
+    output with an explicit setup_id clause rather than duplicating the churn
+    filter SQL.
+    """
+    where, where_params = _attribution_where(None, min_hold_sec, variant)
+    clause = "setup_id = ?"
+    where = f"{where} AND {clause}" if where else f"WHERE {clause}"
+    cursor = db.execute(
+        f"""
+        SELECT realized_R
+        FROM hl_trade_journal
+        {where}
+        ORDER BY exit_ts_ms DESC
+        LIMIT ?
+        """,
+        (*where_params, setup_id, n),
+    )
+    return [float(row["realized_R"]) for row in cursor.fetchall()]
+
+
 def get_journal_entries(
     db: DatabaseManager,
     since_ts: int | None = None,
