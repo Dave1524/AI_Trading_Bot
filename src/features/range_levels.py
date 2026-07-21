@@ -8,7 +8,9 @@ Design notes
 ------------
 The five levels are *mechanical quartiles* (interim implementation).
 True structural support/resistance clustering for the "2 key levels either side"
-is a documented future enhancement — not built here.
+now lives in ``features.volume_profile`` (volume-weighted POC / value area / nodes),
+which shares this module's window and warmup so both families describe the same bars.
+These quartile levels remain the ones live strategies consume.
 
 Rolling window (NOT calendar-day) is the chosen approach: TZ-free, always warm
 after range_min_bars, no engine re-architecture. A future `range_mode` knob

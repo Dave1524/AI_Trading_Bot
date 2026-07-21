@@ -2196,3 +2196,50 @@ passed / 0 failed, clean tree. SOLID audit: no SDK leaks introduced, no venue sw
 `hl_kelly_estimator.py` has zero imports (pure dataclass + function). Ships with
 `kelly_estimation_enabled: false` — zero behavior change until a future brief runs the
 `scripts/run_backtest.py` A/B and flips it on.
+
+### [2026-07-21] — Volume-profile structural range levels (POC / value area / volume nodes)
+- Spec: Notion "[Feature] Volume-Profile Structural Range Levels" (Task Inbox, Dev Order 340)
+- Track: HL
+- Files modified: `src/features/registry.py`, `src/features/online.py`, `src/features/range_levels.py`, `src/research/feature_builder.py`, `tests/unit/test_hl_features.py`, `tests/unit/test_hl_research_feature_parity.py`
+- Files created: `src/features/volume_profile.py`, `tests/unit/test_volume_profile.py`
+- New interfaces: `features.volume_profile.VolumeProfileLevels` / `RollingVolumeProfile` / `vp_feature_values()` / `VP_FEATURE_KEYS`; 7 new `vp_*` snapshot keys
+- Tests added: `test_volume_profile.py` (23), plus 5 engine tests in `test_hl_features.py` and `vp_poc` added to the parity non-null guard
+
+The shipped "5 levels" (`range_high/low/mid/key_upper/key_lower`) are mechanical quartiles — an
+explicitly-flagged interim placeholder. A quartile boundary has no relationship to where trading
+actually concentrated, so it can sit in dead air. This adds the volume-weighted replacement the
+`range_levels.py` docstring already promised: Point of Control, Value Area High/Low, and the price
+levels where volume thinned (LVN) or spiked (HVN).
+
+**Additive, not a swap (the locked design decision).** The spec left replace-vs-supplement open.
+Replacing `range_key_upper`/`range_key_lower` would change the semantics of a value already consumed
+by `exits/stop_engine.py`, `exits/target_planner.py`, `pre_trade/context.py` and
+`strategy/plugins/hl_range_reversion.py` — a live-book behavior change that the promotion gate
+forbids shipping unvalidated, and which CANNOT be validated yet (the Track-A archive carries
+L2-book + asset-context only, no per-bar volume). So `vp_*` ships alongside `range_*` with zero
+consumer edits; the live book is byte-identical. Wiring a consumer is a separate brief, blocked on
+the volume backfill.
+
+**Method.** Each bar spreads its volume UNIFORMLY across the bins its `[low, high]` covers (50 bins
+over the window span) — at 1m a bar routinely spans several bins, so assigning full volume to a
+single point price manufactures spurious POC spikes. POC = centre of the heaviest bin; the value
+area expands from the POC toward the heavier neighbour until it holds 70% of window volume; nodes
+are classified by z-score against the per-bin volume distribution (the spec explicitly preferred a
+statistically-grounded thinning approach over a local-extremum heuristic). All tie-breaks are
+deterministic (nearest-to-window-mid, then lowest index; value-area ties extend upward) because
+live≡research parity depends on it.
+
+**Two contract pins.** (1) Levels are computed from the window BEFORE the current bar is appended,
+mirroring `RollingRangeLevels` — a parametrized cross-family test asserts both admit a spike bar on
+the SAME call, so the two families can never drift a bar apart. (2) `vp_feature_values()` is the
+single owner of the levels→key mapping, called by the live engine (1m + HTF) and the research
+builder alike; the range family spells its mapping out in three places, and duplicating that for a
+family whose whole contract is engine≡builder equality would invite exactly the train-serve skew
+`test_hl_research_feature_parity.py` exists to catch. `vp_poc` was added to that test's non-null
+tuple so the new keys cannot pass parity vacuously as `None == None`.
+
+**Verification.** `make test-hl` 4388 passed / 1 skipped, `make lint` clean. `make typecheck`
+skipped (Python-only diff). Backtest harness gate skipped — no `src/strategy/` file touched, so no
+strategy's edge changed; confirmed by `git diff --stat`. SOLID audit: no SDK leaks introduced, no
+venue switches, no `contracts/` import in HL code, research isolation intact. Known limitation
+recorded as Snag #65 (LVN rarely fires on a realistic spiky profile).

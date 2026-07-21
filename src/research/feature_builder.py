@@ -33,6 +33,14 @@ from features.ta import (
     StreamingSMA,
     StreamingVWAP,
 )
+from features.volume_profile import (
+    NODE_Z_DEFAULT,
+    VALUE_AREA_PCT_DEFAULT,
+    VOLUME_PROFILE_BINS_DEFAULT,
+    VP_FEATURE_KEYS,
+    RollingVolumeProfile,
+    vp_feature_values,
+)
 from market_data.orderbook import OrderBook
 
 # The feature set the builder computes AND the live engine publishes for a 1m bar — the
@@ -44,6 +52,7 @@ PARITY_FEATURE_KEYS: tuple[str, ...] = (
     "volume_1m", "rel_volume_1m",
     "range_high", "range_low", "range_mid", "range_key_upper", "range_key_lower",
     "range_span_bps", "range_pct",
+    *VP_FEATURE_KEYS,
     "spread_bps", "l2_imbalance", "ofi", "depth_bid_50bps", "depth_ask_50bps",
     "funding_rate", "open_interest", "mark_px", "oracle_px",
 )
@@ -63,10 +72,16 @@ class ResearchFeatureBuilder:
         range_window_bars: int = RANGE_WINDOW_BARS_DEFAULT,
         range_min_bars: int = RANGE_MIN_BARS_DEFAULT,
         volume_sma_window: int = 20,
+        vp_bins: int = VOLUME_PROFILE_BINS_DEFAULT,
+        vp_value_area_pct: float = VALUE_AREA_PCT_DEFAULT,
+        vp_node_z: float = NODE_Z_DEFAULT,
     ) -> None:
         self._range_window_bars = range_window_bars
         self._range_min_bars = range_min_bars
         self._volume_sma_window = volume_sma_window
+        self._vp_bins = vp_bins
+        self._vp_value_area_pct = vp_value_area_pct
+        self._vp_node_z = vp_node_z
         self._ta: dict[str, dict] = {}
         self._book: dict[str, OrderBook] = {}
         self._prev_close: dict[str, float] = {}
@@ -116,6 +131,7 @@ class ResearchFeatureBuilder:
             "rel_volume_1m": (event.volume / sma) if sma else None,
         }
         vals.update(self._range_vals(ta["range"].update(event.high, event.low), event.close))
+        vals.update(vp_feature_values(ta["vp"].update(event.high, event.low, event.volume)))
         return vals
 
     @staticmethod
@@ -172,6 +188,13 @@ class ResearchFeatureBuilder:
                 "bb": StreamingBBands(20),
                 "vol_sma": StreamingSMA(self._volume_sma_window),
                 "range": RollingRangeLevels(self._range_window_bars, self._range_min_bars),
+                "vp": RollingVolumeProfile(
+                    self._range_window_bars,
+                    self._range_min_bars,
+                    bins=self._vp_bins,
+                    value_area_pct=self._vp_value_area_pct,
+                    node_z=self._vp_node_z,
+                ),
             }
         return self._ta[symbol]
 

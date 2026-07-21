@@ -1159,3 +1159,29 @@ No new lessons — docs-only correction, implementation matched brief.
 
 ### [2026-07-21] — Live rolling-Kelly position-size estimator (SPEC-009 S4.3 "the learner")
 No new lessons — implementation matched brief.
+
+### [2026-07-21] — Volume-profile structural range levels
+- **A symmetric z-score threshold is not symmetric on a right-skewed, non-negative quantity.**
+  Classifying volume bins as thick (`>= mean + z*std`) or thin (`<= mean - z*std`) reads as a matched
+  pair, but per-bin volume is non-negative and heavily right-skewed: a few loud bins pull `std` above
+  `mean`, `mean - z*std` goes negative, and NO bin can ever clear it. The thin half of the test is
+  dead on exactly the spiky profiles it was meant to describe, while the thick half works fine. The
+  arithmetic was found by hand-computing a bimodal fixture before writing the assertion — the planned
+  test ("LVN lands in the trough between the two peaks") was not achievable and would have been
+  quietly rewritten to match whatever the code did. Generalisable: whenever a threshold is expressed
+  as `mean ± k*std` on a bounded-below quantity, check that the lower arm stays inside the support.
+- **An exact-equality "is it degenerate?" check on a derived float aggregate is a phantom-signal
+  generator.** A perfectly uniform volume profile does NOT produce `std == 0`: the bin edges are
+  computed as `window_low + i*width`, so the last bin's overlap differs from the others at ~1e-16 and
+  `std` lands around 1e-14. With a literal zero check, that rounding noise clears the node threshold
+  and the feature emits "structural levels" made entirely of float error. The fix is a RELATIVE
+  tolerance (`std <= abs(mean) * 1e-9`) — scale-free, and it states the real intent: a profile whose
+  bins differ only at rounding scale IS flat. Applies to any "did this collapse to a constant?" guard
+  computed from floats rather than read from input.
+- **Duplicating a mapping is a different-severity bug depending on what the mapping feeds.** The
+  existing `range_*` levels spell their levels→snapshot-key mapping out in three places (engine 1m,
+  engine HTF, research builder) and that has been survivable. For a family governed by a live≡research
+  parity contract it is not: a drift between the engine copy and the builder copy IS train-serve skew,
+  the exact failure the parity test exists to catch, and the test can only catch it AFTER it ships.
+  Collapsing to one owner (`vp_feature_values`) makes the skew unrepresentable rather than merely
+  detected. The repo idiom was the wrong thing to copy here.

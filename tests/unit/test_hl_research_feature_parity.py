@@ -125,7 +125,7 @@ def test_hl_research_feature_parity_covers_non_null_features(redis_ops) -> None:
     """Guard against a vacuous None==None pass — the fixture must warm real features."""
     builder = ResearchFeatureBuilder(range_window_bars=_RANGE_WINDOW, range_min_bars=_RANGE_MIN)
     last = builder.build(_fixture())[-1]
-    for key in ("atr_1m", "ema9_1m", "adx_1m", "range_high", "l2_imbalance", "open_interest"):
+    for key in ("atr_1m", "ema9_1m", "adx_1m", "range_high", "vp_poc", "l2_imbalance", "open_interest"):
         assert last[key] is not None, f"{key} never warmed — parity would be vacuous"
 
 
