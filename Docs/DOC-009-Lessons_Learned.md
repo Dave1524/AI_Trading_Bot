@@ -1032,7 +1032,7 @@ No new lessons — docs-only correction, implementation matched brief.
 
 ### [2026-07-08] — First §5 read: high PF + strong total-R can still FAIL the gate on DSR
 - **PF and total-R are not the binding constraint — DSR (risk-adjusted, deflated) is.** The A1 standout `hl_range_reversion` posts +43R/+46R and PF 2.16/2.69 (clears the 1.5 floor easily), yet is NOT promotable because its per-trade Sharpe (0.14/0.27) sits far below the deflated §5 benchmark (~0.56–0.58 = `E[max SR]` over 12 trials + `1/√trades_per_year`). A strategy can win often and end far ahead in R while its *risk-adjusted* edge, once you charge it for multiple testing and the annualized-Sharpe-1.0 bar, is indistinguishable from noise at 95% confidence. When judging an edge, read the DSR line first; PF/total-R are necessary-not-sufficient and can lull you.
-- **Pass the honest `--mean-bars-held` — omitting it silently annualizes as if every bar were an independent trade.** On synthetic-M1-from-1d data the journal's `time_in_trade_sec` is in synthetic-minute units (1 bar = 60s), so mean bars held = `time_in_trade_sec/60` (~12–15 daily bars here). The gate's per-trade hurdle is `1/√trades_per_year`, and `trades_per_year = bars_per_year / mean_bars_held`; defaulting holding=1 claims 365 trades/yr and a ~0.05 hurdle (anti-conservative) instead of the real ~0.19. Compute holding from the journal and pass it — then also report the naive-default as a sensitivity so the verdict's robustness is visible.
+- **~~Pass the honest `--mean-bars-held`~~ — SUPERSEDED 2026-07-20 by PR-28; the flag no longer exists.** The diagnosis below was right and its conclusion was too weak. Omitting the holding period silently annualizes as if every bar were an independent trade: on synthetic-M1-from-1d data the journal's `time_in_trade_sec` is in synthetic-minute units (1 bar = 60s), so mean bars held = `time_in_trade_sec/60` (~12–15 daily bars here). The gate's per-trade hurdle is `1/√trades_per_year`, and `trades_per_year = bars_per_year / mean_bars_held`; defaulting holding=1 claims 365 trades/yr and a ~0.05 hurdle (anti-conservative) instead of the real ~0.19. **The fix was never "remember to pass it right" — an input that must be typed correctly to be honest will eventually be typed wrong, and here every wrong value made promotion EASIER.** `mean_bars_held` is now derived from the journal's own entry/exit timestamps against the run's observed bar spacing, and `--mean-bars-held` was deleted outright (Snag #57 measured the invented `500` moving the hurdle 0.426 → 1.544). Read the general form in the 2026-07-20 entry below.
 - **Seed the deflation `N` reproducibly from the run journal, not by hand — and label full-sample Sharpes as the proxy they are.** The registry `trial_sharpes` came from a small research-only `a1_registry_seed.py` that re-derives each config's per-trade Sharpe from `hl_trade_journal` (regenerable; `data/research/*` is gitignored so the *script* is the committed source of truth). Because the A1 runs had no CPCV folds, those are full-sample figures under-stating cross-trial variance — a loud caveat that makes the read first-pass/directional, not a deflated verdict. A gitignored artifact is fine as long as a committed, tested script regenerates it byte-for-byte.
 - **A robust FAIL is one that survives the knobs.** Before recording "NOT promotable," vary the arguable inputs (N=6 HL-only vs N=12 with yahoo controls; naive vs honest holding). Here DSR failed under all of them, so the verdict is a property of the edge, not of a deflation-N or annualization choice — which is exactly what makes it worth writing down.
 
@@ -1119,3 +1119,40 @@ No new lessons — docs-only correction, implementation matched brief.
   trades because it treated a profit-locking trail gap as equivalent to a protective stop gap.
   Partitioning it (`protective_stop_gaps`) cost three lines and restored the signal. Before
   trusting an instrumentation field, check its base rate.
+
+### [2026-07-20] — PR-28: a knob that means three things is three bugs wearing one name
+- **When one input feeds several consumers with different meanings, the consumers do not stay
+  in sync — they diverge silently, and nothing raises.** `--interval` meant the strategy's
+  registered cadence, the data's real event spacing, and the funding pro-ration divisor, plus a
+  fourth operator-typed copy at the promotion gate. Nothing reconciled them, so `--source archive
+  --interval 1d` over the archive's real 60s candles booked 3.0 funding intervals per bar instead
+  of 1/480: a **1440x over-accrual**, measured at $182.34 against the honest $0.13. The tell was
+  that the repo already *knew* — the workaround lived in a comment inside a test fixture that
+  `src/` never imports. **A defect documented only where the code cannot see it is an unfixed
+  defect with a paper trail.**
+- **Prefer deriving a fact over asking someone to type it — especially when every typo is
+  anti-conservative.** All four interval copies erred in the same direction: understating cadence
+  LOWERS the DSR hurdle. Measured on one run: 0.375 (operator claims 1m) vs 0.426 (true 1d) vs
+  1.544 (invented `--mean-bars-held 500`) — a 4x swing from arguments checked against nothing. The
+  fix was not better discipline but removing the opportunity: `mean_bars_held` is derived from
+  journal timestamps and its flag deleted; `bar_interval` is read off the manifest, with the
+  surviving flag demoted to an assertion that REFUSES on mismatch. **If a value can be both typed
+  and derived, the typed one is documentation, not input.**
+- **Separate the LABEL from the FACT instead of reconciling them.** The instinct is to make the
+  declared interval and the observed spacing agree. They must not — a "1d" OHLC replay legitimately
+  carries 60s synthetic timestamps, so forcing agreement would either corrupt the label or
+  fabricate calendar time. Keeping `bar_interval` (declared) and `observed_bar_ms` (measured) as
+  two columns is what lets a reader SEE the discrepancy, and it kept the fix from sliding into the
+  adjacent open trap (#1b, bt-row timestamps are not calendar time) — which is pinned by its own
+  test so a later change cannot close it by accident.
+- **A test fixture's workaround is load-bearing evidence; deleting it is part of the fix.** The
+  `hl_funding_carry` contract case carried a `bar_interval: "1m"` override that hand-corrected the
+  1440x bug. While it stood, the case proved less than the other eight — it tested a config no one
+  ships. Removing it was the acceptance criterion that made the case honest again: restore the bug
+  and it now fails on its own, with no override to mask it.
+- **An equivalent mutant is a result, not a miss.** One of six mutations survived (`bar_interval or
+  metrics.bar_interval` in place of `metrics.bar_interval`). Rather than write a test to chase it,
+  the right move was to check WHY: given the refusal that runs first, a mismatched caller value
+  never reaches that line and a matching one is the same string — the mutant is semantically
+  equivalent. Mutating the refusal itself killed it twice over. Chasing an equivalent mutant with a
+  new test adds a test that pins nothing.

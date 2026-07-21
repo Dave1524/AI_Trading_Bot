@@ -129,6 +129,7 @@ def load_completed_run_metrics(
         last_exit_ts_ms: int | None = None
         net_r: tuple[float, ...] = ()
         gross_r: tuple[float, ...] = ()
+        mean_bars_held: float | None = None
     else:
         capital_usd = next(iter(capitals))
         net_pnl_usd = sum(float(row["net_pnl_usd"]) for row in rows)
@@ -137,6 +138,7 @@ def load_completed_run_metrics(
         last_exit_ts_ms = int(rows[-1]["exit_ts_ms"])
         net_r = tuple(float(row["net_realized_R"]) for row in rows)
         gross_r = tuple(float(row["realized_R"]) for row in rows)
+        mean_bars_held = _mean_bars_held(rows, record.observed_bar_ms)
 
     return BacktestRunMetrics(
         run_id=run_id,
@@ -155,6 +157,9 @@ def load_completed_run_metrics(
         final_equity_usd=final_equity_usd,
         first_exit_ts_ms=first_exit_ts_ms,
         last_exit_ts_ms=last_exit_ts_ms,
+        bar_interval=_declared_bar_interval(run_id, manifest.config),
+        observed_bar_ms=record.observed_bar_ms,
+        mean_bars_held=mean_bars_held,
     )
 
 
@@ -243,6 +248,48 @@ def _is_clean_revision(code_revision: str) -> bool:
     return not (code_revision == "unknown" or code_revision.endswith("-dirty"))
 
 
+def _declared_bar_interval(run_id: str, config: dict) -> str:
+    """The cadence the run declared, off its own manifest — refuses if absent.
+
+    Every preset puts ``bar_interval`` in the resolved config
+    (``config_adapter._research_frame``), so a manifest without it did not come
+    from the shipped harness. Defaulting would reinstate exactly the failure
+    PR-28 closes: an interval nobody verified, silently feeding DSR's
+    annualization (HL PR-28 / Snag #57 part 4).
+    """
+    interval = config.get("bar_interval")
+    if not interval:
+        raise RunMetricsError(
+            f"run {run_id}: manifest config has no 'bar_interval' — the run's "
+            "cadence is unknown, and annualization off a guessed interval is "
+            "how the operator-typed copy understated the DSR hurdle"
+        )
+    return str(interval)
+
+
+def _mean_bars_held(rows, observed_bar_ms: int | None) -> float | None:
+    """Realized mean holding period in BARS, derived from the journal.
+
+    Divides by the run's OBSERVED spacing, never the declared interval: a
+    1d-declared replay of 60 s bars would otherwise score every hold at ~0.0007
+    bars, collapse to ``trades_per_year``'s ``max(1.0, ...)`` floor, and report
+    that fallback as though it were a measurement.
+
+    None when the spacing is unmeasurable (a sub-two-bar run). That is honest
+    rather than convenient — ``trades_per_year`` then applies its own documented
+    one-bar fallback, which is the CONSERVATIVE direction (maximum firing rate,
+    smallest per-trade Sharpe, largest floor).
+
+    NOTE: this is a count of bars, not of wall-clock time. bt-row timestamps stay
+    synthetic (trap #1b); dividing two synthetic timestamps by their own synthetic
+    spacing still yields the true bar count, which is what annualization needs.
+    """
+    if not observed_bar_ms or observed_bar_ms <= 0:
+        return None
+    spans = [int(row["exit_ts_ms"]) - int(row["entry_ts_ms"]) for row in rows]
+    return sum(spans) / len(spans) / observed_bar_ms
+
+
 def _journal_count(db: DatabaseManager, run_id: str, variant: str) -> int:
     cursor = db.execute(
         "SELECT COUNT(*) AS n FROM hl_trade_journal WHERE run_id = ? AND variant = ?",
@@ -255,7 +302,8 @@ def _journal_count(db: DatabaseManager, run_id: str, variant: str) -> int:
 def _journal_rows(db: DatabaseManager, run_id: str, variant: str):
     cursor = db.execute(
         """
-        SELECT trade_id, exit_ts_ms, capital_usd, realized_R, net_realized_R, net_pnl_usd
+        SELECT trade_id, entry_ts_ms, exit_ts_ms, capital_usd, realized_R,
+               net_realized_R, net_pnl_usd
         FROM hl_trade_journal
         WHERE run_id = ? AND variant = ?
         ORDER BY exit_ts_ms ASC, id ASC

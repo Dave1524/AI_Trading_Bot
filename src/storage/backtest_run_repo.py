@@ -106,6 +106,7 @@ def complete(
     event_digest: str,
     event_count: int,
     assumption_flags: dict[str, int],
+    observed_bar_ms: int | None,
 ) -> None:
     """Transition 'running' -> 'completed'.
 
@@ -114,6 +115,13 @@ def complete(
     'running' — no partial/optimistic completion. The ``WHERE status = 'running'``
     guard also rejects completing an unknown, already-completed, or failed run_id
     (``rowcount == 0`` -> raise).
+
+    ``observed_bar_ms`` is the stream's MEASURED median bar spacing (HL PR-28) —
+    a completion-time fact like ``event_count``, since it is only knowable after
+    the replay. It is deliberately NOT the run's declared ``bar_interval``, which
+    ``config_json`` already records: keeping the label and the fact as separate
+    columns is what lets a reader see that a "1d" run replayed 60 s bars. ``None``
+    for a run with fewer than two bars — no gap, no measurement.
     """
     if expected_trade_count != persisted_trade_count:
         raise BacktestRunError(
@@ -130,7 +138,8 @@ def complete(
                persisted_trade_count = ?,
                event_digest = ?,
                event_count = ?,
-               assumption_flags_json = ?
+               assumption_flags_json = ?,
+               observed_bar_ms = ?
          WHERE run_id = ? AND status = 'running'
         """,
         (
@@ -140,6 +149,7 @@ def complete(
             event_digest,
             event_count,
             canonical_json(assumption_flags),
+            observed_bar_ms,
             run_id,
         ),
     )
@@ -226,4 +236,5 @@ def _row_to_record(row) -> BacktestRunRecord:
         finished_at=row["finished_at"],
         assumption_flags=json.loads(flags_json) if flags_json else {},
         error_summary=row["error_summary"],
+        observed_bar_ms=row["observed_bar_ms"],
     )

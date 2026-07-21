@@ -59,6 +59,8 @@ def _metrics(
     provenance_clean=True,
     code_revision="abc1234",
     execution_model_version=EXECUTION_MODEL_VERSION,
+    bar_interval="1d",
+    mean_bars_held=1.0,
 ) -> BacktestRunMetrics:
     """Mint the metrics object the gate demands, standing in for a DB read.
 
@@ -84,19 +86,29 @@ def _metrics(
         final_equity_usd=10_000.0 if series else None,
         first_exit_ts_ms=1 if series else None,
         last_exit_ts_ms=len(series) if series else None,
+        bar_interval=bar_interval,
+        observed_bar_ms=60_000,
+        mean_bars_held=mean_bars_held if series else None,
     )
 
 
 def _gate(net_r, *, n_trials=3, trial_sharpes=_TIGHT_TRIALS, **overrides):
-    kwargs = dict(
-        n_trials=n_trials,
-        trial_sharpes=trial_sharpes,
-        bar_interval="1d",
-        mean_bars_held=1.0,
-    )
-    variant = overrides.pop("variant", "bt_test")
+    """The gate over a synthetic run.
+
+    ``bar_interval``/``mean_bars_held`` ride on the METRICS, not on the call
+    (HL PR-28): DSR's two annualization inputs are properties of the run, and
+    routing them through ``_metrics`` is what keeps this helper from re-creating
+    the operator-typed copy the gate now refuses.
+    """
+    kwargs = dict(n_trials=n_trials, trial_sharpes=trial_sharpes)
+    metrics_kwargs = {
+        key: overrides.pop(key)
+        for key in ("variant", "bar_interval", "mean_bars_held")
+        if key in overrides
+    }
+    metrics_kwargs.setdefault("variant", "bt_test")
     kwargs.update(overrides)
-    return evaluate_gate(_metrics(net_r, variant=variant), **kwargs)
+    return evaluate_gate(_metrics(net_r, **metrics_kwargs), **kwargs)
 
 
 # --- Profit Factor -----------------------------------------------------------------
@@ -330,7 +342,6 @@ def test_hl_gate_refuses_a_bare_series_at_the_boundary(ad_hoc_series) -> None:
             n_trials=3,
             trial_sharpes=_TIGHT_TRIALS,
             bar_interval="1d",
-            mean_bars_held=1.0,
         )
 
 
@@ -352,7 +363,6 @@ def test_hl_gate_refuses_an_unidentifiable_build() -> None:
             n_trials=3,
             trial_sharpes=_TIGHT_TRIALS,
             bar_interval="1d",
-            mean_bars_held=1.0,
         )
 
 
@@ -379,10 +389,42 @@ def test_hl_gate_dirty_refusal_exits_1_instead_of_tracebacking(tmp_path, monkeyp
 
     rc = evaluate_promotion_gate.main([
         "--db", str(db), "--variant", "bt_hl_test", "--run-id", "dirty-run",
-        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d", "--mean-bars-held", "1.0",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d",
     ])
 
     assert rc == 1
+
+
+def test_hl_gate_cli_refuses_a_bar_interval_contradicting_the_run(tmp_path, capsys) -> None:
+    """HL PR-28: the surviving ``--bar-interval`` flag REFUSES on mismatch.
+
+    The operator-boundary half of the fix. Reachable through the real CLI (unlike
+    the dirty-build arm above), and it must land as an exit-1 ERROR rather than a
+    traceback or — the old behaviour — a silently accepted relabel. The run below
+    declares 1d; claiming 1m would have understated cadence and LOWERED the DSR
+    hurdle, which is why this is a refusal and not a warning.
+    """
+    db = _completed_run_db(tmp_path, _STRONG_EDGE, variant="bt_hl_test", run_id="interval-run")
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "interval-run",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1m",
+    ])
+
+    assert rc == 1
+    assert "bar_interval mismatch" in capsys.readouterr().out
+
+
+def test_hl_gate_cli_derives_the_interval_without_the_flag(tmp_path) -> None:
+    """The flag is OPTIONAL — omitting it is the normal path, not a degraded one."""
+    db = _completed_run_db(tmp_path, _STRONG_EDGE, variant="bt_hl_test", run_id="derived-run")
+
+    rc = evaluate_promotion_gate.main([
+        "--db", str(db), "--variant", "bt_hl_test", "--run-id", "derived-run",
+        "--registry", str(_ledger(tmp_path)),
+    ])
+
+    assert rc == 0
 
 
 def test_hl_gate_provenance_comes_from_the_metrics_not_the_caller() -> None:
@@ -392,7 +434,6 @@ def test_hl_gate_provenance_comes_from_the_metrics_not_the_caller() -> None:
         n_trials=3,
         trial_sharpes=_TIGHT_TRIALS,
         bar_interval="1d",
-        mean_bars_held=1.0,
     )
 
     assert (report.variant, report.run_id) == ("bt_hl_real", "run-abc")
@@ -411,7 +452,7 @@ def test_hl_gate_reader_uses_net_r_from_one_explicit_run(tmp_path) -> None:
 
     rc = evaluate_promotion_gate.main([
         "--db", str(db), "--variant", "bt_hl_test", "--run-id", "new-run",
-        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d", "--mean-bars-held", "1.0",
+        "--registry", str(_ledger(tmp_path)), "--bar-interval", "1d",
     ])
 
     assert rc == 0
@@ -448,8 +489,8 @@ def _completed_run_db(
         strategy_id="hl_test",
         variant=variant,
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
-        config={},
-        config_sha256=config_hash({}),
+        config={"bar_interval": "1d"},
+        config_sha256=config_hash({"bar_interval": "1d"}),
         code_revision=code_revision,
         execution_model_version=execution_model_version,
         started_at=1_000.0,
@@ -495,6 +536,7 @@ def _completed_run_db(
         event_digest="digest",
         event_count=len(net_r),
         assumption_flags={},
+        observed_bar_ms=60_000,
     )
     db.close()
     return db_path
@@ -517,7 +559,7 @@ def test_hl_gate_cli_prints_and_writes_report(tmp_path, capsys) -> None:
     rc = evaluate_promotion_gate.main([
         "--db", str(db), "--variant", "bt_hl_test", "--run-id", "run-1",
         "--registry", str(_ledger(tmp_path)),
-        "--bar-interval", "1d", "--mean-bars-held", "1.0", "--out", str(out),
+        "--bar-interval", "1d", "--out", str(out),
     ])
 
     assert rc == 0

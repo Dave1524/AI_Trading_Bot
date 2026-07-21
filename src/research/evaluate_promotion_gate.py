@@ -12,8 +12,16 @@ supplies the honest DSR deflation inputs::
     PYTHONPATH=src python -m research.evaluate_promotion_gate \\
         --db data/research/backtest.db --variant bt_hl_ewmac \\
         --run-id <printed-by-run_backtest> \\
-        --registry data/research/experiments.jsonl --bar-interval 1d \\
-        [--mean-bars-held H] [--out data/research/gate_report.json]
+        --registry data/research/experiments.jsonl \\
+        [--bar-interval 1d] [--out data/research/gate_report.json]
+
+The bar interval and the realized holding period are DERIVED from the run (HL
+PR-28): the former off the manifest's ``config_json``, the latter from the
+journal's own entry/exit timestamps against the stream's measured spacing.
+``--bar-interval`` survives only as an optional assertion that REFUSES on
+mismatch; ``--mean-bars-held`` is gone. Both used to be operator-typed and
+checked against nothing, and both feed DSR's annualization in the
+promotion-easier direction when understated.
 
 Exit code 0 = report produced (a failing gate is the honest fail-closed state, not an
 error); 1 = usage/data error (missing db, or the run is not an eligible promotion
@@ -63,7 +71,6 @@ def main(argv: list[str] | None = None) -> int:
             n_trials=experiment_registry.n_trials(ledger_rows),
             trial_sharpes=experiment_registry.trial_sharpes(ledger_rows),
             bar_interval=args.bar_interval,
-            mean_bars_held=args.mean_bars_held,
             risk_per_trade_pct=args.risk_per_trade,
             mc_paths=args.mc_paths,
             mc_seed=args.seed,
@@ -85,9 +92,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--variant", required=True, help="journal variant tag (e.g. bt_hl_ewmac)")
     parser.add_argument("--run-id", required=True, help="immutable backtest run identifier")
     parser.add_argument("--registry", required=True, help="§7 experiment-registry JSONL ledger")
-    parser.add_argument("--bar-interval", required=True, help="strategy bar cadence (e.g. 1d)")
-    parser.add_argument("--mean-bars-held", type=float, default=None,
-                        help="realized mean holding in bars (annualization honesty)")
+    parser.add_argument(
+        "--bar-interval", default=None,
+        help="OPTIONAL cross-check of the run's declared cadence; the value is read "
+             "off the manifest either way, and a mismatch REFUSES (HL PR-28). There "
+             "is deliberately no --mean-bars-held: it is derived from the journal, "
+             "because an invented holding period moved the measured DSR hurdle from "
+             "0.426 to 1.544",
+    )
     parser.add_argument("--risk-per-trade", type=float, default=DEFAULT_RISK_PER_TRADE_PCT,
                         help="equity fraction risked per trade for the ruin equity model")
     parser.add_argument("--mc-paths", type=int, default=DEFAULT_MC_PATHS)

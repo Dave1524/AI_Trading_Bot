@@ -732,6 +732,9 @@ def _gate_metrics(*, execution_model_version: str) -> BacktestRunMetrics:
         final_equity_usd=10_075.0,
         first_exit_ts_ms=1,
         last_exit_ts_ms=5,
+        bar_interval="1d",
+        observed_bar_ms=60_000,
+        mean_bars_held=1.0,
     )
 
 

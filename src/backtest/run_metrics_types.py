@@ -38,6 +38,18 @@ class BacktestRunMetrics:
     on: P7 forbids silently discarding or "correcting" an affected trade, so they
     annotate a run rather than filter it.
 
+    ``bar_interval`` / ``observed_bar_ms`` / ``mean_bars_held`` are the PR-28
+    annualization trio, and they are three fields rather than one on purpose.
+    ``bar_interval`` is the cadence the run DECLARED (read off the manifest's
+    config, never re-typed by a caller); ``observed_bar_ms`` is what its event
+    stream actually did; ``mean_bars_held`` is the realized holding period
+    derived from journal timestamps against that observed spacing. Before PR-28
+    the gate took the first as an operator argument and invented the third, and
+    both feed DSR's annualization — understating cadence LOWERS the hurdle, so
+    the errors ran in the promotion-easier direction. ``mean_bars_held`` is None
+    iff ``n_trades == 0``; ``observed_bar_ms`` is None for a run of fewer than
+    two bars.
+
     Every field is required. That is load-bearing, not pedantry: constructing one
     of these by hand is an explicit claim about which run the series came from,
     so an ad hoc series can no longer reach the promotion gate by accident — only
@@ -60,3 +72,6 @@ class BacktestRunMetrics:
     final_equity_usd: float | None
     first_exit_ts_ms: int | None
     last_exit_ts_ms: int | None
+    bar_interval: str
+    observed_bar_ms: int | None
+    mean_bars_held: float | None

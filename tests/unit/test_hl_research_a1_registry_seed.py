@@ -68,8 +68,8 @@ def _seed_completed_run(
         strategy_id="hl_test",
         variant=variant,
         provenance=BacktestSourceProvenance(source="Static", parameters={}),
-        config={},
-        config_sha256=bt_config_hash({}),
+        config={"bar_interval": "1d"},
+        config_sha256=bt_config_hash({"bar_interval": "1d"}),
         code_revision=code_revision,
         execution_model_version="ohlc-threshold-v0",
         started_at=1_000.0,
@@ -110,6 +110,7 @@ def _seed_completed_run(
         event_digest="digest",
         event_count=len(r_series),
         assumption_flags={},
+        observed_bar_ms=60_000,
     )
     return run_id
 

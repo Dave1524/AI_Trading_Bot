@@ -451,6 +451,7 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     config_sha256           TEXT NOT NULL,
     event_digest            TEXT,
     event_count             INTEGER,
+    observed_bar_ms         INTEGER,
     code_revision           TEXT NOT NULL,
     execution_model_version TEXT NOT NULL,
     started_at              REAL NOT NULL,

@@ -126,6 +126,10 @@ class BacktestRunRecord:
     finished_at: float | None
     assumption_flags: dict[str, int]
     error_summary: str | None
+    #: MEASURED median bar spacing (HL PR-28) — the run's real cadence, as opposed
+    #: to the ``bar_interval`` label in ``manifest.config``. None before completion,
+    #: or for a run of fewer than two bars.
+    observed_bar_ms: int | None = None
 
 
 def _json_default(obj: object) -> object:

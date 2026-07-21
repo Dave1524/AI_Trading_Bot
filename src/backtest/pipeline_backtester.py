@@ -42,6 +42,7 @@ from backtest.journal_bridge import (
     build_closed_trade,
     record_backtest_trade,
 )
+from backtest.observed_spacing import ObservedBarSpacing
 from backtest.run_manifest import (
     EXECUTION_MODEL_VERSION,
     BacktestRunManifest,
@@ -61,7 +62,6 @@ from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from features.online import OnlineFeatureEngine
-from market_data.candles import bar_interval_seconds
 from risk.hl_edge_vs_cost import edge_vs_cost_reason
 from risk.hl_no_trade_zone import no_trade_zone_reason
 from risk.hl_sizing import compute_size_from_stop
@@ -88,6 +88,7 @@ _DEFAULT_K_TRAIL_RUNNER = 3.0
 # by the bar's wall-clock fraction of the funding interval.
 _FUNDING_INTERVAL_HOURS = 8.0
 _SECONDS_PER_HOUR = 3600.0
+_MS_PER_SECOND = 1000.0
 
 
 # The interval stop-floor table and the per-interval strategy params used to be
@@ -210,11 +211,11 @@ class PipelineBacktester:
         self._chandelier_period = int(config.get("chandelier_period", _DEFAULT_CHANDELIER_PERIOD))
         self._time_stop_bars = int(config.get("time_stop_bars", 0))
         self._k_trail_runner = float(config.get("k_trail", _DEFAULT_K_TRAIL_RUNNER))
-        # Funding accrual (B2): per-bar wall-clock fraction of the per-8h funding interval.
-        bar_interval = str(config.get("bar_interval", "1d"))
-        self._bar_seconds = float(
-            config.get("bar_seconds", bar_interval_seconds(bar_interval, default=86400.0))
-        )
+        # No bar duration is read from config here. Funding accrual (B2) pro-rates
+        # by the bar's real elapsed time, measured per run by ``_spacing`` (set in
+        # ``_reset`` with the rest of the run state) — config["bar_interval"] is a
+        # label the caller typed and is routinely wrong about the data it labels
+        # (HL PR-28 / Snag #57: declaring 1d over 60 s bars over-accrued 1440x).
 
     def run(
         self,
@@ -276,6 +277,9 @@ class PipelineBacktester:
         self._run_id = uuid4().hex
         self._adapter = StrategyAdapter(strategy_id, self._config)
         self._engine = OnlineFeatureEngine(_NullRedisOps())
+        # Run state, like _pos/_digest below: a reused backtester must not carry
+        # the previous stream's cadence into the next run's funding accrual.
+        self._spacing = ObservedBarSpacing()
         self._regime = RegimeClassifier(self._config)
         self._db = db
         self._digest = hashlib.sha256()
@@ -327,6 +331,7 @@ class PipelineBacktester:
             event_digest=self._digest.hexdigest(),
             event_count=self._event_count,
             assumption_flags=dict(self._assumption_flags),
+            observed_bar_ms=self._spacing.representative_ms,
         )
 
     def _fail_manifest(self, exc: BaseException) -> None:
@@ -344,6 +349,9 @@ class PipelineBacktester:
         self._engine.on_event(candle)
         snapshot = self._snapshot_for(candle)
         regime = self._classify(snapshot)
+        # Observe BEFORE _manage_open: this bar's funding accrual pro-rates by the
+        # gap that just elapsed, so the measurement has to precede its consumer.
+        self._spacing.observe(candle.exchange_ts)
         self._last_close = float(candle.close)
         self._last_ts = candle.exchange_ts
 
@@ -720,6 +728,14 @@ class PipelineBacktester:
         pro-rated by the bar's fraction of the funding interval. Absent funding
         (OHLC-only source) is a no-op (failure-safe — a zero-funding window costs
         nothing and the carry sleeve is meaningless without a funding source).
+
+        The pro-ration divides by the bar's OBSERVED elapsed time (HL PR-28). It
+        used to divide by ``config["bar_interval"]``, which the data never had to
+        agree with: ``--source archive --interval 1d`` over the archive's real 60 s
+        candles booked 3.0 funding intervals per bar instead of 1/480 — a 1440x
+        over-accrual, measured at $182.34 against the honest $0.13. A bar with no
+        measurable gap (the first bar, or a duplicate/backward timestamp) accrues
+        nothing: no elapsed time, no funding.
         """
         rate = snapshot.get("funding_rate")
         if rate is None:
@@ -730,8 +746,12 @@ class PipelineBacktester:
             return
         if rate == 0.0:
             return
+        bar_gap_ms = self._spacing.last_gap_ms
+        if bar_gap_ms is None:
+            return
         notional = pos.entry_px * pos.size
-        interval_fraction = (self._bar_seconds / _SECONDS_PER_HOUR) / _FUNDING_INTERVAL_HOURS
+        bar_seconds = bar_gap_ms / _MS_PER_SECOND
+        interval_fraction = (bar_seconds / _SECONDS_PER_HOUR) / _FUNDING_INTERVAL_HOURS
         accrual = notional * rate * interval_fraction
         # SHORT collects when rate>0; LONG pays. signed P&L from the position's view.
         side_sign = 1.0 if pos.side == Side.SHORT else -1.0
