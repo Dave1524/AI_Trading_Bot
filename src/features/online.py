@@ -17,6 +17,15 @@ from domain.types import Timeframe
 from features.microstructure import depth_at_bps, l2_imbalance, ofi, spread_bps
 from features.range_levels import RANGE_MIN_BARS_DEFAULT, RANGE_WINDOW_BARS_DEFAULT, RollingRangeLevels
 from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingEMA, StreamingSMA, StreamingVWAP
+from features.volume_profile import (
+    HVN_Z_DEFAULT,
+    LVN_POC_FRACTION_DEFAULT,
+    VALUE_AREA_PCT_DEFAULT,
+    VOLUME_PROFILE_BINS_DEFAULT,
+    RollingVolumeProfile,
+    VolumeProfileLevels,
+    vp_feature_values,
+)
 from market_data.candles import CandleAggregator, ClosedBar
 from market_data.orderbook import OrderBook
 from redis_layer.keys import hl_closed_candles, hl_features, hl_features_interval
@@ -47,11 +56,21 @@ class OnlineFeatureEngine:
         range_window_bars: int = RANGE_WINDOW_BARS_DEFAULT,
         range_min_bars: int = RANGE_MIN_BARS_DEFAULT,
         volume_sma_window: int = 20,
+        vp_bins: int = VOLUME_PROFILE_BINS_DEFAULT,
+        vp_value_area_pct: float = VALUE_AREA_PCT_DEFAULT,
+        vp_hvn_z: float = HVN_Z_DEFAULT,
+        vp_lvn_poc_fraction: float = LVN_POC_FRACTION_DEFAULT,
     ) -> None:
         self._redis_ops = redis_ops
         self._range_window_bars = range_window_bars
         self._range_min_bars = range_min_bars
         self._volume_sma_window = volume_sma_window
+        # The volume profile shares the range window/warmup so both families of
+        # structural levels describe the same bars and warm on the same close.
+        self._vp_bins = vp_bins
+        self._vp_value_area_pct = vp_value_area_pct
+        self._vp_hvn_z = vp_hvn_z
+        self._vp_lvn_poc_fraction = vp_lvn_poc_fraction
         # Per-symbol aggregators and order books
         self._agg: dict[str, CandleAggregator] = {}
         self._book: dict[str, OrderBook] = {}
@@ -137,6 +156,14 @@ class OnlineFeatureEngine:
             "range_key_lower": None,
             "range_pct": None,
             "range_span_bps": None,
+            # Volume profile (market-profile structural levels)
+            "vp_poc": None,
+            "vp_vah": None,
+            "vp_val": None,
+            "vp_lvn_above": None,
+            "vp_lvn_below": None,
+            "vp_hvn_above": None,
+            "vp_hvn_below": None,
         }
         if symbol in self._ta_vals:
             snapshot.update(self._ta_vals[symbol])
@@ -218,6 +245,8 @@ class OnlineFeatureEngine:
                 vals["range_key_lower"] = levels.key_lower
                 vals["range_span_bps"] = levels.span_bps
                 vals["range_pct"] = levels.pct(bar.close)
+            # Volume-weighted structural levels (POC / value area / volume nodes)
+            vals.update(vp_feature_values(ta["vp"].update(bar.high, bar.low, bar.volume)))
 
         elif tf in _HTF_SNAPSHOT_INTERVALS:
             self._advance_htf_ta(symbol, tf, bar, ta, prev_close, vals)
@@ -250,6 +279,7 @@ class OnlineFeatureEngine:
         bb = ta["bb"].update(bar.close)
         sma = ta["vol_sma"].update(bar.volume)
         levels = ta["range"].update(bar.high, bar.low)
+        vp = ta["vp"].update(bar.high, bar.low, bar.volume)
         self._write_htf_snapshot(
             symbol, tf, bar,
             atr=vals[f"atr_{tf}"],
@@ -261,6 +291,7 @@ class OnlineFeatureEngine:
             bb=bb,
             sma=sma,
             levels=levels,
+            vp=vp,
         )
 
     def warmup_htf_bar(self, symbol: str, bar: ClosedBar) -> None:
@@ -382,6 +413,14 @@ class OnlineFeatureEngine:
                 indicators["bb"] = StreamingBBands(20)
                 indicators["vol_sma"] = StreamingSMA(self._volume_sma_window)
                 indicators["range"] = RollingRangeLevels(self._range_window_bars, self._range_min_bars)
+                indicators["vp"] = RollingVolumeProfile(
+                    self._range_window_bars,
+                    self._range_min_bars,
+                    bins=self._vp_bins,
+                    value_area_pct=self._vp_value_area_pct,
+                    hvn_z=self._vp_hvn_z,
+                    lvn_poc_fraction=self._vp_lvn_poc_fraction,
+                )
             self._ta[key] = indicators
         return self._ta[key]
 
@@ -400,6 +439,7 @@ class OnlineFeatureEngine:
         bb: tuple | None,
         sma: float | None,
         levels: object,
+        vp: VolumeProfileLevels | None,
     ) -> None:
         """Publish a generic-key per-interval snapshot on an HTF bar close.
 
@@ -436,6 +476,8 @@ class OnlineFeatureEngine:
             "range_key_lower": None,
             "range_span_bps": None,
             "range_pct": None,
+            # Volume profile (None during warmup)
+            **vp_feature_values(vp),
         }
         if levels is not None:
             snap.update({

@@ -6,6 +6,35 @@
 
 ---
 
+## Volume-profile perf regression — a wall-clock gate that a fast dev box hid (2026-07-22)
+
+📖 CI (`make test`) went red on `test_hl_features.py::test_performance` — 18.29 ms/event vs a 10 ms
+budget — after the volume-profile feature shipped. The engine's per-bar work jumped because
+`RollingVolumeProfile` recomputes the whole histogram each bar (`O(window x bins)`), and the perf
+fixture's constant-price bars each span the *entire* window (all 50 bins) — the documented worst case.
+
+✗ **A wall-clock per-event perf assertion is machine-relative — a green on a fast dev box is not
+evidence it passes on the slow shared CI runner.** The test WAS in my `make test-hl` `/finish` gate and
+collected locally; it passed only because this Mac is ~9x faster than the hosted runner (2.0 ms/event
+local → ~18 ms CI). The trap isn't "ran the wrong target" — both targets collect it — it's trusting a
+local green on a timing test. ➜ When you add per-item work to a hot path guarded by a wall-clock
+budget, MEASURE the delta explicitly (`time.perf_counter` on the primitive) instead of relying on the
+suite going green; a fast machine has slack that a slow one does not.
+
+✓ **Fix the cost, don't widen the budget.** A difference array collapsed the interior full-bin run to
+O(1)/bar + one O(bins) prefix sum, turning `_bin_volumes` from `O(window x bins)` into `O(window +
+bins)` — 2.0 ms → 0.19 ms worst case (10.5x), pure-Python, no numpy. Same reflex as the node_z fix:
+loosening a guard to hide added cost is the move to avoid; the guard was doing its job.
+
+✗ **An optimization that changes float summation ORDER can flip an exact-equality tie-break.** The
+prefix sum made two mathematically-equal bins (both 1400) differ by 1.4e-11, and `_poc_index` used a
+raw `max`, so POC swung to the wrong bin (20 instead of the nearest-mid 21) — a real correctness
+regression the node tests caught, not brittleness. Root-caused in the SELECTION logic, not the sum:
+POC now treats bins within `_TIE_REL_TOL` of the peak as tied so the deterministic nearest-mid rule
+decides, not ULP noise (same philosophy as `_FLAT_PROFILE_REL_TOL`). ➜ Any argmax/selection that
+leans on floats being *exactly* equal is latent-fragile; compare with a relative tolerance so a
+downstream tie-break — never summation order — owns the decision.
+
 ## HL structural-R Phases 1+2 — structural stops/targets + range-reversion plugin (2026-06-17)
 
 📖 **Continued the structural-R program (P0 sizing → P1 stops/targets → P2 plugin) via one hybrid workflow** — 9 agents, ~1.05M tokens, ~43 min: per phase `implement → 3 adversarial reviewers (correctness / track-boundary / live-safety) → conditional fix`, with **0 blocking findings either phase**. P1 `b16578f`, P2 `a03682e`, merged `f838cc8`, deployed to VPS. `make test` (full unit+integration incl. the integration e2e) 3390 passed, lint clean.
@@ -1159,3 +1188,39 @@ No new lessons — docs-only correction, implementation matched brief.
 
 ### [2026-07-21] — Live rolling-Kelly position-size estimator (SPEC-009 S4.3 "the learner")
 No new lessons — implementation matched brief.
+
+### [2026-07-21] — Volume-profile structural range levels
+- **A symmetric z-score threshold is not symmetric on a right-skewed, non-negative quantity.**
+  Classifying volume bins as thick (`>= mean + z*std`) or thin (`<= mean - z*std`) reads as a matched
+  pair, but per-bin volume is non-negative and heavily right-skewed: a few loud bins pull `std` above
+  `mean`, `mean - z*std` goes negative, and NO bin can ever clear it. The thin half of the test is
+  dead on exactly the spiky profiles it was meant to describe, while the thick half works fine. The
+  arithmetic was found by hand-computing a bimodal fixture before writing the assertion — the planned
+  test ("LVN lands in the trough between the two peaks") was not achievable and would have been
+  quietly rewritten to match whatever the code did. Generalisable: whenever a threshold is expressed
+  as `mean ± k*std` on a bounded-below quantity, check that the lower arm stays inside the support.
+  **Resolved same day (Snag #65).** The fix was not a better symmetric threshold but *dropping the
+  symmetry*: the statistic should match the variable's support, and volume's support is asymmetric
+  (floor at 0, no ceiling). So the unbounded direction keeps the z-score and the bounded direction
+  became relative-to-peak (`vol <= lvn_poc_fraction * poc_volume`). Two alternatives were rejected by
+  computing them on the fixtures, not by taste: a fixed low percentile reports a busy bin as thin
+  whenever fewer than `p` of bins are empty, and a median/MAD rule degenerates to MAD=0 the moment
+  more than half the bins share a value. **Corollary on naming:** the original single knob `node_z`
+  governed both arms, which invites "just widen it" — the reflex that makes this specific bug worse,
+  since raising a z-score makes the thin arm *more* dead. When one knob starts governing two
+  different statistics, split it; a name that hides a direction reversal is a latent bug report.
+- **An exact-equality "is it degenerate?" check on a derived float aggregate is a phantom-signal
+  generator.** A perfectly uniform volume profile does NOT produce `std == 0`: the bin edges are
+  computed as `window_low + i*width`, so the last bin's overlap differs from the others at ~1e-16 and
+  `std` lands around 1e-14. With a literal zero check, that rounding noise clears the node threshold
+  and the feature emits "structural levels" made entirely of float error. The fix is a RELATIVE
+  tolerance (`std <= abs(mean) * 1e-9`) — scale-free, and it states the real intent: a profile whose
+  bins differ only at rounding scale IS flat. Applies to any "did this collapse to a constant?" guard
+  computed from floats rather than read from input.
+- **Duplicating a mapping is a different-severity bug depending on what the mapping feeds.** The
+  existing `range_*` levels spell their levels→snapshot-key mapping out in three places (engine 1m,
+  engine HTF, research builder) and that has been survivable. For a family governed by a live≡research
+  parity contract it is not: a drift between the engine copy and the builder copy IS train-serve skew,
+  the exact failure the parity test exists to catch, and the test can only catch it AFTER it ships.
+  Collapsing to one owner (`vp_feature_values`) makes the skew unrepresentable rather than merely
+  detected. The repo idiom was the wrong thing to copy here.

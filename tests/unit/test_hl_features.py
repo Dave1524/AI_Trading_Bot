@@ -16,7 +16,7 @@ from features.registry import FEATURE_NAMES
 from features.ta import StreamingADX, StreamingATR, StreamingBBands, StreamingSMA, StreamingVWAP
 from market_data.candles import CandleAggregator, ClosedBar
 from market_data.orderbook import OrderBook
-from redis_layer.keys import hl_features
+from redis_layer.keys import hl_features, hl_features_interval
 from tests.unit._helpers.hl_factories import make_candle, make_l2book
 
 
@@ -1056,3 +1056,83 @@ def test_range_fail_safe_never_raises(redis_ops):
     snap = engine.get_snapshot(symbol)
     assert snap["range_pct"] is None, "range_pct must be None for degenerate zero-span range"
     assert snap["range_span_bps"] == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# OnlineFeatureEngine — volume-profile structural levels
+# ---------------------------------------------------------------------------
+
+_VP_KEYS = (
+    "vp_poc", "vp_vah", "vp_val",
+    "vp_lvn_above", "vp_lvn_below", "vp_hvn_above", "vp_hvn_below",
+)
+
+
+def test_vp_features_none_during_warmup(redis_ops):
+    """All vp_* keys are present but None before min_bars prior 1m bars exist."""
+    engine = OnlineFeatureEngine(redis_ops, range_min_bars=10)
+    symbol = "BTC"
+    for i in range(9):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=105.0, low=95.0, close=100.0))
+    snap = engine.get_snapshot(symbol)
+    for key in _VP_KEYS:
+        assert key in snap, f"{key} must be in get_snapshot()"
+        assert snap[key] is None, f"Expected {key}=None during warmup, got {snap[key]}"
+
+
+def test_vp_levels_populated_at_min_bars(redis_ops):
+    """POC / value area go non-None on the (min_bars + 1)-th bar, alongside range_*."""
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=10)
+    symbol = "BTC"
+    for i in range(11):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=105.0, low=95.0, close=100.0))
+    snap = engine.get_snapshot(symbol)
+    for key in ("vp_poc", "vp_vah", "vp_val"):
+        assert snap[key] is not None, f"Expected {key} non-None at min_bars+1, got None"
+    assert snap["vp_val"] <= snap["vp_poc"] <= snap["vp_vah"]
+    # Same warmup bar as the quartile levels — the two families must arrive together.
+    assert snap["range_high"] is not None
+
+
+def test_vp_poc_tracks_the_volume_weighted_price(redis_ops):
+    """A heavily-traded price band pulls the POC to it, not to the geometric mid."""
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
+    symbol = "ETH"
+    # Two thin bars set a wide 90..110 window; the volume all trades near 96.
+    for i in range(2):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=110.0, low=90.0, close=100.0, volume=1.0))
+    for i in range(2, 12):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=96.5, low=95.5, close=96.0, volume=1000.0))
+    engine.on_event(make_candle(symbol, ts_ms=60_000 * 13, high=96.5, low=95.5, close=96.0, volume=1000.0))
+
+    snap = engine.get_snapshot(symbol)
+    assert 95.0 <= snap["vp_poc"] <= 97.0, f"POC must sit in the traded band, got {snap['vp_poc']}"
+    # The quartile mid is blind to volume and sits ~10 points away — the whole point.
+    assert snap["range_mid"] == pytest.approx(100.0)
+
+
+def test_vp_fail_safe_never_raises(redis_ops):
+    """A zero-span window yields None vp_* levels rather than raising."""
+    engine = OnlineFeatureEngine(redis_ops, range_min_bars=5)
+    symbol = "BTC"
+    for i in range(6):
+        engine.on_event(make_candle(symbol, ts_ms=60_000 * (i + 1), high=100.0, low=100.0, close=100.0))
+    snap = engine.get_snapshot(symbol)
+    for key in _VP_KEYS:
+        assert snap[key] is None, f"{key} must be None for a degenerate zero-span window"
+
+
+def test_vp_keys_in_htf_interval_snapshot(redis_ops):
+    """The per-interval HTF snapshot carries the vp_* family under generic keys."""
+    engine = OnlineFeatureEngine(redis_ops, range_window_bars=200, range_min_bars=5)
+    for i in range(6):
+        engine.warmup_htf_bar("BTC", ClosedBar(
+            symbol="BTC", timeframe="1d", open_ts_ms=86_400_000 * (i + 1),
+            open=100.0, high=105.0, low=95.0, close=100.0,
+            volume=1000.0, trades=50, bar_count=1440,
+        ))
+
+    snap = json.loads(redis_ops.string_get(hl_features_interval("BTC", "1d")))
+    for key in _VP_KEYS:
+        assert key in snap, f"{key} missing from the per-interval HTF snapshot"
+    assert snap["vp_poc"] is not None, "vp_poc must be warm after min_bars+1 HTF bars"
