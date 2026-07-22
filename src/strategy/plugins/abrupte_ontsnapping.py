@@ -39,6 +39,7 @@ from strategy.regime_classifier import REGIME_TRENDING, REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
 from strategy.timeframe_params import resolve_timeframe_params
+from strategy.vp_confluence import ARM_HVN, passes_vp_confluence
 
 SETUP_ID = "hl_abrupte_ontsnapping"
 
@@ -106,6 +107,12 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
         self._imbalance_min: float = float(config.get("imbalance_min", 0.05))
         self._confidence: float = float(config.get("confidence", 0.65))
         self._default_size: float = float(config.get("default_size", 1.0))
+        # VP confluence (flag-off): the broken level should flip to an HVN shelf —
+        # DoopieCash "volume profile at the retest level". Fail-open when the shelf
+        # is absent. See strategy/vp_confluence.py.
+        self._vp_confluence_enabled: bool = bool(config.get("abrupte_vp_confluence", False))
+        self._vp_band_floor_bps: float = float(config.get("vp_confluence_band_floor_bps", 20.0))
+        self._vp_band_k: float = float(config.get("vp_confluence_band_k", 0.25))
         # Rolling break record — maxlen=1 (only the most recent qualifying break matters)
         self._break_record: _BreakRecord | None = None
         self._bar_count: int = 0  # total bars seen (for debugging / future use)
@@ -197,6 +204,16 @@ class AbrupteOntsnappingStrategy(BaseStrategy):
         if not self.imbalance_confirms(imbalance, side, self._imbalance_min):
             return None
         imbalance = 0.0 if imbalance is None else float(imbalance)
+
+        # VP structural confluence (flag-off default) — "volume profile at the retest
+        # level": the broken level should now be an HVN shelf. Suppress the retest
+        # when a shelf is present but the level is not at it; fail-open when absent.
+        if not passes_vp_confluence(
+            features, side, broken_level,
+            arm=ARM_HVN, enabled=self._vp_confluence_enabled,
+            floor_bps=self._vp_band_floor_bps, k=self._vp_band_k,
+        ):
+            return None
 
         # 7. All conditions met — build enriched Signal.
         buffer_px = broken_level * self._level_buffer_bps / _BPS
