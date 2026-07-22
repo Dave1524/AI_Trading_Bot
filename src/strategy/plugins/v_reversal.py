@@ -43,6 +43,7 @@ from strategy.meta import StrategyMeta
 from strategy.regime_classifier import REGIME_TRENDING, REGIME_VOLATILE
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
+from strategy.vp_confluence import ARM_LVN, passes_vp_confluence
 
 SETUP_ID = "hl_v_reversal"
 
@@ -111,6 +112,12 @@ class VReversalStrategy(BaseStrategy):
         # in the loss direction. The risk agent's apply_stop_hint still validates
         # side + the min_atr_pct floor (a trough inside the floor is rejected).
         self._stop_buffer_bps: float = float(config.get("v_reversal_stop_buffer_bps", 5.0))
+        # VP confluence (flag-off): DoopieCash confirmation #2 — the "clean void".
+        # The V-trough must sit at an LVN when one is present; fail-open when it is
+        # absent (the common case; Snag #65). See strategy/vp_confluence.py.
+        self._vp_confluence_enabled: bool = bool(config.get("v_reversal_vp_confluence", False))
+        self._vp_band_floor_bps: float = float(config.get("vp_confluence_band_floor_bps", 20.0))
+        self._vp_band_k: float = float(config.get("vp_confluence_band_k", 0.25))
 
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate one snapshot; return a LONG/SHORT V-Reversal signal or None.
@@ -153,6 +160,16 @@ class VReversalStrategy(BaseStrategy):
         # direction (Phase 1). LONG stops below the trough; SHORT above the peak.
         trough_px = self._trough_close(closes)
         stop_px = self._stop_px(trough_px, side)
+
+        # VP structural confluence (flag-off default) — DoopieCash confirmation #2:
+        # suppress a V that did not snap out of an LVN "void" when one is present;
+        # fail-open when the void is absent (the common case; Snag #65).
+        if not passes_vp_confluence(
+            features, side, trough_px,
+            arm=ARM_LVN, enabled=self._vp_confluence_enabled,
+            floor_bps=self._vp_band_floor_bps, k=self._vp_band_k,
+        ):
+            return None
 
         return Signal(
             symbol=features.get("symbol", ""),

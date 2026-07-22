@@ -2314,3 +2314,41 @@ not merely a different one.
 **Verification.** `make test` (CI's gate: unit + integration) 4506 passed / 1 skipped, `make test-hl`
 4390 passed / 1 skipped, `make lint` clean. Still additive: no consumer reads `vp_*`, live book
 byte-identical.
+
+### [2026-07-22] — VP structural confluence wired into the Tier-1 APA plugins (flag-off)
+- Spec: follow-up to the volume-profile entries above; first *consumers* of the `vp_*` keys
+- Track: HL
+- Files created: `src/strategy/vp_confluence.py`, `tests/unit/test_vp_confluence.py`, `tests/unit/test_apa_vp_confluence.py`
+- Files modified: `src/strategy/plugins/{v_reversal,abrupte_ontsnapping,onderbreking}.py`, `src/strategy/hl_default_strategy_config.py`, `src/backtest/config_adapter.py`
+- New interfaces: `strategy.vp_confluence` — `passes_vp_confluence()` / `required_node_px()` / `confluence_band_bps()` / `level_confluent()` / `ARM_HVN` / `ARM_LVN`; 5 flag-off config knobs (`{v_reversal,abrupte,onderbreking}_vp_confluence`, `vp_confluence_band_floor_bps`, `vp_confluence_band_k`)
+- Tests added: `test_vp_confluence.py` (23), `test_apa_vp_confluence.py` (14)
+
+The three APA plugins each documented a "structural level / clean void / volume profile at the retest
+level" gap left "for a later feature" — that feature is `volume_profile.py`, shipped in the entries
+above. This wires it in. Each plugin gates its structural invalidation level against a volume node:
+`v_reversal` → the V-trough must sit at an **LVN "void"** (DoopieCash confirmation #2); `abrupte_ontsnapping`
+→ the broken level must be an **HVN shelf** ("volume profile at the retest level"); `onderbreking` → the
+interruption extreme must bounce off an **HVN shelf** ("S/R confluence beyond EMA"). A single pure gate
+(`passes_vp_confluence`) owns the logic; the plugins differ only by `arm` and their level variable.
+
+**Why now, and why flag-off.** All three plugins are dormant on net-negative gate reads (abrupte /
+onderbreking PRUNED 2026-06-23; v_reversal PARKED 2026-07-16) — net-negative is consistent with too many
+low-quality entries that never clear fees, and structural-volume confluence is exactly the "trade less,
+trade better" filter they lacked. The gate ships **flag-off** (`*_vp_confluence=False`), so the default
+path is byte-identical to today and the live book is untouched; turning a flag on is the A/B lever to
+test on the backtest harness whether the filter flips a plugin net-positive before any re-enable.
+
+**Two load-bearing design choices.** (1) **Tightening-only, fail-open.** The gate can only REMOVE a
+signal that would otherwise fire (a confirmation filter, never a trigger), and an ABSENT node never
+vetoes — the LVN "void" arm is `None` on most profiles by construction (Snag #65), so a confirmation
+that vetoed on absence would silently disable the very strategy it was meant to sharpen. Only a node
+that is present AND too far from the level suppresses. (2) **ATR-scaled band.** The confluence tolerance
+is `max(floor, k × atr_pct)`, mirroring the abrupte retest band, so it widens correctly at 1d — a fixed
+bps band would veto every daily signal.
+
+**Parity.** The 5 knobs are ruled `SAME_AS_LIVE` in `config_adapter.RESEARCH_KEY_DISPOSITIONS` (the
+harness must read them identically to A/B the gate); the parity guard `test_backtest_config_parity`
+caught the incomplete change and forced the ruling.
+
+**Verification.** `make test-hl` 4427 passed / 1 skipped, `make lint` clean. Flag-off ⇒ live book
+byte-identical (proven by the `flag_off_fires_byte_identical` test per plugin).

@@ -6,6 +6,33 @@
 
 ---
 
+## A confirmation gate on a sparse feature must fail OPEN, or it silently disables the strategy (2026-07-22)
+
+📖 Wired the volume-profile levels into the three Tier-1 APA plugins (v_reversal / abrupte_ontsnapping /
+onderbreking) as the "structural level / clean void" confirmation each documents as missing. The natural
+node for a V-reversal is the **LVN "void"** it snaps out of — but LVN is `None` on most profiles by
+construction (a genuine low-volume void is rare; Snag #65). A confirmation is only useful when it's a
+*filter on an otherwise-valid signal*, not a precondition for evaluating one.
+
+✗ **A gate that vetoes when its feature is ABSENT doesn't sharpen the strategy — it turns it off.** If
+`passes_vp_confluence` returned False on a missing LVN, v_reversal would stop firing on ~95% of bars the
+moment the flag flipped on — indistinguishable, from the outside, from "the confluence filter is very
+selective." The strategy would look wired and be dead. ➜ For any confirmation on a feature that is
+legitimately absent much of the time, **fail-open**: absent node ⇒ confirmation unavailable ⇒ keep the
+pre-existing behaviour. Only a node that is PRESENT and contradicts the setup may veto.
+
+✓ **Tightening-only + flag-off makes a live-strategy change safe to ship before it's validated.** The
+gate can only REMOVE a signal (a filter, never a new trigger) and defaults off, so the live path is
+byte-identical until someone turns it on to A/B it on the harness. A per-plugin `flag_off_fires_byte_identical`
+test pins that. This is how you add behaviour to live-book code whose edge is unproven: additive,
+default-inert, harness-gated — not "enable it and watch production."
+
+✓ **Match the tolerance to the interval, not to a fixed constant.** The confluence band is
+`max(floor, k × atr_pct)` (mirroring the abrupte retest band). A fixed-bps proximity band that looks
+sane at 1m (20 bps) vetoes *every* signal at 1d, where a daily bar's range is hundreds of bps — the
+same class of bug as sizing a stop off the wrong clock. ➜ Any "is X near Y" price band on a
+multi-interval strategy must scale with ATR, or it silently means different things per interval.
+
 ## Volume-profile perf regression — a wall-clock gate that a fast dev box hid (2026-07-22)
 
 📖 CI (`make test`) went red on `test_hl_features.py::test_performance` — 18.29 ms/event vs a 10 ms
