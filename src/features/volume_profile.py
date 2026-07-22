@@ -62,6 +62,12 @@ LVN_POC_FRACTION_DEFAULT: float = 0.30
 # against zero) keeps that judgement scale-free.
 _FLAT_PROFILE_REL_TOL: float = 1e-9
 
+# Two bins that are mathematically equal can differ by a float ULP depending on the
+# order their contributions were summed. Bins within this relative distance of the peak
+# are treated as tied for POC selection, so the deterministic nearest-mid tie-break —
+# not summation noise — decides which one wins.
+_TIE_REL_TOL: float = 1e-9
+
 
 @dataclass(frozen=True)
 class VolumeProfileLevels:
@@ -187,32 +193,55 @@ class RollingVolumeProfile:
     def _bin_volumes(
         self, bars: list[tuple[float, float, float]], window_low: float, width: float
     ) -> list[float]:
+        """Bin every bar's volume across the bins its [low, high] covers.
+
+        A bar's interior (fully-covered) bins each receive the SAME constant mass, so
+        instead of touching each of them (O(bins) per wide bar) we mark the run once in
+        a difference array and resolve every run with a single prefix sum at the end.
+        That turns the whole pass from O(window x bins) into O(window + bins) — the
+        difference between a bar spanning all 50 bins costing 50 writes and costing 2.
+        Only the two partial boundary bins are written per bar.
+        """
         volumes = [0.0] * self._bins
+        interior = [0.0] * (self._bins + 1)  # difference array for full-bin runs
         for high, low, volume in bars:
             if volume > 0.0:
-                self._distribute(volumes, high, low, volume, window_low, width)
+                self._distribute(volumes, interior, high, low, volume, window_low, width)
+        running = 0.0
+        for idx in range(self._bins):
+            running += interior[idx]
+            volumes[idx] += running
         return volumes
 
     def _distribute(
         self,
         volumes: list[float],
+        interior: list[float],
         high: float,
         low: float,
         volume: float,
         window_low: float,
         width: float,
     ) -> None:
-        """Spread one bar's volume across the bins its [low, high] covers."""
+        """Spread one bar's volume: partial boundary bins direct, full bins via `interior`."""
         bar_span = high - low
         if bar_span <= 0.0:
             volumes[self._index(low, window_low, width)] += volume
             return
 
-        for idx in range(self._index(low, window_low, width), self._index(high, window_low, width) + 1):
-            bin_low = window_low + idx * width
-            overlap = min(high, bin_low + width) - max(low, bin_low)
-            if overlap > 0.0:
-                volumes[idx] += volume * overlap / bar_span
+        lo = self._index(low, window_low, width)
+        hi = self._index(high, window_low, width)
+        if lo == hi:
+            volumes[lo] += volume
+            return
+
+        # Boundary bins get their fractional overlap; interior bins are fully covered.
+        volumes[lo] += volume * ((window_low + (lo + 1) * width) - low) / bar_span
+        volumes[hi] += volume * (high - (window_low + hi * width)) / bar_span
+        if hi - 1 >= lo + 1:
+            per_bin = volume * width / bar_span
+            interior[lo + 1] += per_bin
+            interior[hi] -= per_bin
 
     def _index(self, price: float, window_low: float, width: float) -> int:
         """Bin index containing price, clamped to the window (window_high lands in the last bin)."""
@@ -225,10 +254,19 @@ class RollingVolumeProfile:
     def _poc_index(
         self, volumes: list[float], window_low: float, width: float, window_mid: float
     ) -> int:
-        """Heaviest bin; ties resolve to the bin nearest the window mid, then lowest index."""
+        """Heaviest bin; ties resolve to the bin nearest the window mid, then lowest index.
+
+        "Heaviest" is judged within a relative tolerance: bins whose volume is within
+        ``_TIE_REL_TOL`` of the peak are treated as tied and decided by the nearest-mid
+        rule. Two bins that are mathematically equal can differ by a float ULP depending
+        on the order their contributions were summed, and the POC must not swing on that
+        noise — the tie-break is a deterministic contract the parity test depends on.
+        """
+        peak = max(volumes)
+        cutoff = peak - abs(peak) * _TIE_REL_TOL
         return min(
-            range(self._bins),
-            key=lambda i: (-volumes[i], abs(self._centre(i, window_low, width) - window_mid), i),
+            (i for i, v in enumerate(volumes) if v >= cutoff),
+            key=lambda i: (abs(self._centre(i, window_low, width) - window_mid), i),
         )
 
     def _value_area(self, volumes: list[float], poc_idx: int, total: float) -> tuple[int, int]:

@@ -6,6 +6,35 @@
 
 ---
 
+## Volume-profile perf regression — a wall-clock gate that a fast dev box hid (2026-07-22)
+
+📖 CI (`make test`) went red on `test_hl_features.py::test_performance` — 18.29 ms/event vs a 10 ms
+budget — after the volume-profile feature shipped. The engine's per-bar work jumped because
+`RollingVolumeProfile` recomputes the whole histogram each bar (`O(window x bins)`), and the perf
+fixture's constant-price bars each span the *entire* window (all 50 bins) — the documented worst case.
+
+✗ **A wall-clock per-event perf assertion is machine-relative — a green on a fast dev box is not
+evidence it passes on the slow shared CI runner.** The test WAS in my `make test-hl` `/finish` gate and
+collected locally; it passed only because this Mac is ~9x faster than the hosted runner (2.0 ms/event
+local → ~18 ms CI). The trap isn't "ran the wrong target" — both targets collect it — it's trusting a
+local green on a timing test. ➜ When you add per-item work to a hot path guarded by a wall-clock
+budget, MEASURE the delta explicitly (`time.perf_counter` on the primitive) instead of relying on the
+suite going green; a fast machine has slack that a slow one does not.
+
+✓ **Fix the cost, don't widen the budget.** A difference array collapsed the interior full-bin run to
+O(1)/bar + one O(bins) prefix sum, turning `_bin_volumes` from `O(window x bins)` into `O(window +
+bins)` — 2.0 ms → 0.19 ms worst case (10.5x), pure-Python, no numpy. Same reflex as the node_z fix:
+loosening a guard to hide added cost is the move to avoid; the guard was doing its job.
+
+✗ **An optimization that changes float summation ORDER can flip an exact-equality tie-break.** The
+prefix sum made two mathematically-equal bins (both 1400) differ by 1.4e-11, and `_poc_index` used a
+raw `max`, so POC swung to the wrong bin (20 instead of the nearest-mid 21) — a real correctness
+regression the node tests caught, not brittleness. Root-caused in the SELECTION logic, not the sum:
+POC now treats bins within `_TIE_REL_TOL` of the peak as tied so the deterministic nearest-mid rule
+decides, not ULP noise (same philosophy as `_FLAT_PROFILE_REL_TOL`). ➜ Any argmax/selection that
+leans on floats being *exactly* equal is latent-fragile; compare with a relative tolerance so a
+downstream tie-break — never summation order — owns the decision.
+
 ## HL structural-R Phases 1+2 — structural stops/targets + range-reversion plugin (2026-06-17)
 
 📖 **Continued the structural-R program (P0 sizing → P1 stops/targets → P2 plugin) via one hybrid workflow** — 9 agents, ~1.05M tokens, ~43 min: per phase `implement → 3 adversarial reviewers (correctness / track-boundary / live-safety) → conditional fix`, with **0 blocking findings either phase**. P1 `b16578f`, P2 `a03682e`, merged `f838cc8`, deployed to VPS. `make test` (full unit+integration incl. the integration e2e) 3390 passed, lint clean.

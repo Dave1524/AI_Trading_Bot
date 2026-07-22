@@ -2283,3 +2283,34 @@ so in their names, docstrings, and a dedicated test.
 **Verification.** `make test-hl` 4390 passed / 1 skipped, `make lint` clean, `make preflight` 6
 passed / 0 failed. Still additive: no consumer reads `vp_*`, no `src/strategy/` file touched, live
 book byte-identical.
+
+### [2026-07-22] — Volume-profile perf regression fix + POC tie-break robustness (CI red on PR #66)
+- Spec: follow-up to the volume-profile entries above; fixes `make test` CI failure on PR #66
+- Track: HL
+- Files modified: `src/features/volume_profile.py`, `Docs/DOC-004`, `Docs/DOC-009`
+- Files created: none
+- New interfaces: none (internal — `_bin_volumes` rewrite, `_poc_index` tolerance, new `_TIE_REL_TOL`)
+- Tests added: none new; the existing `test_volume_profile.py` node/determinism tests are what caught the FP regression
+
+`test_hl_features.py::test_performance` went red on CI (18.29 ms/event vs a 10 ms budget). Root cause:
+`RollingVolumeProfile` recomputes the histogram from scratch each bar (`O(window x bins)`), and the
+perf fixture's constant-price bars each span the full window (all 50 bins) — the documented worst
+case. It passed locally only because this dev box is ~9x faster than the hosted runner, so the
+`make test-hl` `/finish` gate's green was machine-luck, not headroom.
+
+**Fix 1 — cost, not budget.** A difference array marks each bar's interior full-bin run once and
+resolves every run with a single O(bins) prefix sum, so `_bin_volumes` drops from `O(window x bins)`
+to `O(window + bins)`: 2.0 ms → 0.19 ms/event worst case (10.5x), still pure-Python. The perf budget
+was left untouched — loosening a guard to absorb added cost is the reflex to avoid.
+
+**Fix 2 — the optimization exposed a latent FP fragility.** The prefix sum reorders float additions,
+so two mathematically-equal bins (both 1400) differed by 1.4e-11; `_poc_index`'s raw `max` then picked
+the wrong bin (20 instead of the nearest-mid 21), a real correctness regression the node tests caught.
+POC now treats bins within `_TIE_REL_TOL` (1e-9 relative) of the peak as tied and lets the
+deterministic nearest-mid rule decide — same philosophy as `_FLAT_PROFILE_REL_TOL`. Verified the fixed
+POC (98.6 = bin 21) matches the pre-optimization answer, so the tie-break produces the CORRECT result,
+not merely a different one.
+
+**Verification.** `make test` (CI's gate: unit + integration) 4506 passed / 1 skipped, `make test-hl`
+4390 passed / 1 skipped, `make lint` clean. Still additive: no consumer reads `vp_*`, live book
+byte-identical.
