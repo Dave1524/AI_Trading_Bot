@@ -60,7 +60,7 @@ export function TradeHistoryPanel({
               {btcData.length > 0 ? (
                 <div className="flex items-center gap-2">
                   <span className="text-[15px] font-bold text-[var(--color-text)]">
-                    ${btcData[btcData.length - 1]?.close.toLocaleString()}
+                    ${btcData[btcData.length - 1]?.close.toLocaleString('en-US')}
                   </span>
                   <span className="text-[var(--color-success)]">●</span>
                 </div>

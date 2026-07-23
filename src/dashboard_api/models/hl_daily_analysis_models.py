@@ -73,6 +73,16 @@ class HLDailyAnalysisResponse(BaseModel):
     summary: HLDailyAnalysisSummary
     rMultiple: RMultipleDistribution
     sharpe: float
+    # A4 — net-of-fee R block. Built from the day's ``net_realized_R`` (rows with a
+    # net value only), so it is the honest daily-read headline. All optional with
+    # None defaults: pre-A4 frozen snapshots still validate, and a day with no net
+    # rows (pre-backfill) renders "net n/a" rather than a false 0.0.
+    #   rMultipleNet — net realized_R distribution (None when 0 net rows)
+    #   sharpeNet     — sharpe of the net R series (None when <2 net rows)
+    #   feeDragR      — avg fee drag in R = mean(gross) − mean(net) over paired rows
+    rMultipleNet: RMultipleDistribution | None = None
+    sharpeNet: float | None = None
+    feeDragR: float | None = None
     avgHoldSec: float
     exitReasons: dict[str, int]
     stopBreakdown: StopBreakdown

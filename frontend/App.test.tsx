@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App'
+import { useAuthStore } from './stores/authStore'
 
 vi.mock('./hooks/useBotControl', () => ({
   useBotControl: () => ({
@@ -57,10 +58,14 @@ describe('App routes', () => {
       window.localStorage.removeItem('polyscalper-theme')
     }
     document.documentElement.removeAttribute('data-theme')
+    // App gates on auth (renders LoginView without a token); seed one so these
+    // tests exercise the routed shell rather than the login screen.
+    useAuthStore.setState({ token: 'test-token' })
   })
 
   afterEach(() => {
     cleanup()
+    useAuthStore.setState({ token: null })
   })
 
   it('redirects / to /hyperliquid', async () => {

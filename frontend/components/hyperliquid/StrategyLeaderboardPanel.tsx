@@ -56,6 +56,10 @@ type StrategyRow = {
   return_pct: number
   sharpe: number
   maxdd: number
+  // A4 — per-strategy fee-in-R drag = gross avg R − net avg R, over the cells that
+  // carry a net value (count-weighted). null when no net rows yet (pre-backfill) →
+  // the cell renders "n/a", never a false 0.0.
+  fee_R: number | null
 }
 
 type _Acc = {
@@ -68,10 +72,17 @@ type _Acc = {
   equity_R: number
   maxdd: number
   count: number
+  // net-of-fee accumulators, weighted over cells that HAVE a net value only
+  net_w: number
+  net_R_w: number
+  gross_over_net_R_w: number
 }
 
 function _emptyAcc(): _Acc {
-  return { win_w: 0, win_R_w: 0, loss_R_w: 0, risk_w: 0, sharpe_w: 0, weight: 0, equity_R: 0, maxdd: 0, count: 0 }
+  return {
+    win_w: 0, win_R_w: 0, loss_R_w: 0, risk_w: 0, sharpe_w: 0, weight: 0,
+    equity_R: 0, maxdd: 0, count: 0, net_w: 0, net_R_w: 0, gross_over_net_R_w: 0,
+  }
 }
 
 function _aggregateBySetup(rows: HLScorecardRow[]): StrategyRow[] {
@@ -88,6 +99,12 @@ function _aggregateBySetup(rows: HLScorecardRow[]): StrategyRow[] {
       acc.risk_w += row.avg_risk_pct * row.count
       acc.sharpe_w += row.sharpe * row.count
       acc.weight += row.count
+      // pair gross vs net only where net exists, so fee_R compares the same rows
+      if (row.avg_net_realized_R != null) {
+        acc.net_w += row.count
+        acc.net_R_w += row.avg_net_realized_R * row.count
+        acc.gross_over_net_R_w += row.avg_realized_R * row.count
+      }
     }
     map.set(row.setup_id, acc)
   }
@@ -105,6 +122,7 @@ function _aggregateBySetup(rows: HLScorecardRow[]): StrategyRow[] {
       return_pct: a.equity_R * 100,
       sharpe: a.weight > 0 ? a.sharpe_w / a.weight : 0,
       maxdd: a.maxdd,
+      fee_R: a.net_w > 0 ? (a.gross_over_net_R_w - a.net_R_w) / a.net_w : null,
     }
   })
 }
@@ -216,6 +234,11 @@ export function StrategyLeaderboardPanel({
             {data.total_trades} trades · {data.variant}
           </span>
         )}
+        {/* A4 — the Equity/Return/Sharpe columns are a gross-R series; label it so no
+            number reads as net when it isn't. Fee R is the net-of-fee drag column. */}
+        <span className="block text-[10px] text-[var(--color-text-faint)]">
+          R columns are gross · net-of-fee drag →
+        </span>
         <div className="mt-1 flex flex-wrap gap-1" role="group" aria-label="Regime filter">
           {[_ALL, ...regimes].map((rg) => (
             <button
@@ -274,6 +297,9 @@ export function StrategyLeaderboardPanel({
                 <th className="px-2 py-2 text-right">
                   <_SortBtn label="MaxDD" col="maxdd" />
                 </th>
+                <th className="px-2 py-2 text-right text-[10px] uppercase tracking-[0.18em] text-[var(--color-text-faint)]">
+                  Fee R
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -313,6 +339,9 @@ export function StrategyLeaderboardPanel({
                     </td>
                     <td className={`px-2 py-2 text-right font-mono ${_TONE_CLASS[maxddTone]}`}>
                       {row.maxdd.toFixed(2)}R
+                    </td>
+                    <td className="px-2 py-2 text-right font-mono text-[var(--color-text-faint)]">
+                      {row.fee_R == null ? 'n/a' : `−${Math.abs(row.fee_R).toFixed(3)}R`}
                     </td>
                   </tr>
                 )

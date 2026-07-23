@@ -28,6 +28,7 @@ def _closed(
     setup_id: str | None = "trend_continuation",
     regime: str | None = "TRENDING",
     realized_R: float = 1.0,
+    net_realized_R: float | None = None,
     mae_R: float = -0.5,
     mfe_R: float = 1.5,
     exit_ts_ms: int = 1_000,
@@ -50,6 +51,7 @@ def _closed(
         risk_pct=risk_pct,
         r_unit=500.0,
         realized_R=realized_R,
+        net_realized_R=net_realized_R,
         mae_R=mae_R,
         mfe_R=mfe_R,
         exit_reason=exit_reason,
@@ -389,6 +391,40 @@ def test_scorecard_rows_excludes_short_reversal_churn(journal_db: DatabaseManage
 
 def test_scorecard_rows_empty(journal_db: DatabaseManager) -> None:
     assert journal_repo.get_scorecard_rows(journal_db) == []
+
+
+# --- scorecard rows: net-of-fee AVG (A4 — None-preserving) --------------------
+
+
+def test_scorecard_rows_avg_net_realized_R_all_net(journal_db: DatabaseManager) -> None:
+    """avg_net_realized_R = AVG(net_realized_R) over rows that carry a net value."""
+    journal_repo.insert_journal_entry(journal_db, _closed("a", realized_R=1.0, net_realized_R=0.8))
+    journal_repo.insert_journal_entry(journal_db, _closed("b", realized_R=2.0, net_realized_R=1.6))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    row = rows[0]
+    assert row["avg_realized_R"] == pytest.approx(1.5)  # gross unchanged
+    assert row["avg_net_realized_R"] == pytest.approx(1.2)
+
+
+def test_scorecard_rows_avg_net_realized_R_mixed_skips_null(journal_db: DatabaseManager) -> None:
+    """AVG(net_realized_R) skips NULL rows (SQL AVG semantics) — net is live-only."""
+    journal_repo.insert_journal_entry(journal_db, _closed("net", realized_R=1.0, net_realized_R=0.8))
+    journal_repo.insert_journal_entry(journal_db, _closed("nonet", realized_R=1.0, net_realized_R=None))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    row = rows[0]
+    assert row["count"] == 2  # count spans all rows
+    assert row["avg_net_realized_R"] == pytest.approx(0.8)  # only the one net row
+
+
+def test_scorecard_rows_avg_net_realized_R_all_null_is_none(journal_db: DatabaseManager) -> None:
+    """A group with zero net rows returns None (never coalesced to 0.0)."""
+    journal_repo.insert_journal_entry(journal_db, _closed("a", realized_R=1.0, net_realized_R=None))
+    journal_repo.insert_journal_entry(journal_db, _closed("b", realized_R=2.0, net_realized_R=None))
+    journal_db.commit()
+    rows = journal_repo.get_scorecard_rows(journal_db)
+    assert rows[0]["avg_net_realized_R"] is None
 
 
 # --- ordered R series per (setup_id, regime) (M2.1) ---------------------------
