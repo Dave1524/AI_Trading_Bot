@@ -1,4 +1,4 @@
-# PolyScalper AI
+# Hyperliquid AI Trader
 
 An autonomous, multi-agent crypto trading system. A pipeline of cooperating agents ingests
 live market data, produces trading signals, enforces risk, and executes orders on a 1-second
