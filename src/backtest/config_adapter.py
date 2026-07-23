@@ -209,6 +209,7 @@ SAME_AS_LIVE = "SAME_AS_LIVE"
 #: harness honours it, overrides it through a named overlay, or cannot honour it at
 #: all (``_PROCESS_ONLY_KEYS`` in ``config.hl_runtime_defaults``).
 RESEARCH_KEY_DISPOSITIONS: dict[str, str] = {
+    "abrupte_vp_confluence": SAME_AS_LIVE,
     "adx_range_max": SAME_AS_LIVE,
     "adx_trend_min": SAME_AS_LIVE,
     "atr_window": SAME_AS_LIVE,
@@ -257,6 +258,7 @@ RESEARCH_KEY_DISPOSITIONS: dict[str, str] = {
     "no_trade_zone_short_min": SAME_AS_LIVE,
     "onderbreking_impulse_candles": SAME_AS_LIVE,
     "onderbreking_interrupt_candles": SAME_AS_LIVE,
+    "onderbreking_vp_confluence": SAME_AS_LIVE,
     "order_intent": SAME_AS_LIVE,
     "range_reversion_imbalance_min": SAME_AS_LIVE,
     "range_reversion_long_max": SAME_AS_LIVE,
@@ -286,11 +288,14 @@ RESEARCH_KEY_DISPOSITIONS: dict[str, str] = {
     "v_reversal_descent_candles": SAME_AS_LIVE,
     "v_reversal_impulse_candles": SAME_AS_LIVE,
     "v_reversal_stop_buffer_bps": SAME_AS_LIVE,
+    "v_reversal_vp_confluence": SAME_AS_LIVE,
     "vol_atr_percentile": SAME_AS_LIVE,
     "vol_cap_bps": SAME_AS_LIVE,
     "vol_lockout_atr_bps": SAME_AS_LIVE,
     "vol_rel_spike_mult": SAME_AS_LIVE,
     "volatile_regime_mode": "optional_vetoes_off",
+    "vp_confluence_band_floor_bps": SAME_AS_LIVE,
+    "vp_confluence_band_k": SAME_AS_LIVE,
     "z_threshold": SAME_AS_LIVE,
 }
 

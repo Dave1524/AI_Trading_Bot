@@ -47,6 +47,7 @@ from strategy.meta import StrategyMeta
 from strategy.regime_classifier import REGIME_TRENDING
 from strategy.regimes import RegimeFilter
 from strategy.registry import register
+from strategy.vp_confluence import ARM_HVN, passes_vp_confluence
 
 SETUP_ID = "hl_onderbreking"
 
@@ -93,6 +94,12 @@ class OnderbrekingStrategy(BaseStrategy):
         self._closes: deque[float] = deque(maxlen=maxlen)
         # ADX threshold inherited from RegimeFilter config (reuse same key)
         self._adx_trend_min: float = float(config.get("adx_trend_min", 25.0))
+        # VP confluence (flag-off): the interruption extreme should bounce off an HVN
+        # shelf — the "structural S/R confluence (key levels beyond EMA)" gap. Fail-open
+        # when the shelf is absent. See strategy/vp_confluence.py.
+        self._vp_confluence_enabled: bool = bool(config.get("onderbreking_vp_confluence", False))
+        self._vp_band_floor_bps: float = float(config.get("vp_confluence_band_floor_bps", 20.0))
+        self._vp_band_k: float = float(config.get("vp_confluence_band_k", 0.25))
 
     def on_bar(self, features: dict) -> Signal | None:
         """Evaluate one snapshot; return a LONG/SHORT Onderbreking signal or None.
@@ -176,6 +183,17 @@ class OnderbrekingStrategy(BaseStrategy):
                 imbalance_f = float(imbalance)
             except (TypeError, ValueError):
                 return None
+
+        # VP structural confluence (flag-off default) — "structural S/R confluence
+        # beyond EMA": the interruption extreme should bounce off an HVN shelf.
+        # Suppress when a shelf is present but the extreme is not at it; fail-open
+        # when absent.
+        if not passes_vp_confluence(
+            features, side, interrupt_extreme,
+            arm=ARM_HVN, enabled=self._vp_confluence_enabled,
+            floor_bps=self._vp_band_floor_bps, k=self._vp_band_k,
+        ):
+            return None
 
         # 6. Build enriched Signal.
         # stop_px: just beyond the interruption extreme.

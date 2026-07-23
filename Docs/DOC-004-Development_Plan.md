@@ -2197,6 +2197,162 @@ passed / 0 failed, clean tree. SOLID audit: no SDK leaks introduced, no venue sw
 `kelly_estimation_enabled: false` — zero behavior change until a future brief runs the
 `scripts/run_backtest.py` A/B and flips it on.
 
+### [2026-07-21] — Volume-profile structural range levels (POC / value area / volume nodes)
+- Spec: Notion "[Feature] Volume-Profile Structural Range Levels" (Task Inbox, Dev Order 340)
+- Track: HL
+- Files modified: `src/features/registry.py`, `src/features/online.py`, `src/features/range_levels.py`, `src/research/feature_builder.py`, `tests/unit/test_hl_features.py`, `tests/unit/test_hl_research_feature_parity.py`
+- Files created: `src/features/volume_profile.py`, `tests/unit/test_volume_profile.py`
+- New interfaces: `features.volume_profile.VolumeProfileLevels` / `RollingVolumeProfile` / `vp_feature_values()` / `VP_FEATURE_KEYS`; 7 new `vp_*` snapshot keys
+- Tests added: `test_volume_profile.py` (23), plus 5 engine tests in `test_hl_features.py` and `vp_poc` added to the parity non-null guard
+
+The shipped "5 levels" (`range_high/low/mid/key_upper/key_lower`) are mechanical quartiles — an
+explicitly-flagged interim placeholder. A quartile boundary has no relationship to where trading
+actually concentrated, so it can sit in dead air. This adds the volume-weighted replacement the
+`range_levels.py` docstring already promised: Point of Control, Value Area High/Low, and the price
+levels where volume thinned (LVN) or spiked (HVN).
+
+**Additive, not a swap (the locked design decision).** The spec left replace-vs-supplement open.
+Replacing `range_key_upper`/`range_key_lower` would change the semantics of a value already consumed
+by `exits/stop_engine.py`, `exits/target_planner.py`, `pre_trade/context.py` and
+`strategy/plugins/hl_range_reversion.py` — a live-book behavior change that the promotion gate
+forbids shipping unvalidated, and which CANNOT be validated yet (the Track-A archive carries
+L2-book + asset-context only, no per-bar volume). So `vp_*` ships alongside `range_*` with zero
+consumer edits; the live book is byte-identical. Wiring a consumer is a separate brief, blocked on
+the volume backfill.
+
+**Method.** Each bar spreads its volume UNIFORMLY across the bins its `[low, high]` covers (50 bins
+over the window span) — at 1m a bar routinely spans several bins, so assigning full volume to a
+single point price manufactures spurious POC spikes. POC = centre of the heaviest bin; the value
+area expands from the POC toward the heavier neighbour until it holds 70% of window volume; nodes
+are classified by z-score against the per-bin volume distribution (the spec explicitly preferred a
+statistically-grounded thinning approach over a local-extremum heuristic). All tie-breaks are
+deterministic (nearest-to-window-mid, then lowest index; value-area ties extend upward) because
+live≡research parity depends on it.
+
+**Two contract pins.** (1) Levels are computed from the window BEFORE the current bar is appended,
+mirroring `RollingRangeLevels` — a parametrized cross-family test asserts both admit a spike bar on
+the SAME call, so the two families can never drift a bar apart. (2) `vp_feature_values()` is the
+single owner of the levels→key mapping, called by the live engine (1m + HTF) and the research
+builder alike; the range family spells its mapping out in three places, and duplicating that for a
+family whose whole contract is engine≡builder equality would invite exactly the train-serve skew
+`test_hl_research_feature_parity.py` exists to catch. `vp_poc` was added to that test's non-null
+tuple so the new keys cannot pass parity vacuously as `None == None`.
+
+**Verification.** `make test-hl` 4388 passed / 1 skipped, `make lint` clean. `make typecheck`
+skipped (Python-only diff). Backtest harness gate skipped — no `src/strategy/` file touched, so no
+strategy's edge changed; confirmed by `git diff --stat`. SOLID audit: no SDK leaks introduced, no
+venue switches, no `contracts/` import in HL code, research isolation intact. Known limitation
+recorded as Snag #65 (LVN rarely fires on a realistic spiky profile).
+
+### [2026-07-21] — Volume-profile LVN threshold: the thin arm was dead by construction (Snag #65)
+- Spec: follow-up to the volume-profile entry above; closes Snag #65
+- Track: HL
+- Files modified: `src/features/volume_profile.py`, `src/features/online.py`, `src/research/feature_builder.py`, `tests/unit/test_volume_profile.py`
+- Files created: none
+- New interfaces: `HVN_Z_DEFAULT` / `LVN_POC_FRACTION_DEFAULT` replace `NODE_Z_DEFAULT`; ctor knob `node_z` → `hvn_z` + `lvn_poc_fraction` (engine/builder: `vp_node_z` → `vp_hvn_z` + `vp_lvn_poc_fraction`)
+- Tests added: `test_lvn_fires_on_a_spiky_profile` (regression), `test_lvn_poc_fraction_threshold_is_honoured`; `test_nodes_are_side_correct_relative_to_poc` strengthened to require all four nodes non-None
+
+The node classifier shipped with `vol <= mean - node_z*std` as the thin test. That reads as the
+mirror of the thick test, but bin volume is **non-negative and right-skewed**: on any spiky profile
+`std` exceeds `mean`, the threshold goes negative, and no bin can clear it. The thin arm was dead on
+exactly the profiles it exists to describe — hand-computed on the reported fixture, mean 360.4 /
+std 1025.3 gives a threshold of **-664.9** against a variable whose floor is 0, while the thick arm
+(threshold 1385.7) selected six bins normally.
+
+**Fix: let the statistic match the variable's support.** Volume is bounded below by zero and
+unbounded above, so the two directions are genuinely not symmetric and forcing one statistic onto
+both was the error:
+
+- **HVN** (unbounded direction) keeps the z-score, `vol >= mean + hvn_z*std`. "Unusually thick" is
+  exactly what a standard deviation measures, and nothing was wrong with this arm.
+- **LVN** (bounded direction) is measured relative to the POC, `vol <= lvn_poc_fraction * poc_volume`
+  (default 0.30). Scale-free, never degenerate, and it is the standard market-profile definition of
+  a low-volume node.
+
+Two alternatives were computed and rejected on the fixtures rather than on taste: a fixed low
+**percentile** picks the plateau instead of the gap when fewer than `p` of bins are empty (the 20th
+percentile of the gap fixture is 400, not 0, so it would report a busy bin as thin); a **median/MAD**
+rule dies the opposite way, since MAD is 0 whenever more than half the bins share a value, and on the
+reported spiky profile the median IS the near-empty background so nothing sits below it.
+
+The knob was renamed rather than reused: one name (`node_z`) governing two different statistics
+invites exactly the "just widen it" reflex that makes this bug worse, since raising a z-score makes
+the thin arm **more** dead. `hvn_z` and `lvn_poc_fraction` tighten in opposite directions and now say
+so in their names, docstrings, and a dedicated test.
+
+**Verification.** `make test-hl` 4390 passed / 1 skipped, `make lint` clean, `make preflight` 6
+passed / 0 failed. Still additive: no consumer reads `vp_*`, no `src/strategy/` file touched, live
+book byte-identical.
+
+### [2026-07-22] — Volume-profile perf regression fix + POC tie-break robustness (CI red on PR #66)
+- Spec: follow-up to the volume-profile entries above; fixes `make test` CI failure on PR #66
+- Track: HL
+- Files modified: `src/features/volume_profile.py`, `Docs/DOC-004`, `Docs/DOC-009`
+- Files created: none
+- New interfaces: none (internal — `_bin_volumes` rewrite, `_poc_index` tolerance, new `_TIE_REL_TOL`)
+- Tests added: none new; the existing `test_volume_profile.py` node/determinism tests are what caught the FP regression
+
+`test_hl_features.py::test_performance` went red on CI (18.29 ms/event vs a 10 ms budget). Root cause:
+`RollingVolumeProfile` recomputes the histogram from scratch each bar (`O(window x bins)`), and the
+perf fixture's constant-price bars each span the full window (all 50 bins) — the documented worst
+case. It passed locally only because this dev box is ~9x faster than the hosted runner, so the
+`make test-hl` `/finish` gate's green was machine-luck, not headroom.
+
+**Fix 1 — cost, not budget.** A difference array marks each bar's interior full-bin run once and
+resolves every run with a single O(bins) prefix sum, so `_bin_volumes` drops from `O(window x bins)`
+to `O(window + bins)`: 2.0 ms → 0.19 ms/event worst case (10.5x), still pure-Python. The perf budget
+was left untouched — loosening a guard to absorb added cost is the reflex to avoid.
+
+**Fix 2 — the optimization exposed a latent FP fragility.** The prefix sum reorders float additions,
+so two mathematically-equal bins (both 1400) differed by 1.4e-11; `_poc_index`'s raw `max` then picked
+the wrong bin (20 instead of the nearest-mid 21), a real correctness regression the node tests caught.
+POC now treats bins within `_TIE_REL_TOL` (1e-9 relative) of the peak as tied and lets the
+deterministic nearest-mid rule decide — same philosophy as `_FLAT_PROFILE_REL_TOL`. Verified the fixed
+POC (98.6 = bin 21) matches the pre-optimization answer, so the tie-break produces the CORRECT result,
+not merely a different one.
+
+**Verification.** `make test` (CI's gate: unit + integration) 4506 passed / 1 skipped, `make test-hl`
+4390 passed / 1 skipped, `make lint` clean. Still additive: no consumer reads `vp_*`, live book
+byte-identical.
+
+### [2026-07-22] — VP structural confluence wired into the Tier-1 APA plugins (flag-off)
+- Spec: follow-up to the volume-profile entries above; first *consumers* of the `vp_*` keys
+- Track: HL
+- Files created: `src/strategy/vp_confluence.py`, `tests/unit/test_vp_confluence.py`, `tests/unit/test_apa_vp_confluence.py`
+- Files modified: `src/strategy/plugins/{v_reversal,abrupte_ontsnapping,onderbreking}.py`, `src/strategy/hl_default_strategy_config.py`, `src/backtest/config_adapter.py`
+- New interfaces: `strategy.vp_confluence` — `passes_vp_confluence()` / `required_node_px()` / `confluence_band_bps()` / `level_confluent()` / `ARM_HVN` / `ARM_LVN`; 5 flag-off config knobs (`{v_reversal,abrupte,onderbreking}_vp_confluence`, `vp_confluence_band_floor_bps`, `vp_confluence_band_k`)
+- Tests added: `test_vp_confluence.py` (23), `test_apa_vp_confluence.py` (14)
+
+The three APA plugins each documented a "structural level / clean void / volume profile at the retest
+level" gap left "for a later feature" — that feature is `volume_profile.py`, shipped in the entries
+above. This wires it in. Each plugin gates its structural invalidation level against a volume node:
+`v_reversal` → the V-trough must sit at an **LVN "void"** (DoopieCash confirmation #2); `abrupte_ontsnapping`
+→ the broken level must be an **HVN shelf** ("volume profile at the retest level"); `onderbreking` → the
+interruption extreme must bounce off an **HVN shelf** ("S/R confluence beyond EMA"). A single pure gate
+(`passes_vp_confluence`) owns the logic; the plugins differ only by `arm` and their level variable.
+
+**Why now, and why flag-off.** All three plugins are dormant on net-negative gate reads (abrupte /
+onderbreking PRUNED 2026-06-23; v_reversal PARKED 2026-07-16) — net-negative is consistent with too many
+low-quality entries that never clear fees, and structural-volume confluence is exactly the "trade less,
+trade better" filter they lacked. The gate ships **flag-off** (`*_vp_confluence=False`), so the default
+path is byte-identical to today and the live book is untouched; turning a flag on is the A/B lever to
+test on the backtest harness whether the filter flips a plugin net-positive before any re-enable.
+
+**Two load-bearing design choices.** (1) **Tightening-only, fail-open.** The gate can only REMOVE a
+signal that would otherwise fire (a confirmation filter, never a trigger), and an ABSENT node never
+vetoes — the LVN "void" arm is `None` on most profiles by construction (Snag #65), so a confirmation
+that vetoed on absence would silently disable the very strategy it was meant to sharpen. Only a node
+that is present AND too far from the level suppresses. (2) **ATR-scaled band.** The confluence tolerance
+is `max(floor, k × atr_pct)`, mirroring the abrupte retest band, so it widens correctly at 1d — a fixed
+bps band would veto every daily signal.
+
+**Parity.** The 5 knobs are ruled `SAME_AS_LIVE` in `config_adapter.RESEARCH_KEY_DISPOSITIONS` (the
+harness must read them identically to A/B the gate); the parity guard `test_backtest_config_parity`
+caught the incomplete change and forced the ruling.
+
+**Verification.** `make test-hl` 4427 passed / 1 skipped, `make lint` clean. Flag-off ⇒ live book
+byte-identical (proven by the `flag_off_fires_byte_identical` test per plugin).
+
 ### [2026-07-23] — A1: Charge honest costs in paper fills (Net-Edge Reset Phase A, Notion story 251)
 - Spec: N/A (Notion feature "Net-Edge Reset", Phase A story 251)
 - Files modified: src/exits/target_planner.py, src/agents/hl_executor_agent.py, src/backtest/config_adapter.py, src/backtest/pipeline_backtester.py
