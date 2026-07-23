@@ -38,6 +38,11 @@ from exits.chandelier import chandelier_level
 from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.shadow_exit import ShadowBookkeeper, ShadowOutcome
 from exits.stop_styles import STOP_STYLE_RATCHET
+from exits.target_planner import (
+    FIXED_IMPACT_BPS_PER_LEG,
+    HONEST_SLIPPAGE_BPS_PER_LEG,
+    TAKER_FEE_BPS_PER_LEG,
+)
 from exits.trade_journal import ClosedTrade, TradeJournal
 from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
@@ -231,6 +236,10 @@ class HLExecutorAgent(BaseAgent):
         # PnL. The session drawdown guard reads NET equity — on 2026-07-02 the
         # gross-only guard let ~$81 of fees bleed past the 2% pause threshold.
         self._session_fees_usd: float = 0.0
+        # A1: honest slippage is a real cost too — the drawdown guard must see it,
+        # else it undercounts cost by the slippage (the same class of gap the
+        # gross-only fee guard had on 2026-07-02).
+        self._session_slippage_usd: float = 0.0
         self._pause_warned_day: str | None = None
         # SPEC-009 S8/S9 protective-exit timings.
         self._stop_verify_timeout_sec = float(
@@ -845,7 +854,9 @@ class HLExecutorAgent(BaseAgent):
             trade_id = f"hl_{sym}_{time.time_ns()}"
             pos.trade_id = trade_id
             self._open_journal_entry(trade_id, signal, fill_px)
-            slippage_bps = float(getattr(paper_result, "slippage_bps", 0.0) or 0.0)
+            # Honest modeled slippage — NOT the sweep's zero (the synthetic paper
+            # book is infinite-depth at mid, so its slippage is always 0). A1.
+            slippage_bps = self._paper_slippage_bps(features)
             self._write_trade_log(
                 trade_id, signal, paper_result, slippage_bps, pos, pre_ctx, pre_trade_score
             )
@@ -1613,11 +1624,32 @@ class HLExecutorAgent(BaseAgent):
         return (pos.entry_px - exit_px) * size
 
     def _paper_fee_usd(self, size: float, px: float, leg: str) -> float:
-        """Config-backed estimated paper fee for one fill leg."""
+        """Config-backed estimated paper fee for one fill leg. The fallback is the
+        ONE owner (TAKER_FEE_BPS_PER_LEG) — never a bare literal — so live paper and
+        the backtest harness cannot price a fill's fee differently."""
         cfg = self.config.hyperliquid.target_planner_config()
         key = "taker_fee_entry_bps" if leg == "entry" else "taker_fee_exit_bps"
-        fee_bps = float(cfg.get(key, 2.5) or 0.0)
+        fee_bps = float(cfg.get(key, TAKER_FEE_BPS_PER_LEG) or 0.0)
         return abs(size * px) * fee_bps / 10_000.0
+
+    @staticmethod
+    def _paper_slippage_bps(features: dict) -> float:
+        """Honest per-leg slippage (bps). Half the live L2 spread (+ fixed impact)
+        when a ``spread_bps`` feature is present, else the shared honest default
+        (HONEST_SLIPPAGE_BPS_PER_LEG). Never zero — the old infinite-depth-at-mid
+        book charged nothing, which is what made paper look ~2.4× too cheap."""
+        spread = features.get("spread_bps") if isinstance(features, dict) else None
+        try:
+            spread_val = float(spread) if spread is not None else 0.0
+        except (TypeError, ValueError):
+            spread_val = 0.0
+        if spread_val > 0.0:
+            return spread_val / 2.0 + FIXED_IMPACT_BPS_PER_LEG
+        return HONEST_SLIPPAGE_BPS_PER_LEG
+
+    def _paper_slippage_usd(self, size: float, px: float, features: dict) -> float:
+        """Estimated slippage cost (USD) for one fill leg."""
+        return abs(size * px) * self._paper_slippage_bps(features) / 10_000.0
 
     def _paper_close_accounting(self, trade_id: str, exit_px: float) -> dict[str, str]:
         """Build estimated paper accounting fields compatible with live exchange rows."""
@@ -1631,11 +1663,19 @@ class HLExecutorAgent(BaseAgent):
         entry_fee = float(data.get("fee_usd") or 0.0)
         exit_fee = self._paper_fee_usd(size, exit_px, "exit")
         fee = entry_fee + exit_fee
+        # Honest slippage on both legs (A1): entry leg from the bps recorded at open,
+        # exit leg re-modeled from the current feature snapshot (fail-safe → default).
+        entry_slip_bps = float(data.get("slippage_bps") or 0.0)
+        entry_slip = abs(size * entry_px) * entry_slip_bps / 10_000.0
+        exit_feats = self._read_features_for_slippage(str(data.get("symbol") or ""))
+        exit_slip = self._paper_slippage_usd(size, exit_px, exit_feats)
+        slippage = entry_slip + exit_slip
         funding = self._paper_funding_usd(data, size, entry_px, side_raw)
-        net = gross - fee + funding
+        net = gross - fee - slippage + funding
         return {
             "gross_pnl_usd": str(gross),
             "fee_usd": str(fee),
+            "slippage_usd": str(slippage),
             "builder_fee_usd": "0",
             "funding_usd": str(funding),
             "net_pnl_usd": str(net),
@@ -1644,6 +1684,16 @@ class HLExecutorAgent(BaseAgent):
             "fee_token": "USDC",
             "liquidity_role": "taker",
         }
+
+    def _read_features_for_slippage(self, symbol: str) -> dict:
+        """Latest feature snapshot for exit-leg slippage; fail-safe → {} (default slip)."""
+        if not symbol:
+            return {}
+        try:
+            raw = self.redis_ops.string_get(hl_features(symbol))
+            return json.loads(raw) if raw else {}
+        except Exception:
+            return {}
 
     def _paper_funding_usd(
         self, trade_data: dict, size: float, entry_px: float, side_raw: str
@@ -1802,6 +1852,7 @@ class HLExecutorAgent(BaseAgent):
             # terminal close — same cadence as realized PnL, so the session
             # drawdown guard sees NET equity.
             self._session_fees_usd += float(accounting.get("fee_usd", 0.0) or 0.0)
+            self._session_slippage_usd += float(accounting.get("slippage_usd", 0.0) or 0.0)
             self.redis_ops.hash_set(
                 hl_trade_log(trade_id),
                 {
@@ -1874,6 +1925,9 @@ class HLExecutorAgent(BaseAgent):
             )
             if n_exits != 1:
                 closed = dataclasses.replace(closed, n_exits=n_exits)
+            net_fields = self._journal_net_fields(trade_id, closed)
+            if net_fields:
+                closed = dataclasses.replace(closed, **net_fields)
             if self._db is not None:
                 journal_repo.insert_journal_entry(self._db, closed)
                 self._db.commit()
@@ -1881,6 +1935,36 @@ class HLExecutorAgent(BaseAgent):
             logger.error(
                 "[hl_executor] Failed to close journal entry for %s", symbol, exc_info=True
             )
+
+    def _journal_net_fields(self, trade_id: str, closed: ClosedTrade) -> dict:
+        """A2 (Net-Edge Reset story 252): honest net accounting for a LIVE journal
+        row, reusing A1's ``_paper_close_accounting`` as the single cost owner.
+
+        The trade-log hash keeps the FULL size and the journal closes at the VWAP
+        exit, so a constant per-leg bps makes the owner's whole-trade fee already
+        equal Σ per-leg ladder fees (no double charge). Net PnL is normalized into R
+        with the journal's own ``r_unit``. Fail-safe: any error returns ``{}`` and
+        the row stays gross-only rather than crashing the close. The backtest and
+        shadow-trail paths never call this.
+        """
+        try:
+            accounting = self._paper_close_accounting(trade_id, closed.exit_px)
+            data = self.redis_ops.hash_get(hl_trade_log(trade_id)) or {}
+            size = float(data.get("size") or 0.0)
+            net_pnl = float(accounting.get("net_pnl_usd") or 0.0)
+            denom = closed.r_unit * size
+            return {
+                "fee_usd": float(accounting.get("fee_usd") or 0.0),
+                "funding_usd": float(accounting.get("funding_usd") or 0.0),
+                "net_pnl_usd": net_pnl,
+                "net_realized_R": (net_pnl / denom) if denom > 0 else None,
+                "accounting_source": accounting.get("accounting_source") or "estimated",
+            }
+        except Exception:
+            logger.warning(
+                "[hl_executor] journal net accounting failed for %s", trade_id, exc_info=True
+            )
+            return {}
 
     def _sample_open_trades(self) -> None:
         """Update MAE/MFE for every open trade once per cycle using the latest mark."""
@@ -2145,11 +2229,12 @@ class HLExecutorAgent(BaseAgent):
         return total
 
     def _session_equity(self) -> float:
-        """Current session equity (USD) = realized + unrealized PnL - trade fees."""
+        """Current session equity (USD) = realized + unrealized PnL - fees - slippage."""
         return (
             self._realized_pnl_usd
             + self._session_unrealized_pnl()
             - self._session_fees_usd
+            - self._session_slippage_usd
         )
 
     def _seconds_to_trading_midnight(self) -> int:

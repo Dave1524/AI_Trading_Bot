@@ -251,11 +251,16 @@ HYPOTHESIS_OUTCOMES_INDEXES = [
 # ``r_distance <= 0``, the same edge case documented on ``net_realized_R`` below —
 # see B8 in the PR-25 slice-2 brief: when ``r_distance <= 0`` forces
 # ``net_realized_R = 0.0``, ``net_pnl_usd`` may still be genuinely nonzero, and
-# that is the one place the two net columns are expected to disagree). Backtest
-# rows only (``variant`` starting ``bt_``); live/shadow rows leave this NULL — the
-# live executor journal path never populates it. NOTE: ``hl_fills.net_pnl_usd`` is
-# a DIFFERENT column on a DIFFERENT table (live fills, HL_FILLS_TABLE below) —
-# do not conflate the two.
+# that is the one place the two net columns are expected to disagree). The backtest
+# harness (``variant`` starting ``bt_``) writes these from full replay accounting;
+# A2 (Net-Edge Reset story 252) ALSO populates them for LIVE paper closes from
+# ``_paper_close_accounting`` (fee+slippage+funding), alongside ``fee_usd`` /
+# ``funding_usd`` and an ``accounting_source`` provenance flag ("estimated" for
+# paper + backfill, "exchange" once real fills land). Only ``shadow_trail`` rows
+# stay NULL — they are the counterfactual arm. Promotion stays run-scoped
+# (``run_metrics.load_completed_run_metrics``) so live rows never leak into a gate.
+# NOTE: ``hl_fills.net_pnl_usd`` is a DIFFERENT column on a DIFFERENT table (live
+# fills, HL_FILLS_TABLE below) — do not conflate the two.
 HL_TRADE_JOURNAL_TABLE = """
 CREATE TABLE IF NOT EXISTS hl_trade_journal (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -273,6 +278,9 @@ CREATE TABLE IF NOT EXISTS hl_trade_journal (
     realized_R        REAL NOT NULL,
     net_realized_R    REAL,
     net_pnl_usd       REAL,
+    fee_usd           REAL,
+    funding_usd       REAL,
+    accounting_source TEXT,
     mae_R             REAL NOT NULL,
     mfe_R             REAL NOT NULL,
     exit_reason       TEXT NOT NULL,
@@ -314,6 +322,10 @@ HL_JOURNAL_MIGRATIONS: list[tuple[str, str]] = [
     ("net_realized_R", "ALTER TABLE hl_trade_journal ADD COLUMN net_realized_R REAL"),
     ("run_id", "ALTER TABLE hl_trade_journal ADD COLUMN run_id TEXT"),
     ("net_pnl_usd", "ALTER TABLE hl_trade_journal ADD COLUMN net_pnl_usd REAL"),
+    # A2 (Net-Edge Reset story 252): whole-trade estimated fee/funding + provenance.
+    ("fee_usd", "ALTER TABLE hl_trade_journal ADD COLUMN fee_usd REAL"),
+    ("funding_usd", "ALTER TABLE hl_trade_journal ADD COLUMN funding_usd REAL"),
+    ("accounting_source", "ALTER TABLE hl_trade_journal ADD COLUMN accounting_source TEXT"),
 ]
 
 ALL_TABLES = [

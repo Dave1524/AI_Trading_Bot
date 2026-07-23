@@ -70,9 +70,9 @@ def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
         INSERT OR IGNORE INTO hl_trade_journal
             (trade_id, symbol, side, entry_px, exit_px, entry_ts_ms, exit_ts_ms,
              time_in_trade_sec, capital_usd, risk_pct, r_unit, realized_R, net_realized_R,
-             net_pnl_usd, mae_R, mfe_R,
+             net_pnl_usd, fee_usd, funding_usd, accounting_source, mae_R, mfe_R,
              exit_reason, regime, setup_id, variant, run_id, n_exits, intervened, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             trade.trade_id,
@@ -89,6 +89,9 @@ def insert_journal_entry(db: DatabaseManager, trade: ClosedTrade) -> None:
             trade.realized_R,
             trade.net_realized_R,
             trade.net_pnl_usd,
+            trade.fee_usd,
+            trade.funding_usd,
+            trade.accounting_source,
             trade.mae_R,
             trade.mfe_R,
             trade.exit_reason,

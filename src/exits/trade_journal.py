@@ -96,13 +96,20 @@ class ClosedTrade:
     # Replay-only provenance. Live/shadow journal rows deliberately leave this
     # unset; promotion may only consume a concrete backtest run.
     run_id: str | None = None
-    # Backtest-only (HL PR-25 slice 2 / P3): the dollar-space ancestor of
-    # ``net_realized_R`` — the un-normalized ``net`` already computed at close,
-    # written directly (never re-derived from the ratio, which blows up when
-    # ``r_distance <= 0``). Live/shadow journal rows deliberately leave this
-    # unset (NULL). Do not confuse with ``hl_fills.net_pnl_usd`` (live fills,
-    # a different table).
+    # Dollar-space ancestor of ``net_realized_R`` — the un-normalized ``net``
+    # already computed at close, written directly (never re-derived from the ratio,
+    # which blows up when ``r_distance <= 0``). The backtest harness sets it from
+    # complete dollar accounting; A2 (Net-Edge Reset) also populates it for LIVE
+    # paper closes from ``_paper_close_accounting`` (fee + slippage + funding).
+    # Do not confuse with ``hl_fills.net_pnl_usd`` (live fills, a different table).
     net_pnl_usd: float | None = None
+    # A2 (Net-Edge Reset story 252): whole-trade estimated fee and funding in USD,
+    # and the provenance of the net accounting ("estimated" for paper closes and
+    # the historical backfill; "exchange" once real fills land). Backtest and
+    # shadow rows leave these NULL — only the live paper close path fills them.
+    fee_usd: float | None = None
+    funding_usd: float | None = None
+    accounting_source: str | None = None
 
 
 def _excursion(side: Side, entry_px: float, mark_px: float) -> float:

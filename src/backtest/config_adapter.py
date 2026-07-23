@@ -35,11 +35,14 @@ from typing import Any, Mapping, Sequence
 
 from config.hl_runtime_defaults import build_hl_runtime_defaults, material_runtime_keys
 from config.schema import GlobalConfig
+from exits.target_planner import HONEST_SLIPPAGE_BPS_PER_LEG
 
 # Realised per-leg cost charged on simulated fills. 2.5 fee + 3.5 slippage = the
 # ~12 bps honest round trip CLAUDE.md names as the HL fee floor. The fee side is
-# NOT restated — it resolves from live's taker_fee_entry_bps (see _research_frame).
-_HONEST_SLIPPAGE_BPS_PER_LEG = 3.5
+# NOT restated — it resolves from live's taker_fee_entry_bps (see _research_frame);
+# the slip side is the shared one owner in exits.target_planner, so the paper
+# executor and this harness cannot price a fill's slippage differently.
+_HONEST_SLIPPAGE_BPS_PER_LEG = HONEST_SLIPPAGE_BPS_PER_LEG
 _DEFAULT_CHANDELIER_PERIOD = 3
 # Every OHLC source stamps synthetic uniform timestamps 60_000 ms apart — one base
 # Timeframe.M1 candle per source bar regardless of --interval (yahoo_source /

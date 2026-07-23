@@ -59,7 +59,7 @@ from domain.types import Side
 from exits.chandelier import ChandelierTrail
 from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.stop_engine import StopPlan, compute_stop_plan
-from exits.target_planner import TargetPlan, compute_target_plan
+from exits.target_planner import TAKER_FEE_BPS_PER_LEG, TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from features.online import OnlineFeatureEngine
 from risk.hl_edge_vs_cost import edge_vs_cost_reason
@@ -71,7 +71,10 @@ from storage.database import DatabaseManager
 from strategy.regime_classifier import RegimeClassifier
 
 _BPS = 10_000.0
-_DEFAULT_TAKER_FEE_BPS = 2.5  # per leg (≈ 5 bps round trip), mirrors PaperSim
+# Per leg, resolved from the ONE owner (exits.target_planner) so live paper and
+# this harness cannot price a fill's fee differently. ≈ 5 bps round trip alone;
+# the honest 12 bps floor adds 3.5 slip/leg via the archive/honest preset.
+_DEFAULT_TAKER_FEE_BPS = TAKER_FEE_BPS_PER_LEG  # mirrors PaperSim / the paper executor
 _DEFAULT_SLIPPAGE_BPS = 0.0  # per leg; 0 = back-compat (sim charged no slippage historically)
 # Track-A honest cost: 2.5 fee + 3.5 slip per leg = 12 bps round trip — the live
 # cost floor the as-deployed path pays (brief AC6). The archive preset charges it
