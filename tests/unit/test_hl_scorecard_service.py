@@ -32,6 +32,7 @@ def _closed(
     setup_id: str | None = "trend_continuation",
     regime: str | None = "TRENDING",
     realized_R: float = 1.0,
+    net_realized_R: float | None = None,
     exit_ts_ms: int = 1_000,
     exit_reason: str = "stop_hit",
     time_in_trade_sec: float = 100.0,
@@ -50,6 +51,7 @@ def _closed(
         risk_pct=0.01,
         r_unit=500.0,
         realized_R=realized_R,
+        net_realized_R=net_realized_R,
         mae_R=-0.5,
         mfe_R=1.5,
         exit_reason=exit_reason,
@@ -240,6 +242,25 @@ def test_get_scorecard_null_regime_bucketed_unknown(journal_db: DatabaseManager)
     journal_db.commit()
     resp = scorecard_service.get_scorecard(journal_db)
     assert resp.rows[0].regime == "unknown"
+
+
+def test_get_scorecard_net_realized_R_passthrough(journal_db: DatabaseManager) -> None:
+    """avg_net_realized_R flows through as the AVG over net rows (A4)."""
+    journal_repo.insert_journal_entry(journal_db, _closed("a", realized_R=1.0, net_realized_R=0.8))
+    journal_repo.insert_journal_entry(journal_db, _closed("b", realized_R=2.0, net_realized_R=1.6))
+    journal_db.commit()
+    resp = scorecard_service.get_scorecard(journal_db)
+    assert resp.rows[0].avg_realized_R == pytest.approx(1.5)
+    assert resp.rows[0].avg_net_realized_R == pytest.approx(1.2)
+
+
+def test_get_scorecard_net_none_preserved_not_zero(journal_db: DatabaseManager) -> None:
+    """A setup with no net rows keeps avg_net_realized_R None (never 0.0) → 'net n/a'."""
+    journal_repo.insert_journal_entry(journal_db, _closed("a", realized_R=1.0, net_realized_R=None))
+    journal_repo.insert_journal_entry(journal_db, _closed("b", realized_R=2.0, net_realized_R=None))
+    journal_db.commit()
+    resp = scorecard_service.get_scorecard(journal_db)
+    assert resp.rows[0].avg_net_realized_R is None
 
 
 def test_get_scorecard_query_error_is_empty() -> None:

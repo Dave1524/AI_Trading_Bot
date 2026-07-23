@@ -17,6 +17,9 @@ function _analysis(overrides: Partial<HLDailyAnalysisResponse> = {}): HLDailyAna
     },
     rMultiple: { count: 4, avg: 0.25, min: -1, max: 2, median: 0.3 },
     sharpe: 0.42,
+    rMultipleNet: { count: 4, avg: 0.15, min: -1.1, max: 1.9, median: 0.2 },
+    sharpeNet: 0.31,
+    feeDragR: 0.1,
     avgHoldSec: 120,
     exitReasons: { target_hit: 3, stop_hit: 1 },
     stopBreakdown: { entryStop: 1, timeStop: 0, trailStop: 0, target: 3, reversal: 0, manual: 0, other: 0 },
@@ -42,18 +45,40 @@ describe('DailyAnalysisCard', () => {
     expect(screen.getByText('No analysis yet.')).toBeInTheDocument()
   })
 
-  it('renders the spec headline metrics: win rate, net PnL, avg R', () => {
+  it('leads with net: net PnL, net avg R headline + fee total', () => {
     render(<DailyAnalysisCard data={_analysis()} loading={false} error={null} />)
-    expect(screen.getByText('+$12.50')).toBeInTheDocument()
+    expect(screen.getByText('+$12.50')).toBeInTheDocument() // net PnL
     expect(screen.getByText('75%')).toBeInTheDocument()
-    expect(screen.getByText('+0.250R')).toBeInTheDocument()
+    expect(screen.getByText('Net Avg R')).toBeInTheDocument()
+    expect(screen.getByText('+0.150R')).toBeInTheDocument() // net avg R headline
+    expect(screen.getByText('$2.00')).toBeInTheDocument() // fee total
     expect(screen.getByText('BTC')).toBeInTheDocument()
   })
 
-  it('dashes the R metrics when no journal trades closed that day', () => {
-    const data = _analysis({ rMultiple: { count: 0, avg: 0, min: 0, max: 0, median: 0 } })
+  it('shows the gross number explicitly labeled, never unlabeled', () => {
+    render(<DailyAnalysisCard data={_analysis()} loading={false} error={null} />)
+    expect(screen.getByText(/gross avg R/i)).toBeInTheDocument()
+    expect(screen.getByText('+0.250R')).toBeInTheDocument() // gross value, under a "gross" label
+    expect(screen.getByText(/fee drag/i)).toBeInTheDocument()
+  })
+
+  it('falls back to "net n/a" when a day has no net rows (pre-backfill)', () => {
+    const data = _analysis({ rMultipleNet: null, sharpeNet: null, feeDragR: null })
     render(<DailyAnalysisCard data={data} loading={false} error={null} />)
-    // Avg R and Avg Hold both fall back to an em-dash placeholder.
-    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1)
+    // Net headline degrades to an explicit marker, never a silent gross-as-net.
+    expect(screen.getByText('net n/a')).toBeInTheDocument()
+    // Gross remains visible and labeled.
+    expect(screen.getByText('+0.250R')).toBeInTheDocument()
+  })
+
+  it('dashes the R metrics when no journal trades closed that day', () => {
+    const data = _analysis({
+      rMultiple: { count: 0, avg: 0, min: 0, max: 0, median: 0 },
+      rMultipleNet: { count: 0, avg: 0, min: 0, max: 0, median: 0 },
+      sharpeNet: null,
+    })
+    render(<DailyAnalysisCard data={data} loading={false} error={null} />)
+    expect(screen.getByText('net n/a')).toBeInTheDocument() // Net Avg R
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1) // Net Sharpe / Avg Hold
   })
 })

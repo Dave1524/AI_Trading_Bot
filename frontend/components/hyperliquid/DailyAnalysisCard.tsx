@@ -82,18 +82,49 @@ export function DailyAnalysisCard({ data, loading, error, className }: DailyAnal
     )
   }
 
-  const { summary: s, rMultiple: r } = data
+  const { summary: s, rMultiple: r, rMultipleNet: rNet } = data
   const hasR = r.count > 0
+  // Net leads the read; a pre-backfill day (no net rows) shows "net n/a", never a
+  // silent gross-as-net. Gross stays visible below, explicitly labeled.
+  const hasNet = !!rNet && rNet.count > 0
+  const netSharpe = data.sharpeNet != null ? data.sharpeNet.toFixed(2) : '—'
   return (
     <_Shell className={className} subtitle={`${data.date} · ${s.trades} trades · ${s.source}`}>
       <div className="grid grid-cols-3 gap-3">
         <_Stat label="Net PnL" value={_usd(s.netPnlUsd)} tone={_tone(s.netPnlUsd)} />
         <_Stat label="Win Rate" value={`${(s.winRate * 100).toFixed(0)}%`} />
-        <_Stat label="Avg R" value={hasR ? _r(r.avg) : '—'} tone={_tone(r.avg)} />
-        <_Stat label="Sharpe" value={r.count >= 2 ? data.sharpe.toFixed(2) : '—'} />
+        <_Stat
+          label="Net Avg R"
+          value={hasNet ? _r(rNet.avg) : 'net n/a'}
+          tone={hasNet ? _tone(rNet.avg) : 'neutral'}
+        />
+        <_Stat label="Net Sharpe" value={netSharpe} />
         <_Stat label="Fees" value={`$${s.totalFeesUsd.toFixed(2)}`} tone={s.totalFeesUsd > 0 ? 'danger' : 'neutral'} />
         <_Stat label="Avg Hold" value={hasR ? _hold(data.avgHoldSec) : '—'} />
       </div>
+
+      {hasR && (
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-[var(--color-text-faint)]">
+          <span>
+            gross avg R{' '}
+            <span className="font-mono text-[var(--color-text-muted)]">{_r(r.avg)}</span>
+          </span>
+          <span>
+            gross sharpe{' '}
+            <span className="font-mono text-[var(--color-text-muted)]">
+              {r.count >= 2 ? data.sharpe.toFixed(2) : '—'}
+            </span>
+          </span>
+          {data.feeDragR != null && (
+            <span>
+              fee drag{' '}
+              <span className="font-mono text-[var(--color-danger)]">
+                {`−${Math.abs(data.feeDragR).toFixed(3)}R`}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
 
       {data.bySymbol.length > 0 && (
         <div className="mt-3 border-t border-[var(--color-border)]/40 pt-2">

@@ -20,6 +20,7 @@ const _fixture: HLScorecardResponse = {
       count: 10,
       equity_R: 3.5,
       avg_realized_R: 0.35,
+      avg_net_realized_R: 0.23, // fee drag = 0.35 − 0.23 = 0.12
       sharpe: 1.4,
       sortino: 1.9,
       maxdd: 1.2,
@@ -164,6 +165,20 @@ describe('StrategyLeaderboardPanel', () => {
     expect(screen.getByText(/win%/i)).toBeInTheDocument()
     expect(screen.getByText(/r:r/i)).toBeInTheDocument()
     expect(screen.getByText(/risk%/i)).toBeInTheDocument()
+  })
+
+  it('labels the gross R columns and shows a per-strategy Fee R (net drag) column', () => {
+    render(<StrategyLeaderboardPanel data={_fixture} loading={false} error={null} />)
+    expect(screen.getByText(/gross/i)).toBeInTheDocument() // gross columns labeled
+    expect(screen.getByText('Fee R')).toBeInTheDocument() // net-of-fee drag column
+    // trend_continuation: net only on the TRENDING cell → drag = 0.35 − 0.23 = 0.120R
+    expect(screen.getByText('−0.120R')).toBeInTheDocument()
+  })
+
+  it('shows "n/a" Fee R for a strategy with no net rows yet (pre-backfill fail-safe)', () => {
+    render(<StrategyLeaderboardPanel data={_fixture} loading={false} error={null} />)
+    // hl_mean_reversion carries no avg_net_realized_R → drag is n/a, never a false 0.
+    expect(screen.getByText('n/a')).toBeInTheDocument()
   })
 
   it('renders a regime filter with All plus each regime present in the data', () => {

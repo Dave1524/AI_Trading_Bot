@@ -64,6 +64,10 @@ class ScorecardRow(BaseModel):
     # ComputedMetrics (off-path, from ordered realized_R series)
     equity_R: float
     avg_realized_R: float
+    # A4 — net-of-fee AVG per (setup_id, regime); None when the group has no net
+    # rows (pre-A2 / shadow). None-preserving so the UI renders "net n/a", never a
+    # false 0.0. Fee-in-R drag = avg_realized_R − avg_net_realized_R (UI-derived).
+    avg_net_realized_R: float | None = None
     sharpe: float
     sortino: float
     maxdd: float

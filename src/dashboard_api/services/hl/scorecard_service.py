@@ -190,6 +190,7 @@ def _row_model(
         count=count,
         equity_R=_as_float(row.get("equity_R")),
         avg_realized_R=_as_float(row.get("avg_realized_R")),
+        avg_net_realized_R=_as_optional_float(row.get("avg_net_realized_R")),
         sharpe=sharpe(series),
         sortino=sortino(series),
         maxdd=mdd,
@@ -203,3 +204,8 @@ def _clamp01(value: float) -> float:
 
 def _as_float(value: object) -> float:
     return float(value) if value is not None else 0.0
+
+
+def _as_optional_float(value: object) -> float | None:
+    """None-preserving float cast — a NULL net AVG stays None (renders 'net n/a')."""
+    return float(value) if value is not None else None

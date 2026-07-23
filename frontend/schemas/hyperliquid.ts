@@ -418,6 +418,14 @@ export const hlGroupPnlSchema = z.object({
   winRate: z.number(),
 })
 
+export const hlRMultipleDistributionSchema = z.object({
+  count: z.number(),
+  avg: z.number(),
+  min: z.number(),
+  max: z.number(),
+  median: z.number(),
+})
+
 export const hlDailyAnalysisResponseSchema = z.object({
   date: z.string(),
   timezone: z.string(),
@@ -435,14 +443,13 @@ export const hlDailyAnalysisResponseSchema = z.object({
     winRate: z.number(),
     source: hlAccountingSourceSchema,
   }),
-  rMultiple: z.object({
-    count: z.number(),
-    avg: z.number(),
-    min: z.number(),
-    max: z.number(),
-    median: z.number(),
-  }),
+  rMultiple: hlRMultipleDistributionSchema,
   sharpe: z.number(),
+  // A4 — net-of-fee R block. Nullish so pre-A4 frozen snapshots still validate and
+  // a pre-backfill day (no net rows) renders "net n/a" rather than a false 0.0.
+  rMultipleNet: hlRMultipleDistributionSchema.nullish(),
+  sharpeNet: z.number().nullish(),
+  feeDragR: z.number().nullish(),
   avgHoldSec: z.number(),
   exitReasons: z.record(z.string(), z.number()),
   stopBreakdown: z.object({
@@ -542,6 +549,9 @@ export const hlScorecardRowSchema = z.object({
   // ComputedMetrics block (off-critical-path, from ordered realized_R series)
   equity_R: z.number(),
   avg_realized_R: z.number(),
+  // A4 — net-of-fee AVG; null when the group has no net rows (pre-A2 / shadow).
+  // Fee-in-R drag = avg_realized_R − avg_net_realized_R (UI-derived); "n/a" when null.
+  avg_net_realized_R: z.number().nullish(),
   sharpe: z.number(),
   sortino: z.number(),
   maxdd: z.number(),

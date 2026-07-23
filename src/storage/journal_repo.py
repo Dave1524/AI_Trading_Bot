@@ -183,6 +183,13 @@ def get_scorecard_rows(
     (sharpe / sortino / maxdd / risk_score) are derived in the service layer from
     the ordered R series (get_trade_series_by_setup_regime), not here.
 
+    ``avg_realized_R`` is GROSS (price-space); ``avg_net_realized_R`` is the
+    net-of-fee AVG (A4 fee-in-R surface). It is NULL for a group whose rows carry
+    no net value (pre-A2 rows and shadow rows have ``net_realized_R=NULL``, so
+    ``AVG`` skips them — the net figure is automatically live-only) and MUST reach
+    the UI un-coalesced so a NULL-net setup renders "net n/a" rather than a false
+    0.0. ``count`` spans all rows regardless of net.
+
     ``regime`` is the close-time regime column (KNOWN DEBT: a trade that flipped
     regime mid-hold is attributed to its close-time regime, not its entry regime —
     see M2.1 fork B in the brief). Defaults to variant='live' so the paper-arm
@@ -197,6 +204,7 @@ def get_scorecard_rows(
                regime,
                COUNT(*) AS count,
                AVG(realized_R) AS avg_realized_R,
+               AVG(net_realized_R) AS avg_net_realized_R,
                SUM(realized_R) AS equity_R,
                AVG(mae_R) AS avg_mae_R,
                AVG(mfe_R) AS avg_mfe_R,

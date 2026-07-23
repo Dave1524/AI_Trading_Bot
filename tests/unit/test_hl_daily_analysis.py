@@ -64,12 +64,14 @@ def _seed_closed_trade(ops, trade_id, *, symbol="BTC", setup="hl_trend_continuat
 
 
 def _journal(trade_id, *, symbol="BTC", setup="hl_trend_continuation", realized_R=1.0,
-             exit_reason="target_hit", hold=120.0, exit_hour=10, variant="live") -> ClosedTrade:
+             net_realized_R=None, exit_reason="target_hit", hold=120.0, exit_hour=10,
+             variant="live") -> ClosedTrade:
     exit_ts = _ams_ms(exit_hour)
     return ClosedTrade(
         trade_id=trade_id, symbol=symbol, side="LONG", entry_px=50_000.0, exit_px=51_000.0,
         entry_ts_ms=exit_ts - 120_000, exit_ts_ms=exit_ts, time_in_trade_sec=hold,
         capital_usd=10_000.0, risk_pct=0.01, r_unit=500.0, realized_R=realized_R,
+        net_realized_R=net_realized_R,
         mae_R=-0.5, mfe_R=1.5, exit_reason=exit_reason, regime="TRENDING",
         setup_id=setup, variant=variant,
     )
@@ -150,6 +152,67 @@ def test_stop_breakdown_classifies_all_reasons(redis_ops, journal_db):
     assert sb.reversal == 1
     assert sb.manual == 2      # manual_close + flatten
     assert sb.other == 1       # some_new_reason
+
+
+# --- net-of-fee R block (A4) --------------------------------------------------
+
+
+def test_net_r_block_from_journal(redis_ops, journal_db):
+    """rMultipleNet / sharpeNet / feeDragR built from net_realized_R rows only."""
+    journal_repo.insert_journal_entry(
+        journal_db, _journal("t1", realized_R=1.0, net_realized_R=0.8, exit_hour=10)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _journal("t2", realized_R=2.0, net_realized_R=1.6, exit_hour=11)
+    )
+    journal_db.commit()
+
+    out = daily_analysis.compute_daily_analysis(redis_ops, journal_db, DAY)
+
+    assert out.rMultipleNet is not None
+    assert out.rMultipleNet.count == 2
+    assert out.rMultipleNet.avg == pytest.approx(1.2)  # (0.8 + 1.6) / 2
+    assert out.sharpeNet == pytest.approx(sharpe([0.8, 1.6]))
+    # fee drag = mean(gross) − mean(net) = 1.5 − 1.2 = 0.3
+    assert out.feeDragR == pytest.approx(0.3)
+
+
+def test_net_r_block_skips_null_net_rows(redis_ops, journal_db):
+    """A row without net_realized_R is excluded from the net block (paired only)."""
+    journal_repo.insert_journal_entry(
+        journal_db, _journal("net", realized_R=1.0, net_realized_R=0.8, exit_hour=10)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _journal("nonet", realized_R=2.0, net_realized_R=None, exit_hour=11)
+    )
+    journal_db.commit()
+
+    out = daily_analysis.compute_daily_analysis(redis_ops, journal_db, DAY)
+
+    assert out.rMultiple.count == 2  # gross spans both
+    assert out.rMultipleNet is not None
+    assert out.rMultipleNet.count == 1  # net only the one paired row
+    assert out.rMultipleNet.avg == pytest.approx(0.8)
+    assert out.sharpeNet is None  # <2 net rows → n/a, not 0.0
+    assert out.feeDragR == pytest.approx(0.2)  # 1.0 − 0.8
+
+
+def test_net_r_block_all_null_is_none(redis_ops, journal_db):
+    """Pre-backfill day (no net rows) → net block is None, never a false 0.0."""
+    journal_repo.insert_journal_entry(
+        journal_db, _journal("g1", realized_R=1.0, net_realized_R=None, exit_hour=10)
+    )
+    journal_repo.insert_journal_entry(
+        journal_db, _journal("g2", realized_R=2.0, net_realized_R=None, exit_hour=11)
+    )
+    journal_db.commit()
+
+    out = daily_analysis.compute_daily_analysis(redis_ops, journal_db, DAY)
+
+    assert out.rMultiple.count == 2  # gross still computes
+    assert out.rMultipleNet is None
+    assert out.sharpeNet is None
+    assert out.feeDragR is None
 
 
 # --- safety: quiet day / missing sources --------------------------------------

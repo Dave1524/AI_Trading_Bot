@@ -93,6 +93,7 @@ def compute_daily_analysis(
     r_series = [_as_float(row.get("realized_R")) for row in journal_rows]
     holds = [_as_float(row.get("time_in_trade_sec")) for row in journal_rows]
     reasons = Counter(str(row.get("exit_reason") or "unknown") for row in journal_rows)
+    r_net, sharpe_net, fee_drag_r = _net_r_block(journal_rows)
 
     return HLDailyAnalysisResponse(
         date=day.isoformat(),
@@ -103,6 +104,9 @@ def compute_daily_analysis(
         summary=_summary(perf.summary),
         rMultiple=_r_distribution(r_series),
         sharpe=sharpe(r_series),
+        rMultipleNet=r_net,
+        sharpeNet=sharpe_net,
+        feeDragR=fee_drag_r,
         avgHoldSec=statistics.fmean(holds) if holds else 0.0,
         exitReasons=dict(reasons),
         stopBreakdown=_stop_breakdown(reasons),
@@ -145,6 +149,32 @@ def _r_distribution(series: list[float]) -> RMultipleDistribution:
         max=max(series),
         median=statistics.median(series),
     )
+
+
+def _net_r_block(
+    journal_rows: list[dict],
+) -> tuple[RMultipleDistribution | None, float | None, float | None]:
+    """Net-of-fee R headline for the day, from rows carrying a ``net_realized_R``.
+
+    Rows with a NULL net (pre-A2, pre-backfill) are skipped, so the block is
+    automatically live/backfilled-only. Returns (None, None, None) when no row has
+    a net value — the UI then shows "net n/a" instead of a false 0.0.
+
+    ``feeDragR`` is the average per-trade fee drag in R = mean(gross) − mean(net)
+    over the *paired* rows (a row that has net also has its own gross), i.e. the
+    mean fee-in-R toll the day paid.
+    """
+    pairs = [
+        (_as_float(row.get("realized_R")), float(net))
+        for row in journal_rows
+        if (net := row.get("net_realized_R")) is not None
+    ]
+    if not pairs:
+        return None, None, None
+    net_series = [net for _, net in pairs]
+    sharpe_net = sharpe(net_series) if len(net_series) >= 2 else None
+    fee_drag_r = statistics.fmean(g for g, _ in pairs) - statistics.fmean(net_series)
+    return _r_distribution(net_series), sharpe_net, fee_drag_r
 
 
 def _stop_breakdown(reasons: Counter) -> StopBreakdown:
