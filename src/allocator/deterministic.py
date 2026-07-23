@@ -53,6 +53,10 @@ def compute_allocation(
     metrics:
         Per-setup_id metric dict, keyed by setup_id.
         Expected fields: {"avg_realized_R": float, "count": int}.
+        ``avg_realized_R`` is the expectancy-R signal to tilt on; the allocator
+        is agnostic to how it was measured. As of A3 (Net-Edge Reset) the
+        HLAllocatorAgent feeds NET-of-fee expectancy here, so a gross-positive
+        but net-negative setup tilts < 1.0 instead of being up-weighted.
         Missing or empty → neutral tilt (multiplier = 1.0).
     config:
         Risk-config dict containing the allocator_* knobs (from hl_default_risk_config).
@@ -201,7 +205,9 @@ def _tilt_weight(
 
     The mapping is additive: multiplier = 1.0 + avg_realized_R (clamped).
     avg_realized_R typically lives in [-2, +2] R; we clamp the result so the
-    allocator cannot amplify luck on a short streak.
+    allocator cannot amplify luck on a short streak. Since A3 the fed
+    avg_realized_R is net-of-fee (see compute_allocation), so a net-negative
+    setup yields a multiplier < 1.0.
     """
     m = metrics.get(setup_id)
     if m is None:

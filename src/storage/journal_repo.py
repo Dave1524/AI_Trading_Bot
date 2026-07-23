@@ -113,6 +113,12 @@ def get_expectancy_by_setup(
 ) -> list[dict]:
     """Per-setup expectancy: count, avg realized/MAE/MFE in R, and win rate.
 
+    ``avg_realized_R`` is GROSS (price-space) for the dashboard/attribution
+    callers. ``avg_net_realized_R`` is the net-of-fee AVG that the allocator
+    tilt consumes (A3): it is NULL for setups with no net rows (pre-A2 rows and
+    shadow rows carry ``net_realized_R=NULL``, so ``AVG`` skips them — the net
+    tilt is automatically live-only). ``count`` spans all rows (both columns).
+
     min_hold_sec (e.g. DEFAULT_CHURN_MIN_HOLD_SEC) excludes sub-floor
     reversal_signal churn — see _attribution_where.
     """
@@ -122,6 +128,7 @@ def get_expectancy_by_setup(
         SELECT setup_id,
                COUNT(*) AS count,
                AVG(realized_R) AS avg_realized_R,
+               AVG(net_realized_R) AS avg_net_realized_R,
                AVG(mae_R) AS avg_mae_R,
                AVG(mfe_R) AS avg_mfe_R,
                SUM(CASE WHEN realized_R > 0 THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS win_rate

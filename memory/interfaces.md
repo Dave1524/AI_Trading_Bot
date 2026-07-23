@@ -2319,3 +2319,9 @@ Research-only (§9). One-time-per-journal backfill that makes the honest DSR `N`
 
 ### scripts/backfill_hl_journal_net.py — historical restatement (A2)  [2026-07-23]
 - `backfill_journal_net(db, *, dry_run=True) -> {scanned, restated, skipped}` — JOINs hl_trade_journal(variant='live', net_pnl_usd IS NULL) ↔ hl_fills(size) on trade_id; restates fee/net/net_R at the honest owner rate, stamps accounting_source='estimated'. Idempotent, dry-run default. CLI: `--db <path>` (default canonical) `--yes` (write). POST-MERGE ops step, not a build action.
+
+### storage/journal_repo.py — net expectancy column (A3 / Net-Edge Reset story 253)  [2026-07-23]
+- `get_expectancy_by_setup(...)` rows gain `avg_net_realized_R: float | None` alongside gross `avg_realized_R` (signature unchanged; additive SELECT). `avg_net_realized_R` = `AVG(net_realized_R)`; NULL for setups with no net rows (pre-A2 + shadow rows carry `net_realized_R=NULL`, so `AVG` skips them → the net figure is automatically live-only). `count` still spans all rows. Gross callers (dashboard `journal_service`/`scorecard_service`) unaffected.
+
+### agents/hl_allocator_agent.py — allocator tilts on NET (A3)  [2026-07-23]
+- `_read_journal_metrics()` now feeds `avg_net_realized_R` into the allocator's `avg_realized_R` tilt key (None→0.0). A gross-positive but net-negative setup therefore tilts <1.0 instead of being up-weighted (the one actively-harmful defect). Fail-safe unchanged: no net data → neutral 1.0, never boosted. `AllocationConfig` shape + all readers untouched; `src/allocator/deterministic.py` doc-comment only (pure engine stays generic — it tilts on whatever expectancy-R it is fed).
