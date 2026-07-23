@@ -1,15 +1,16 @@
 # PM Roadmap State
-**Updated:** 2026-07-23 — A3 (allocator net tilt) shipped on a stacked branch. Phase A now 3 of 4 stories done.  **By:** pm-handoff (/ship)
-**Last shipped:** hl-a3-allocator-net-tilt (branch `hl-a3-allocator-net-tilt`, stacked on `hl-a2-journal-net-truth`; **uncommitted** — this ship, like A1/A2, stops before commit).
+**Updated:** 2026-07-23 — A1+A2+A3 ALL MERGED to master (#68 landed A1+A2, #70 landed A3). Phase A now 3 of 4 stories on master.  **By:** pm-handoff (/finish)
+**Last shipped:** A1+A2 (#68 merge) + A3 (#70 merge) — all on `origin/master`. Stack collapsed: #69 folded A2 into the A1 branch, so #68 delivered A1+A2 together; #70 delivered A3. Doc-tail conflicts resolved as chronological union (VP entries before A1/A2/A3).
 **Keystone check:** Net-Edge Reset IS keystone-consistent — honest gauges + honest allocation are prerequisites to trusting ANY future edge read. A3 makes the allocator *act* on net (A2's gauge) instead of the harmful gross signal — it removes the last actively-harmful defect in the book. Does not itself measure edge; it stops capital being steered to the biggest net loser.
 
 ## Now (active — at most 1–2)
 - **Net-Edge Reset · Phase A — Honest gauges** (Notion feature `3a58d768…f848a6a`, Status: In progress). Story-by-story per Dave (2026-07-23):
-  - ✅ **A1 (251)** honest paper-fill costs — committed `0b6e6d2` on branch, awaiting push/merge.
-  - ✅ **A2 (252)** journal net truth — committed `69751f5` on stacked branch, awaiting PR (base = A1 branch) → merge.
-  - ✅ **A3 (253)** allocator tilts on NET R — shipped on stacked branch (uncommitted), awaiting commit → PR (base = A2 branch) → merge. **Removes the last actively-harmful defect.**
-  - ▶ **A4 (254)** dashboard/EOD net — **the next thing to do**; unblocked by A2 (reads its net columns); frontend gate (typecheck + npm test:ui). Independent of A3.
-  - Why now: measurement-first is Dave's locked decision. A1–A3 built + acted on the net gauge; A4 makes it *visible* to the human daily read, closing Phase A.
+  - ✅ **A1 (251)** honest paper-fill costs — **MERGED** to master (#68). Notion: **Done**.
+  - ✅ **A2 (252)** journal net truth — **MERGED** to master (#68). Notion: **Done** (write returned success).
+  - ✅ **A3 (253)** allocator tilts on NET R — **MERGED** to master (#70). Removes the last actively-harmful defect. Notion: **Done** (confirmed).
+  - ▶ **A4 (254)** dashboard/EOD net — **the next thing to do**; unblocked by A2 (reads its net columns); frontend gate (typecheck + npm test:ui). Independent of A3 → fresh `/ship` off master.
+  - **POST-MERGE OPS (not yet run):** `python scripts/backfill_hl_journal_net.py --db data/hl_trading.db --yes` on the VPS — restates historical live rows so A3's net tilt has data to act on. Until then the allocator sees mostly-NULL net → neutral tilt (safe).
+  - Why: measurement-first is Dave's locked decision. A1–A3 built + acted on the net gauge; A4 makes it *visible* to the human daily read, closing Phase A.
 
 ## Next (ranked queue)
 | # | spec / slug | title | priority | depends-on | blocks | edge-gate? | one-line rationale |
