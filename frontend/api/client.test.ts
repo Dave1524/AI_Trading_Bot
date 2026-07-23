@@ -31,7 +31,8 @@ describe('apiGet', () => {
     const result = await apiGet('/widget', schema)
 
     expect(result).toEqual({ count: 7 })
-    expect(globalThis.fetch).toHaveBeenCalledWith('/api/widget')
+    // apiGet forwards an auth header bag (empty when no token is set in the store).
+    expect(globalThis.fetch).toHaveBeenCalledWith('/api/widget', { headers: {} })
   })
 
   it('uses VITE_API_BASE_URL when configured', async () => {
@@ -43,7 +44,9 @@ describe('apiGet', () => {
     const result = await configuredApiGet('/widget', schema)
 
     expect(result).toEqual({ count: 7 })
-    expect(globalThis.fetch).toHaveBeenCalledWith('https://engine.example.com/api/widget')
+    expect(globalThis.fetch).toHaveBeenCalledWith('https://engine.example.com/api/widget', {
+      headers: {},
+    })
     vi.unstubAllEnvs()
   })
 
