@@ -2307,3 +2307,15 @@ Research-only (§9). One-time-per-journal backfill that makes the honest DSR `N`
 - `_read_features_for_slippage(symbol) -> dict` — latest feature snapshot for exit-leg slippage; fail-safe → {}.
 - `_paper_close_accounting` now debits BOTH legs' slippage into `net_pnl_usd` and emits a `slippage_usd` field (redis-hash provenance; no hl_fills column — A2 owns dollar journal cols).
 - `_session_equity()` = realized(gross) + unrealized − `_session_fees_usd` − `_session_slippage_usd` (guard sees net cost incl. slippage).
+
+### exits/trade_journal.py — ClosedTrade net columns (A2 / Net-Edge Reset story 252)  [2026-07-23]
+- `ClosedTrade.fee_usd: float | None`, `.funding_usd: float | None`, `.accounting_source: str | None` (default None) — join `net_realized_R`/`net_pnl_usd` (pre-existing). Populated for LIVE paper closes; backtest sets net via its own bridge; shadow_trail rows stay NULL.
+
+### storage/schema.py — hl_trade_journal net columns (A2)  [2026-07-23]
+- Added `fee_usd REAL`, `funding_usd REAL`, `accounting_source TEXT` to `HL_TRADE_JOURNAL_TABLE` + `HL_JOURNAL_MIGRATIONS` (idempotent ALTER). `net_realized_R`/`net_pnl_usd` now populated for live rows (was backtest-only); promotion stays run-scoped (`WHERE run_id=? AND variant=?`) so live rows never leak into a gate.
+
+### agents/hl_executor_agent.py — journal net wiring (A2)  [2026-07-23]
+- `_journal_net_fields(trade_id, closed: ClosedTrade) -> dict` — fail-safe (→ {}); reuses `_paper_close_accounting` (single cost owner) + reads `size` from the trade-log hash; returns fee_usd/funding_usd/net_pnl_usd/net_realized_R(=net_pnl/(r_unit·size), None if denom≤0)/accounting_source. Wired into `_close_journal_entry` via `dataclasses.replace` for the LIVE path only. Fee is the whole-trade sum across ALL ladder legs by linearity (full size × VWAP exit) — NOT accrued per-tranche (would double-charge).
+
+### scripts/backfill_hl_journal_net.py — historical restatement (A2)  [2026-07-23]
+- `backfill_journal_net(db, *, dry_run=True) -> {scanned, restated, skipped}` — JOINs hl_trade_journal(variant='live', net_pnl_usd IS NULL) ↔ hl_fills(size) on trade_id; restates fee/net/net_R at the honest owner rate, stamps accounting_source='estimated'. Idempotent, dry-run default. CLI: `--db <path>` (default canonical) `--yes` (write). POST-MERGE ops step, not a build action.
