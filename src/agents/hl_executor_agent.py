@@ -1925,6 +1925,9 @@ class HLExecutorAgent(BaseAgent):
             )
             if n_exits != 1:
                 closed = dataclasses.replace(closed, n_exits=n_exits)
+            net_fields = self._journal_net_fields(trade_id, closed)
+            if net_fields:
+                closed = dataclasses.replace(closed, **net_fields)
             if self._db is not None:
                 journal_repo.insert_journal_entry(self._db, closed)
                 self._db.commit()
@@ -1932,6 +1935,36 @@ class HLExecutorAgent(BaseAgent):
             logger.error(
                 "[hl_executor] Failed to close journal entry for %s", symbol, exc_info=True
             )
+
+    def _journal_net_fields(self, trade_id: str, closed: ClosedTrade) -> dict:
+        """A2 (Net-Edge Reset story 252): honest net accounting for a LIVE journal
+        row, reusing A1's ``_paper_close_accounting`` as the single cost owner.
+
+        The trade-log hash keeps the FULL size and the journal closes at the VWAP
+        exit, so a constant per-leg bps makes the owner's whole-trade fee already
+        equal Σ per-leg ladder fees (no double charge). Net PnL is normalized into R
+        with the journal's own ``r_unit``. Fail-safe: any error returns ``{}`` and
+        the row stays gross-only rather than crashing the close. The backtest and
+        shadow-trail paths never call this.
+        """
+        try:
+            accounting = self._paper_close_accounting(trade_id, closed.exit_px)
+            data = self.redis_ops.hash_get(hl_trade_log(trade_id)) or {}
+            size = float(data.get("size") or 0.0)
+            net_pnl = float(accounting.get("net_pnl_usd") or 0.0)
+            denom = closed.r_unit * size
+            return {
+                "fee_usd": float(accounting.get("fee_usd") or 0.0),
+                "funding_usd": float(accounting.get("funding_usd") or 0.0),
+                "net_pnl_usd": net_pnl,
+                "net_realized_R": (net_pnl / denom) if denom > 0 else None,
+                "accounting_source": accounting.get("accounting_source") or "estimated",
+            }
+        except Exception:
+            logger.warning(
+                "[hl_executor] journal net accounting failed for %s", trade_id, exc_info=True
+            )
+            return {}
 
     def _sample_open_trades(self) -> None:
         """Update MAE/MFE for every open trade once per cycle using the latest mark."""
