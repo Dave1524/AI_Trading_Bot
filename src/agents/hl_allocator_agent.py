@@ -245,8 +245,16 @@ class HLAllocatorAgent(BaseAgent):
 
         Returns dict[setup_id → {"avg_realized_R": float, "count": int}].
         Falls back to {} on any DB error (non-fatal — tilt will be neutral).
-        Uses variant="live" to exclude shadow_trail arm, min_hold_sec=30 to
-        exclude reversal churn (mirrors get_scorecard_rows convention).
+        min_hold_sec=30 excludes reversal churn (mirrors get_scorecard_rows).
+
+        A3 (Net-Edge Reset): the allocator's generic expectancy tilt reads the
+        ``avg_realized_R`` metric key, so we feed it the NET-of-fee AVG. A
+        gross-positive but net-negative setup therefore tilts < 1.0 instead of
+        being up-weighted — the one actively-harmful defect this closes. A None
+        net (no net rows yet — mixed pre-A2 / shadow rows) coerces to 0.0 → a
+        neutral 1.0 multiplier, never a boosted weight (same cold-start floor as
+        before). ``avg_net_realized_R`` is NULL for shadow rows, so the net tilt
+        is automatically live-only.
         """
         try:
             rows = journal_repo.get_expectancy_by_setup(
@@ -256,7 +264,7 @@ class HLAllocatorAgent(BaseAgent):
             )
             return {
                 row["setup_id"]: {
-                    "avg_realized_R": float(row.get("avg_realized_R") or 0.0),
+                    "avg_realized_R": float(row.get("avg_net_realized_R") or 0.0),
                     "count": int(row.get("count") or 0),
                 }
                 for row in rows
