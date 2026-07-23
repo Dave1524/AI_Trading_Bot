@@ -58,4 +58,12 @@ FEATURE_NAMES: list[str] = [
     "range_key_lower",
     "range_pct",
     "range_span_bps",
+    # Volume profile (market-profile structural levels)
+    "vp_poc",
+    "vp_vah",
+    "vp_val",
+    "vp_lvn_above",
+    "vp_lvn_below",
+    "vp_hvn_above",
+    "vp_hvn_below",
 ]

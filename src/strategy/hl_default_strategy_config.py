@@ -93,6 +93,23 @@ DEFAULT_HL_STRATEGY_CONFIG: dict[str, Any] = {
     # imbalance_min=0.05, confidence=0.65, default_size=1.0.
     "onderbreking_impulse_candles": 3,
     "onderbreking_interrupt_candles": 2,
+    # Volume-profile structural confluence (APA plugins) — the DoopieCash "structural
+    # level / clean void" confirmation each APA plugin documents as its missing piece.
+    # Each gates its invalidation level against a volume node published by
+    # features/volume_profile.py: v_reversal → LVN "void"; abrupte_ontsnapping and
+    # onderbreking → HVN shelf. ALL FLAG-OFF by default = byte-identical to today.
+    # These plugins are dormant (net-negative gate reads: abrupte/onderbreking PRUNED
+    # 2026-06-23, v_reversal PARKED 2026-07-16) — flip a flag to A/B on the backtest
+    # harness whether the confluence filter (removing entries with no structural
+    # backing) flips them net-positive before any re-enable. Fail-open when the node
+    # is absent (the LVN "void" is None on most profiles — Snag #65). Band is
+    # ATR-scaled (max(floor, k × atr_pct)) so it widens correctly at 1d. See
+    # strategy/vp_confluence.py.
+    "v_reversal_vp_confluence": False,
+    "abrupte_vp_confluence": False,
+    "onderbreking_vp_confluence": False,
+    "vp_confluence_band_floor_bps": 20.0,
+    "vp_confluence_band_k": 0.25,
     # Range Reversion plugin knobs (Phase 2, structural-R program).
     # Entry band: LONG when range_pct <= long_max; SHORT when range_pct >= short_min.
     # Both are deeper than the no-trade-zone's allowed zone (LONG <0.40, SHORT >0.60)
