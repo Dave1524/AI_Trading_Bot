@@ -1159,3 +1159,8 @@ No new lessons — docs-only correction, implementation matched brief.
 
 ### [2026-07-21] — Live rolling-Kelly position-size estimator (SPEC-009 S4.3 "the learner")
 No new lessons — implementation matched brief.
+
+### [2026-07-23] — A1: honest paper costs (Net-Edge Reset story 251)
+- **When you make a cost honest, chase every surface that consumes it — not just the one the ticket names.** Adding modeled slippage to `net_pnl_usd` was the ticket; the drawdown guard (`_session_equity`) still computed equity as gross − fees, so it would have undercounted cost by exactly the slippage — the same class of bug the gross-only fee guard had on 2026-07-02. The fix isn't done at the write site; it's done at every read site. Grep the new cost's consumers before calling it green.
+- **A "raise the fee" ticket can be a misdiagnosis of a "charge the missing cost" bug.** Story 251 said "raise paper fee 5→12 bps". The fee (2.5/leg) was already the honest HL taker rate and already single-owned; the real 7 bps gap was slippage the paper book never charged (infinite depth at mid). The binding AC ("every fill records a slippage value, zero no longer occurs") disambiguated the loose Scope wording — read the ACs as the contract, not the prose.
+- **Two numbers that look like duplicates can be different concepts.** Per-leg slippage had three values in the tree: 0 (paper actual — the bug), 3.5 (harness realized cost), 5.0 (pre-trade EV-screen buffer). Only 0 and 3.5 are "the same thing"; the 5.0 screen buffer decides whether to trade, not what a fill costs. Collapsing all three to one owner would have been wrong — subtract to find the true owner of each.

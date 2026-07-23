@@ -2294,3 +2294,16 @@ Research-only (§9). One-time-per-journal backfill that makes the honest DSR `N`
 
 ### storage/journal_repo.py::get_recent_realized_r — rolling-window read feeding the Kelly learner  [2026-07-21]
 - `get_recent_realized_r(db, setup_id, n, variant="live", min_hold_sec=DEFAULT_CHURN_MIN_HOLD_SEC) -> list[float]` — most-recent `n` `realized_R` values for one `setup_id`, newest exit first; reuses `_attribution_where`'s variant/churn filters plus an explicit `setup_id` clause.
+
+### exits/target_planner.py — honest cost owners (A1 / Net-Edge Reset story 251)  [2026-07-23]
+- `TAKER_FEE_BPS_PER_LEG = 2.5` (pre-existing) — the one owner of the taker fee/leg; live paper (`HLExecutorAgent._paper_fee_usd` fallback) and the backtest harness (`pipeline_backtester._DEFAULT_TAKER_FEE_BPS`) both resolve from it.
+- `HONEST_SLIPPAGE_BPS_PER_LEG = 3.5` (NEW) — the one owner of realized slippage/leg; shared by the paper executor's fill accounting and `backtest/config_adapter` (`_HONEST_SLIPPAGE_BPS_PER_LEG` now aliases it). Together = 12 bps honest round trip (2×(2.5+3.5)). NOT the pre-trade EV-screen buffer `_DEFAULT_SLIPPAGE_BPS_LEG = 5.0` (a different, more conservative knob).
+- `FIXED_IMPACT_BPS_PER_LEG = 0.0` (NEW) — market-impact add-on on top of half-spread when a live spread is present.
+
+### agents/hl_executor_agent.py — paper cost methods (A1)  [2026-07-23]
+- `_paper_fee_usd(size, px, leg)` — fee/leg; fallback is `TAKER_FEE_BPS_PER_LEG` (no literal).
+- `_paper_slippage_bps(features: dict) -> float` (static) — half of live `spread_bps` (+ `FIXED_IMPACT_BPS_PER_LEG`) when present, else `HONEST_SLIPPAGE_BPS_PER_LEG`; never 0.
+- `_paper_slippage_usd(size, px, features) -> float` — per-leg slippage cost (USD).
+- `_read_features_for_slippage(symbol) -> dict` — latest feature snapshot for exit-leg slippage; fail-safe → {}.
+- `_paper_close_accounting` now debits BOTH legs' slippage into `net_pnl_usd` and emits a `slippage_usd` field (redis-hash provenance; no hl_fills column — A2 owns dollar journal cols).
+- `_session_equity()` = realized(gross) + unrealized − `_session_fees_usd` − `_session_slippage_usd` (guard sees net cost incl. slippage).

@@ -71,6 +71,16 @@ _DEFAULT_SLIPPAGE_BPS_LEG = 5.0
 # differently (HL PR-25 slice 3, P5).
 TAKER_FEE_BPS_PER_LEG = 2.5
 _DEFAULT_TAKER_FEE_BPS_LEG = TAKER_FEE_BPS_PER_LEG
+# Public: the honest realized SLIPPAGE per leg — one owner, shared by the paper
+# executor's fill accounting and the backtest cost model (backtest.config_adapter
+# derives its slip from here). Together with the fee leg it makes the 12 bps honest
+# round trip (2.5 fee + 3.5 slip per leg × 2). NOT the pre-trade net-expectancy
+# SCREEN buffer (_DEFAULT_SLIPPAGE_BPS_LEG above) — that is a different, more
+# conservative knob that decides whether to trade, not the realized fill cost.
+HONEST_SLIPPAGE_BPS_PER_LEG = 3.5
+# Fixed market-impact add-on per leg on top of half-spread when a live spread is
+# available. 0.0 today: the 3.5 default already folds impact into one number.
+FIXED_IMPACT_BPS_PER_LEG = 0.0
 _DEFAULT_EXPECTED_HOLD_HOURS = 4.0
 
 

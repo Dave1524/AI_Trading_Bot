@@ -2196,3 +2196,11 @@ passed / 0 failed, clean tree. SOLID audit: no SDK leaks introduced, no venue sw
 `hl_kelly_estimator.py` has zero imports (pure dataclass + function). Ships with
 `kelly_estimation_enabled: false` — zero behavior change until a future brief runs the
 `scripts/run_backtest.py` A/B and flips it on.
+
+### [2026-07-23] — A1: Charge honest costs in paper fills (Net-Edge Reset Phase A, Notion story 251)
+- Spec: N/A (Notion feature "Net-Edge Reset", Phase A story 251)
+- Files modified: src/exits/target_planner.py, src/agents/hl_executor_agent.py, src/backtest/config_adapter.py, src/backtest/pipeline_backtester.py
+- Files created: tests/unit/test_hl_paper_costs.py
+- New interfaces: exits.target_planner.HONEST_SLIPPAGE_BPS_PER_LEG (3.5) + FIXED_IMPACT_BPS_PER_LEG (0.0); HLExecutorAgent._paper_slippage_bps/_paper_slippage_usd/_read_features_for_slippage; _session_slippage_usd
+- Tests added: test_hl_paper_costs.py (14 — fee-per-leg parametrized, non-zero slippage, one-owner grep, harness↔paper parity @12bps, session-equity subtracts slippage)
+- What/why: paper filled against a synthetic infinite-depth book at mid → zero slippage, so live-paper looked ~2.4× cheaper than the harness. Now paper models honest slippage (half live spread, else 3.5 bps/leg) charged on every leg; fee resolves from the single owner TAKER_FEE_BPS_PER_LEG; a parity test pins paper and harness to the same 12 bps RT. Drawdown guard now also nets out slippage. A2/A3/A4 (journal net columns, allocator net tilt, dashboard/EOD net) unchanged — separate PRs.
