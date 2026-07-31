@@ -34,6 +34,7 @@ and enable only on a recorded GO verdict.
 from __future__ import annotations
 
 from domain.types import Side
+from features.funding import FUNDING_RATE_PERIOD_HOURS
 from strategy.base import BaseStrategy, ConditionStatus, Signal
 from strategy.meta import StrategyMeta
 from strategy.regime_classifier import REGIME_RANGE, REGIME_TRENDING
@@ -43,8 +44,6 @@ from strategy.registry import register
 SETUP_ID = "hl_funding_carry"
 
 _BPS = 10_000.0
-# The snapshot funding rate is the per-8h HL rate (domain/events.py, SPEC-009 S5.1).
-_FUNDING_INTERVAL_HOURS = 8.0
 
 _META = StrategyMeta(
     setup_id=SETUP_ID,
@@ -184,7 +183,7 @@ class FundingCarryStrategy(BaseStrategy):
         """
         bar_hours = self._bar_interval_ms / (1000.0 * 3600.0)
         hold_hours = self._hold_bars * bar_hours
-        return abs(rate) * (hold_hours / _FUNDING_INTERVAL_HOURS)
+        return abs(rate) * (hold_hours / FUNDING_RATE_PERIOD_HOURS)
 
     def _is_new_bar(self, features: dict) -> bool:
         """True once per bar window (snag #47: never per WS tick / intra-bar)."""

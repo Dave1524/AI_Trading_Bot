@@ -2366,3 +2366,25 @@ A time_stop trade-log row additionally carries {time_stop_bars, bar_interval}.
 
 ## research/label_generator.py change  [B1/2026-07-31]
 max_hold_bars_from_plan(target_plan, default) → int   # signature changed (bar_seconds param dropped); reads plan.time_stop_bars directly
+
+---
+
+## features/funding.py  [B2/2026-07-31]
+FUNDING_RATE_PERIOD_HOURS = 8.0        # period the snapshot funding_rate is quoted over (per-8h HL rate)
+FUNDING_ACCRUAL_INTERVAL_HOURS = 1.0   # HL's charge cadence (hourly = 8h rate / 8); schema funding_interval_hours pinned to it
+funding_side_sign(side: Side | str) → float          # LONG/BUY -1.0, SHORT/SELL +1.0; unknown side raises
+accrue_funding_usd(*, side, notional_usd, funding_rate, elapsed_seconds) → float
+  # signed P&L (+ = credit); fail-safe 0.0 on None/0/malformed rate, non-positive span/notional
+NOTE: the ONE owner of funding accounting (DOC-010 #68 / backtest trap #7). Pure + agent-free.
+Consumers: HLExecutorAgent per-cycle accrual, pipeline_backtester._accrue_funding per-bar,
+funding_carry cost arithmetic, target_planner._funding_fraction (ex-ante screen).
+
+## agents/hl_executor_agent.py changes  [B2/2026-07-31]
+_OpenPosition.funding_usd: float = 0.0             # running signed funding P&L; published + rehydrated
+_OpenPosition.funding_last_accrual_ts: float = 0.0 # advances only when a rate was known (gap covered at next known rate)
+HLExecutorAgent._accrue_position_funding(pos) → None   # per-management-cycle accrual; never raises
+_paper_close_accounting(trade_id, exit_px, funding_usd=0.0)   # reads the ACCUMULATED fact; no terminal recompute
+_close_journal_entry(..., funding_usd=0.0) / _journal_net_fields(trade_id, closed, funding_usd=0.0)
+_update_trade_log_exit(..., funding_usd=0.0)
+_read_features_for_slippage RENAMED → _read_feature_snapshot(symbol) → dict
+DELETED: compute_paper_funding_usd, _paper_funding_usd, module _FUNDING_INTERVAL_HOURS (all three module copies + planner's _FUNDING_PERIODS_PER_DAY)

@@ -399,7 +399,10 @@ class ValidationConfig:
     # Costs (SPEC-009 S11.1: 0.035% maker / 0.1% taker [VERIFY HL fee schedule])
     fee_bps_taker: float = 10.0
     fee_bps_maker: float = 3.5
-    funding_interval_hours: float = 1.0  # V3 resolved: hourly accrual = 8h rate / 8
+    # The ACCRUAL CADENCE (HL charges hourly: 1/8 of the 8h-quoted rate per hour),
+    # NOT the 8h rate period — features/funding.py owns both quantities and a test
+    # pins this default to FUNDING_ACCRUAL_INTERVAL_HOURS.
+    funding_interval_hours: float = 1.0
     entry_slip_bps: float = 1.0
     stop_slip_bps: float = 2.0
     target_slip_bps: float = 1.0

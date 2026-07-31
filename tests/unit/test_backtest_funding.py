@@ -141,6 +141,30 @@ def test_funding_scales_with_rate() -> None:
     assert f_double == pytest.approx(2.0 * f_single)
 
 
+def test_equity_curve_marks_accrued_funding_mid_hold() -> None:
+    """Backtest trap #7 (B2): the CURVE includes accrued funding while a
+    position is open — before this, mid-hold equity under-stated funding for
+    the whole hold, making curve-derived drawdown/Sharpe/ruin optimistic on
+    funding-paying holds. Entry/exit prices and fees are identical across the
+    two runs, so any mid-hold curve gap beyond the accrued funding is a bug;
+    the final points already agreed via close-time realization."""
+    candles = _long_hold_candles()
+    _, base = _run(_CandleSource(candles))
+    _, charged = _run(_FundingSource(candles, 0.0001))
+    funding_total = _close_row(charged)["funding_usd"]
+    assert funding_total < 0.0
+    diffs = [c - b for b, c in zip(base.equity_curve, charged.equity_curve)]
+    # Mid-hold points now sit BELOW the no-funding run (the accruing cost is
+    # marked as it accrues, not banked in one step at close)...
+    assert min(diffs) < 0.0
+    mid_hold_marked = [d for d in diffs if d < 0.0]
+    assert len(mid_hold_marked) > 1  # ...continuously, not on a single bar.
+    # No point diverges by more than the whole trade's accrued funding.
+    assert min(diffs) >= funding_total - 1e-9
+    # And the runs end apart by exactly the realized funding.
+    assert diffs[-1] == pytest.approx(funding_total)
+
+
 # ------------------------------------------------------------------
 # HL PR-28 / Snag #57 part 3 — pro-ration derives from OBSERVED spacing
 # ------------------------------------------------------------------
