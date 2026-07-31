@@ -61,6 +61,7 @@ from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TAKER_FEE_BPS_PER_LEG, TargetPlan, compute_target_plan
 from exits.time_stop import resolve_time_stop_bars
+from features.funding import accrue_funding_usd
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from features.online import OnlineFeatureEngine
 from risk.hl_edge_vs_cost import edge_vs_cost_reason
@@ -87,11 +88,8 @@ _DEFAULT_CHANDELIER_PERIOD = 3
 # the regime-adaptive ``target_plan.trailing_atr_multiplier``.
 _DEFAULT_K_TRAIL_RUNNER = 3.0
 
-# The snapshot ``funding_rate`` is the per-8h HL rate (domain/events.py, SPEC-009 S5.1).
-# Funding accrues continuously; the backtest charges/credits it per held bar pro-rated
-# by the bar's wall-clock fraction of the funding interval.
-_FUNDING_INTERVAL_HOURS = 8.0
-_SECONDS_PER_HOUR = 3600.0
+# Funding accrues per held bar, pro-rated by the bar's observed wall-clock gap;
+# the sign/period arithmetic lives in the one owner, features/funding.py (B2).
 _MS_PER_SECOND = 1000.0
 
 
@@ -179,7 +177,7 @@ class _OpenPosition:
     breakeven_done: bool = False
     mae_px: float = 0.0
     mfe_px: float = 0.0
-    funding_usd: float = 0.0  # accrued funding over the hold (B2: +cost / -credit)
+    funding_usd: float = 0.0  # accrued funding over the hold (signed P&L: + = credit)
     # fix-hl-backtest-ratchet-exit-style: multi-rung ladder (empty = legacy single
     # target/trail path, untouched). Mirrors live's _OpenPosition ladder fields.
     initial_size: float = 0.0
@@ -772,22 +770,17 @@ class PipelineBacktester:
         rate = snapshot.get("funding_rate")
         if rate is None:
             return
-        try:
-            rate = float(rate)
-        except (TypeError, ValueError):
-            return
-        if rate == 0.0:
-            return
         bar_gap_ms = self._spacing.last_gap_ms
         if bar_gap_ms is None:
             return
-        notional = pos.entry_px * pos.size
-        bar_seconds = bar_gap_ms / _MS_PER_SECOND
-        interval_fraction = (bar_seconds / _SECONDS_PER_HOUR) / _FUNDING_INTERVAL_HOURS
-        accrual = notional * rate * interval_fraction
-        # SHORT collects when rate>0; LONG pays. signed P&L from the position's view.
-        side_sign = 1.0 if pos.side == Side.SHORT else -1.0
-        pos.funding_usd += side_sign * accrual
+        # Sign + period arithmetic delegate to the one owner (features/funding.py),
+        # so live's per-cycle accrual and this per-bar accrual cannot disagree.
+        pos.funding_usd += accrue_funding_usd(
+            side=pos.side,
+            notional_usd=pos.entry_px * pos.size,
+            funding_rate=rate,
+            elapsed_seconds=bar_gap_ms / _MS_PER_SECOND,
+        )
 
     def _sample_excursion(self, pos: _OpenPosition, candle: Candle) -> None:
         """Widen MAE/MFE by this bar's extremes. Called once per bar from the top

@@ -45,6 +45,7 @@ from exits.target_planner import (
 )
 from exits.time_stop import horizon_seconds, resolve_time_stop_bars
 from exits.trade_journal import ClosedTrade, TradeJournal
+from features.funding import accrue_funding_usd
 from market_data.candles import KNOWN_BAR_INTERVALS
 from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
@@ -86,10 +87,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("polyscalper.agents.hl_executor")
 
-# funding_rate in hl:features is the per-8h HL rate (SPEC-009 S5.1, domain/events.py).
-# Prorate it to the actual hold duration for paper settlement accuracy.
-_FUNDING_INTERVAL_HOURS = 8.0
-
 # Non-policy close reasons — both arms close at the same fill price for these.
 # Policy exits (stop/target/trail/time/ratchet) may diverge between arms.
 _NON_POLICY_EXITS = frozenset({"reversal_signal", "manual_close", "flatten"})
@@ -107,31 +104,6 @@ class _PendingMaker:
     features: dict
     limit_px: float
     placed_at: float
-
-
-def compute_paper_funding_usd(
-    side_raw: str,
-    size: float,
-    entry_px: float,
-    funding_rate: float | None,
-    hold_seconds: float,
-) -> float:
-    """Estimated funding cost/credit for a paper trade (module-level for testability).
-
-    Sign convention (HL perps): LONG pays when rate > 0 (funding_usd < 0);
-    SHORT receives (funding_usd > 0). Reversed when rate < 0.
-
-    ``funding_rate`` is the per-8h HL rate (e.g. 0.0001 = 0.01% per 8h).
-    Fail-safe: returns 0.0 when rate is None, rate is 0, or hold is non-positive.
-    """
-    if funding_rate is None or funding_rate == 0.0 or hold_seconds <= 0:
-        return 0.0
-    notional = size * entry_px
-    rate_per_hour = float(funding_rate) / _FUNDING_INTERVAL_HOURS
-    hold_hours = hold_seconds / 3600.0
-    side_upper = side_raw.upper()
-    side_sign = -1.0 if side_upper in {"LONG", "BUY"} else 1.0
-    return side_sign * notional * rate_per_hour * hold_hours
 
 
 @dataclass
@@ -174,6 +146,13 @@ class _OpenPosition:
     # journaled with the position — so a time_stop exit is explicable after the
     # fact and a registry edit mid-hold cannot retroactively change a live horizon.
     bar_interval: str = "1m"
+    # B2 — running funding P&L (positive = credit collected), accrued per
+    # management cycle exactly as the harness accrues per bar, so a mid-hold
+    # rate sign-flip lands in the number instead of a terminal spot guess.
+    # funding_last_accrual_ts advances ONLY when a rate was known, so a feed
+    # gap is covered at the next known rate rather than silently dropped.
+    funding_usd: float = 0.0
+    funding_last_accrual_ts: float = 0.0
     # M0.3 stop style: "" = legacy MFE-breakeven + Chandelier trail; "ratchet" =
     # stop moves only on tranche fills (entry after TP1, TP(k-1) after TPk).
     stop_style: str = ""
@@ -488,6 +467,8 @@ class HLExecutorAgent(BaseAgent):
                 closed_notional=float(data.get("closed_notional", 0) or 0),
                 setup_id=str(data.get("setup_id", "")),
                 bar_interval=self._valid_bar_interval(data.get("bar_interval")),
+                funding_usd=float(data.get("funding_usd", 0) or 0),
+                funding_last_accrual_ts=float(data.get("funding_last_accrual_ts", 0) or 0),
                 stop_style=str(data.get("stop_style", "")),
                 runner_trailing=bool(data.get("runner_trailing", False)),
             )
@@ -1090,6 +1071,7 @@ class HLExecutorAgent(BaseAgent):
         mark = self._read_mark_px(sym)
         if mark is None:
             return
+        self._accrue_position_funding(pos)
         self._update_peak_mark(pos, mark)
         if self._exit_on_stop_or_target(pos, mark):
             return
@@ -1247,6 +1229,36 @@ class HLExecutorAgent(BaseAgent):
         if pos.stop_style == STOP_STYLE_RATCHET and pos.tranches_filled >= 1:
             return "ratchet_stop"
         return "stop_hit"
+
+    def _accrue_position_funding(self, pos: _OpenPosition) -> None:
+        """Advance the position's running funding P&L to now (B2). Fail-safe.
+
+        Uses the CURRENT snapshot ``funding_rate`` for the span since the last
+        accrual, so the rate path is integrated at management-cycle resolution
+        instead of guessed once at close. The clock advances only when a rate
+        was known: a feed gap is priced at the next known rate, and a hold with
+        no rate ever ends at 0.0 (the existing fail-safe posture).
+        """
+        try:
+            rate = self._read_feature_snapshot(pos.symbol).get("funding_rate")
+            if rate is None:
+                return
+            now = time.time()
+            last = pos.funding_last_accrual_ts or pos.filled_ts
+            elapsed = now - last
+            if elapsed <= 0:
+                return
+            pos.funding_usd += accrue_funding_usd(
+                side=pos.side,
+                notional_usd=pos.entry_px * pos.size,
+                funding_rate=rate,
+                elapsed_seconds=elapsed,
+            )
+            pos.funding_last_accrual_ts = now
+        except Exception:
+            logger.debug(
+                "[hl_executor] funding accrual failed for %s", pos.symbol, exc_info=True
+            )
 
     def _time_stop_elapsed(self, pos: _OpenPosition) -> bool:
         horizon = horizon_seconds(self._time_stop_bars, pos.bar_interval)
@@ -1617,6 +1629,11 @@ class HLExecutorAgent(BaseAgent):
         if pos is None:
             return
         trade_id = pos.trade_id
+        # Final funding tail (B2): accrue the span since the last management
+        # cycle, then read ONE accumulated fact for both the journal and the
+        # trade-log accounting — the two consumers can no longer diverge.
+        self._accrue_position_funding(pos)
+        funding_usd = pos.funding_usd
         # Whole-trade accounting: partial exits (tranches/manual) already realized
         # their PnL at their own prices — the journal + realized_R close at the
         # blended VWAP so a scaled-out trade reports its true blended R.
@@ -1625,7 +1642,13 @@ class HLExecutorAgent(BaseAgent):
         n_exits = pos.tranches_filled + 1
         self._realize_pnl(pos, exit_px)
         self._lifecycle.transition(pos, TradeLifecycle.FULL_EXIT)
-        self._close_journal_entry(sym, exit_px=vwap_px, exit_reason=exit_reason, n_exits=n_exits)
+        self._close_journal_entry(
+            sym,
+            exit_px=vwap_px,
+            exit_reason=exit_reason,
+            n_exits=n_exits,
+            funding_usd=funding_usd,
+        )
         if exit_reason in _NON_POLICY_EXITS:
             self._try_force_close_shadow(sym, exit_px, exit_reason)
         del self._open_positions[sym]
@@ -1640,6 +1663,7 @@ class HLExecutorAgent(BaseAgent):
             realized_r,
             vwap_px,
             extra_fields=self._time_stop_exit_fields(pos, exit_reason),
+            funding_usd=funding_usd,
         )
 
     def _time_stop_exit_fields(
@@ -1700,8 +1724,15 @@ class HLExecutorAgent(BaseAgent):
         """Estimated slippage cost (USD) for one fill leg."""
         return abs(size * px) * self._paper_slippage_bps(features) / 10_000.0
 
-    def _paper_close_accounting(self, trade_id: str, exit_px: float) -> dict[str, str]:
-        """Build estimated paper accounting fields compatible with live exchange rows."""
+    def _paper_close_accounting(
+        self, trade_id: str, exit_px: float, funding_usd: float = 0.0
+    ) -> dict[str, str]:
+        """Build estimated paper accounting fields compatible with live exchange rows.
+
+        ``funding_usd`` is the position's ACCUMULATED per-cycle accrual (B2),
+        passed in by the close path — this method no longer recomputes a
+        terminal spot guess, so both its callers see one funding number.
+        """
         data = self.redis_ops.hash_get(hl_trade_log(trade_id)) or {}
         size = float(data.get("size") or 0.0)
         entry_px = float(data.get("fill_px") or 0.0)
@@ -1716,10 +1747,10 @@ class HLExecutorAgent(BaseAgent):
         # exit leg re-modeled from the current feature snapshot (fail-safe → default).
         entry_slip_bps = float(data.get("slippage_bps") or 0.0)
         entry_slip = abs(size * entry_px) * entry_slip_bps / 10_000.0
-        exit_feats = self._read_features_for_slippage(str(data.get("symbol") or ""))
+        exit_feats = self._read_feature_snapshot(str(data.get("symbol") or ""))
         exit_slip = self._paper_slippage_usd(size, exit_px, exit_feats)
         slippage = entry_slip + exit_slip
-        funding = self._paper_funding_usd(data, size, entry_px, side_raw)
+        funding = float(funding_usd)
         net = gross - fee - slippage + funding
         return {
             "gross_pnl_usd": str(gross),
@@ -1734,8 +1765,8 @@ class HLExecutorAgent(BaseAgent):
             "liquidity_role": "taker",
         }
 
-    def _read_features_for_slippage(self, symbol: str) -> dict:
-        """Latest feature snapshot for exit-leg slippage; fail-safe → {} (default slip)."""
+    def _read_feature_snapshot(self, symbol: str) -> dict:
+        """Latest feature snapshot (slippage + funding reads); fail-safe → {}."""
         if not symbol:
             return {}
         try:
@@ -1743,25 +1774,6 @@ class HLExecutorAgent(BaseAgent):
             return json.loads(raw) if raw else {}
         except Exception:
             return {}
-
-    def _paper_funding_usd(
-        self, trade_data: dict, size: float, entry_px: float, side_raw: str
-    ) -> float:
-        """Estimate funding cost/credit from the live feature snapshot. Fail-safe → 0."""
-        try:
-            symbol = str(trade_data.get("symbol") or "")
-            if not symbol:
-                return 0.0
-            filled_ts = float(trade_data.get("filled_ts") or 0.0)
-            hold_seconds = time.time() - filled_ts if filled_ts > 0 else 0.0
-            raw = self.redis_ops.string_get(hl_features(symbol))
-            if not raw:
-                return 0.0
-            features = json.loads(raw)
-            funding_rate = features.get("funding_rate")
-            return compute_paper_funding_usd(side_raw, size, entry_px, funding_rate, hold_seconds)
-        except Exception:
-            return 0.0
 
     @staticmethod
     def _safe_float(value: object) -> float | None:
@@ -1883,6 +1895,7 @@ class HLExecutorAgent(BaseAgent):
         realized_r: str,
         exit_vwap_px: float | None = None,
         extra_fields: dict[str, str] | None = None,
+        funding_usd: float = 0.0,
     ) -> None:
         """Merge the terminal lifecycle + exit facts onto the trade-log hash.
 
@@ -1896,7 +1909,9 @@ class HLExecutorAgent(BaseAgent):
             return
         try:
             accounting = self._paper_close_accounting(
-                trade_id, exit_vwap_px if exit_vwap_px is not None else exit_px
+                trade_id,
+                exit_vwap_px if exit_vwap_px is not None else exit_px,
+                funding_usd=funding_usd,
             )
             # fee_usd is the full trade fee (entry + exit legs), counted once at
             # terminal close — same cadence as realized PnL, so the session
@@ -1961,6 +1976,7 @@ class HLExecutorAgent(BaseAgent):
         exit_px: float,
         exit_reason: str = "reversal_signal",
         n_exits: int = 1,
+        funding_usd: float = 0.0,
     ) -> None:
         """Finalize MAE/MFE for the closed position and persist it. Fail-safe."""
         trade_id = self._open_trade_ids.pop(symbol, None)
@@ -1976,7 +1992,7 @@ class HLExecutorAgent(BaseAgent):
             )
             if n_exits != 1:
                 closed = dataclasses.replace(closed, n_exits=n_exits)
-            net_fields = self._journal_net_fields(trade_id, closed)
+            net_fields = self._journal_net_fields(trade_id, closed, funding_usd)
             if net_fields:
                 closed = dataclasses.replace(closed, **net_fields)
             if self._db is not None:
@@ -1987,7 +2003,9 @@ class HLExecutorAgent(BaseAgent):
                 "[hl_executor] Failed to close journal entry for %s", symbol, exc_info=True
             )
 
-    def _journal_net_fields(self, trade_id: str, closed: ClosedTrade) -> dict:
+    def _journal_net_fields(
+        self, trade_id: str, closed: ClosedTrade, funding_usd: float = 0.0
+    ) -> dict:
         """A2 (Net-Edge Reset story 252): honest net accounting for a LIVE journal
         row, reusing A1's ``_paper_close_accounting`` as the single cost owner.
 
@@ -1999,7 +2017,9 @@ class HLExecutorAgent(BaseAgent):
         shadow-trail paths never call this.
         """
         try:
-            accounting = self._paper_close_accounting(trade_id, closed.exit_px)
+            accounting = self._paper_close_accounting(
+                trade_id, closed.exit_px, funding_usd=funding_usd
+            )
             data = self.redis_ops.hash_get(hl_trade_log(trade_id)) or {}
             size = float(data.get("size") or 0.0)
             net_pnl = float(accounting.get("net_pnl_usd") or 0.0)
@@ -2220,6 +2240,10 @@ class HLExecutorAgent(BaseAgent):
             # keeps its name; the owner of the concept is exits/time_stop.py.
             "time_stop_sec": horizon_seconds(self._time_stop_bars, pos.bar_interval),
             "bar_interval": pos.bar_interval,
+            # B2 — running funding accrual survives restart so a rehydrated hold
+            # keeps its history and covers the downtime gap on its first cycle.
+            "funding_usd": pos.funding_usd,
+            "funding_last_accrual_ts": pos.funding_last_accrual_ts,
             # M0.1 tranche state (also the M0.3 restart-rehydrate source of truth).
             "initial_size": pos.initial_size,
             "tp_targets_px": list(pos.tp_targets_px),

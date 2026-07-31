@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from exits.time_stop import resolve_time_stop_bars
 from exits.tp_split_policy import TPSplitPolicy
+from features.funding import FUNDING_RATE_PERIOD_HOURS
 
 if TYPE_CHECKING:
     from exits.stop_engine import StopPlan
@@ -35,7 +36,6 @@ REGIME_RANGE = "RANGE"
 REGIME_VOLATILE = "VOLATILE"
 
 _BPS = 10_000.0
-_FUNDING_PERIODS_PER_DAY = 8.0  # features funding_rate is the 8h rate (SPEC-009 S5.1)
 
 # Documented in-calculator defaults (SPEC-009 S5, S13). Used when the config dict
 # is missing a key so a missing/partial dict never crashes the trading path.
@@ -372,5 +372,5 @@ def _funding_fraction(features: dict[str, Any], config: dict[str, Any]) -> float
     if rate is None:
         return 0.0
     hold_hours = float(config.get("expected_hold_hours", _DEFAULT_EXPECTED_HOLD_HOURS))
-    per_hour = abs(float(rate)) / _FUNDING_PERIODS_PER_DAY
+    per_hour = abs(float(rate)) / FUNDING_RATE_PERIOD_HOURS
     return per_hour * hold_hours
