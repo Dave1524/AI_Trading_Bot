@@ -8,8 +8,10 @@ by ``tests/unit/test_hl_research_feature_parity.py``.
 
 Why a separate builder instead of driving the live engine: later phases (S1) run this
 same builder on dollar / trade-imbalance bars, which the 1m-hardwired engine cannot
-consume. Phase 0 is the 1m time-bar baseline; HTF (5m/15m+) aggregation parity is a
-Phase-1 follow-up. Input is assumed deduped — compose ``condition_events(...)`` upstream.
+consume. Phase 0 is the 1m time-bar baseline; HTF (15m/1h) parity is
+``research.htf_feature_builder`` (C2, Net-Edge Reset story 258) — ``build_htf`` below
+is a thin delegate to it, kept as a method here so callers have one builder object.
+Input is assumed deduped — compose ``condition_events(...)`` upstream.
 """
 
 from __future__ import annotations
@@ -43,10 +45,20 @@ from features.volume_profile import (
     vp_feature_values,
 )
 from market_data.orderbook import OrderBook
+from research.htf_feature_builder import HTF_PARITY_FEATURE_KEYS, HTF_PARITY_INTERVALS
+from research.htf_feature_builder import build_htf as _build_htf
+
+# Re-exported for callers that imported these from feature_builder pre-split.
+__all__ = [
+    "HTF_PARITY_FEATURE_KEYS",
+    "HTF_PARITY_INTERVALS",
+    "PARITY_FEATURE_KEYS",
+    "ResearchFeatureBuilder",
+]
 
 # The feature set the builder computes AND the live engine publishes for a 1m bar — the
-# parity contract's shared keys (1m TA + microstructure + macro). HTF (5m/15m+) keys are
-# out of Phase-0 scope.
+# parity contract's shared keys (1m TA + microstructure + macro). HTF (15m/1h+) keys are
+# covered separately by research.htf_feature_builder.HTF_PARITY_FEATURE_KEYS.
 PARITY_FEATURE_KEYS: tuple[str, ...] = (
     "atr_1m", "ema9_1m", "ema20_1m", "ema21_1m", "vwap_1m", "adx_1m",
     "bb_upper_1m", "bb_mid_1m", "bb_lower_1m",
@@ -105,6 +117,26 @@ class ResearchFeatureBuilder:
             elif isinstance(event, OI):
                 self._on_oi(event)
         return snapshots
+
+    def build_htf(self, events: Iterable[object], interval: str) -> list[dict]:
+        """C2: batch HTF (15m/1h) parity path — one snapshot per CLOSED `interval` bar.
+
+        Thin delegate to ``research.htf_feature_builder.build_htf``, passing this
+        instance's TA config through so the HTF indicator family is constructed with
+        the SAME kwargs as the 1m path. See that module for the full contract; kept
+        as a method here so callers use one builder object for both 1m and HTF.
+        """
+        return _build_htf(
+            events,
+            interval,
+            range_window_bars=self._range_window_bars,
+            range_min_bars=self._range_min_bars,
+            volume_sma_window=self._volume_sma_window,
+            vp_bins=self._vp_bins,
+            vp_value_area_pct=self._vp_value_area_pct,
+            vp_hvn_z=self._vp_hvn_z,
+            vp_lvn_poc_fraction=self._vp_lvn_poc_fraction,
+        )
 
     def _on_candle(self, event: Candle) -> dict | None:
         if event.timeframe != Timeframe.M1:
