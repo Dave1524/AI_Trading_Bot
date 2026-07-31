@@ -946,15 +946,18 @@ class PipelineBacktester:
         point so a run ending mid-position reflects the post-close net, not a
         stale gross-unrealized snapshot.
 
-        OUT OF SCOPE (documented, not fixed here — a different bug class):
-        this method never reads ``pos.funding_usd`` while a position is open,
-        so a held position's continuous mark-to-market under-states accrued
-        funding between bars. That is a continuous-MTM-fidelity gap, not the
-        end-of-run staleness B1 fixes — it needs its own brief.
+        The open leg includes the position's ACCRUED funding (net-edge B2,
+        closes backtest trap #7): before this, a held position's continuous
+        mark-to-market under-stated funding for the whole hold, so any
+        drawdown/Sharpe/MC-ruin metric computed from the CURVE (rather than
+        closed-trade R) was optimistic on funding-paying holds. No double
+        count: ``_close`` books the same accumulated value into
+        ``_realized_net`` at the moment the open leg disappears.
         """
         equity = self._capital_usd + self._realized_net
         if self._pos is not None:
             equity += _excursion(self._pos.side, self._pos.entry_px, mark_px) * self._pos.size
+            equity += self._pos.funding_usd
         return equity
 
     def _record_row(
