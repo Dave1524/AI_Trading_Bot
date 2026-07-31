@@ -60,6 +60,7 @@ from exits.chandelier import ChandelierTrail
 from exits.ratchet import is_runner_phase, next_ratchet_stop_px
 from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TAKER_FEE_BPS_PER_LEG, TargetPlan, compute_target_plan
+from exits.time_stop import resolve_time_stop_bars
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from features.online import OnlineFeatureEngine
 from risk.hl_edge_vs_cost import edge_vs_cost_reason
@@ -212,7 +213,10 @@ class PipelineBacktester:
         self._slippage_bps = float(config.get("slippage_bps", _DEFAULT_SLIPPAGE_BPS))
         self._slippage_frac = self._slippage_bps / _BPS
         self._chandelier_period = int(config.get("chandelier_period", _DEFAULT_CHANDELIER_PERIOD))
-        self._time_stop_bars = int(config.get("time_stop_bars", 0))
+        # Resolved through the one owner (exits/time_stop.py) so a config still
+        # carrying the legacy wall-clock keys refuses loudly instead of silently
+        # running clockless against a clocked live engine (Snag #67).
+        self._time_stop_bars = resolve_time_stop_bars(config, context="backtest config")
         self._k_trail_runner = float(config.get("k_trail", _DEFAULT_K_TRAIL_RUNNER))
         # No bar duration is read from config here. Funding accrual (B2) pro-rates
         # by the bar's real elapsed time, measured per run by ``_spacing`` (set in

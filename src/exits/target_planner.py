@@ -22,6 +22,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from exits.time_stop import resolve_time_stop_bars
 from exits.tp_split_policy import TPSplitPolicy
 
 if TYPE_CHECKING:
@@ -61,8 +62,6 @@ _DEFAULT_PARTIAL_TRENDING = 0.0
 _DEFAULT_PARTIAL_RANGE = 0.5
 _DEFAULT_BREAKEVEN_AT_R = 1.0
 _DEFAULT_BREAKEVEN_ENABLED = True
-_DEFAULT_TIME_STOP_SEC = 3600
-_DEFAULT_TIME_STOP_SEC_RANGE = 1800
 _DEFAULT_SLIPPAGE_BPS_LEG = 5.0
 # Public: the HL taker fee per leg, mirrored (not redefined) by defaults.yaml
 # hyperliquid.exits.target_planner.taker_fee_entry_bps/taker_fee_exit_bps. The
@@ -95,7 +94,7 @@ class TargetPlan:
     partial_size_pct: float                # 0.0 = no partial; e.g. 0.5 = 50% at T1
     breakeven_at_r: float                  # move stop to BE when MFE reaches this R
     breakeven_enabled: bool                # tunable (SPEC-009 S5.2)
-    time_stop_sec: int                     # 0 = disabled
+    time_stop_bars: int                    # bars of the strategy's clock; 0 = disabled
     expected_net_r: float                  # net R at first target (must be > 0)
     cost_deduction_r: float                # total cost in R units (stored for MAE/MFE)
     # M0.1 multi-tranche ladder (empty = legacy single target). Rung k sits at
@@ -205,7 +204,7 @@ def _assemble(
         partial_size_pct=_partial_size_pct(regime, config),
         breakeven_at_r=float(config.get("breakeven_at_r", _DEFAULT_BREAKEVEN_AT_R)),
         breakeven_enabled=bool(config.get("breakeven_enabled", _DEFAULT_BREAKEVEN_ENABLED)),
-        time_stop_sec=_time_stop_sec(regime, config),
+        time_stop_bars=resolve_time_stop_bars(config, context="target_planner config"),
         expected_net_r=net_r,
         cost_deduction_r=cost_r,
         targets_px=_ladder_px(entry_px, side, net_target_1_px, tp_split),
@@ -329,12 +328,6 @@ def _partial_size_pct(regime: str, config: dict[str, Any]) -> float:
     if regime == REGIME_RANGE:
         return float(config.get("partial_size_pct_range", _DEFAULT_PARTIAL_RANGE))
     return float(config.get("partial_size_pct_trending", _DEFAULT_PARTIAL_TRENDING))
-
-
-def _time_stop_sec(regime: str, config: dict[str, Any]) -> int:
-    if regime == REGIME_RANGE:
-        return int(config.get("time_stop_sec_range", _DEFAULT_TIME_STOP_SEC_RANGE))
-    return int(config.get("time_stop_sec", _DEFAULT_TIME_STOP_SEC))
 
 
 def _cost_r(entry_px: float, r_dist: float, features: dict[str, Any], config: dict[str, Any]) -> float:

@@ -46,8 +46,7 @@ def _cfg(**overrides: Any) -> dict[str, Any]:
         "partial_size_pct_range": 0.5,
         "breakeven_at_r": 1.0,
         "breakeven_enabled": True,
-        "time_stop_sec": 3600,
-        "time_stop_sec_range": 1800,
+        "time_stop_bars": 24,
         # Low costs so the gate passes unless a test raises them.
         "entry_slippage_bps": 1.0,
         "exit_slippage_bps": 1.0,

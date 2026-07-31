@@ -55,8 +55,7 @@ def _cfg(**overrides: Any) -> dict[str, Any]:
         "partial_size_pct_range": 0.5,
         "breakeven_at_r": 1.0,
         "breakeven_enabled": True,
-        "time_stop_sec": 3600,
-        "time_stop_sec_range": 1800,
+        "time_stop_bars": 24,
         # Cost model — low costs so the gate passes unless a test raises them.
         "entry_slippage_bps": 1.0,
         "exit_slippage_bps": 1.0,
@@ -284,22 +283,28 @@ class TestBreakevenAndTimeStop:
         assert plan.breakeven_enabled is True  # default ON per SPEC-009 S5.2
         assert plan.breakeven_at_r == pytest.approx(1.0)
 
-    def test_time_stop_range_override(self):
-        plan = compute_target_plan(_stop_plan("LONG", "RANGE"), ENTRY, "LONG", _feats(), _cfg())
-        assert plan is not None
-        assert plan.time_stop_sec == 1800  # RANGE override
-
-    def test_time_stop_trending_default(self):
-        plan = compute_target_plan(_stop_plan("LONG", "TRENDING"), ENTRY, "LONG", _feats(), _cfg())
-        assert plan is not None
-        assert plan.time_stop_sec == 3600  # global default for non-range
+    def test_time_stop_bars_propagate_to_every_regime(self):
+        # One global bar count; the position's own clock scales it (exits/time_stop.py).
+        for regime in ("RANGE", "TRENDING"):
+            plan = compute_target_plan(_stop_plan("LONG", regime), ENTRY, "LONG", _feats(), _cfg())
+            assert plan is not None
+            assert plan.time_stop_bars == 24
 
     def test_time_stop_zero_disables(self):
         plan = compute_target_plan(
-            _stop_plan("LONG", "TRENDING"), ENTRY, "LONG", _feats(), _cfg(time_stop_sec=0)
+            _stop_plan("LONG", "TRENDING"), ENTRY, "LONG", _feats(), _cfg(time_stop_bars=0)
         )
         assert plan is not None
-        assert plan.time_stop_sec == 0
+        assert plan.time_stop_bars == 0
+
+    def test_legacy_seconds_key_degrades_failure_safe(self):
+        # compute_target_plan never raises into the trading path (SPEC-009 S9):
+        # a legacy wall-clock key means no plan, not a silently mapped horizon.
+        # The LOUD refusal happens at config load (see exits/time_stop.py).
+        plan = compute_target_plan(
+            _stop_plan("LONG", "TRENDING"), ENTRY, "LONG", _feats(), _cfg(time_stop_sec=3600)
+        )
+        assert plan is None
 
 
 # ---------------------------------------------------------------------------

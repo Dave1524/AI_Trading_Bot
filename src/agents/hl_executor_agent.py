@@ -43,7 +43,9 @@ from exits.target_planner import (
     HONEST_SLIPPAGE_BPS_PER_LEG,
     TAKER_FEE_BPS_PER_LEG,
 )
+from exits.time_stop import horizon_seconds, resolve_time_stop_bars
 from exits.trade_journal import ClosedTrade, TradeJournal
+from market_data.candles import KNOWN_BAR_INTERVALS
 from monitoring.metrics import MetricsEmitter
 from pre_trade.context import PreTradeContext
 from redis_layer.client import RedisClient
@@ -69,6 +71,7 @@ from risk.hl_manual_intent_gate import validate_manual_intent
 from risk.hl_stop_hit_monitor import HLStopHitMonitor
 from storage import hl_fills_repo, journal_repo
 from storage.database import DatabaseManager
+from strategy import registry as strategy_registry
 from strategy.base import Signal
 from venues.hyperliquid.adapters import (
     count_resumed_skip,
@@ -167,6 +170,10 @@ class _OpenPosition:
     closed_size: float = 0.0
     closed_notional: float = 0.0
     setup_id: str = ""
+    # The strategy's clock, resolved from the registry at fill (via setup_id) and
+    # journaled with the position — so a time_stop exit is explicable after the
+    # fact and a registry edit mid-hold cannot retroactively change a live horizon.
+    bar_interval: str = "1m"
     # M0.3 stop style: "" = legacy MFE-breakeven + Chandelier trail; "ratchet" =
     # stop moves only on tranche fills (entry after TP1, TP(k-1) after TPk).
     stop_style: str = ""
@@ -247,7 +254,11 @@ class HLExecutorAgent(BaseAgent):
         )
         self._breakeven_at_r = float(risk_config.get("breakeven_at_r", 1.0))
         tp_cfg = config.hyperliquid.target_planner_config()
-        self._time_stop_sec = float(tp_cfg.get("time_stop_sec", 0) or 0)
+        # Bars of the position's own clock (exits/time_stop.py owns the conversion);
+        # legacy wall-clock keys refuse loudly here — i.e. at startup, not mid-trade.
+        self._time_stop_bars = resolve_time_stop_bars(
+            tp_cfg, context="hyperliquid.exits.target_planner"
+        )
         # SPEC-009 S3.3 Chandelier trail: hang the stop k_trail*ATR off the favorable
         # extreme once TRAILING, reading ATR from the same key the stop engine uses.
         self._k_trail = float(tp_cfg.get("k_trail", 3.0))
@@ -283,8 +294,11 @@ class HLExecutorAgent(BaseAgent):
             ShadowBookkeeper(
                 breakeven_at_r=self._breakeven_at_r,
                 k_trail=self._k_trail,
-                # NOT self._time_stop_sec — the control arm keeps the clock the live
-                # arm dropped, otherwise there is nothing to measure the removal against.
+                # NOT derived from self._time_stop_bars — the control arm keeps the
+                # wall-clock horizon the live arm dropped, otherwise there is nothing
+                # to measure the removal against. Deliberately the ONE site not on
+                # exits/time_stop.py: re-expressing a frozen historical control in
+                # bars would change what the A/B measured (de0bf3e).
                 time_stop_sec=float(risk_config.get("shadow_time_stop_sec", 3600.0) or 0.0),
             )
             if bool(risk_config.get("shadow_exits_enabled", True))
@@ -473,6 +487,7 @@ class HLExecutorAgent(BaseAgent):
                 closed_size=float(data.get("closed_size", 0) or 0),
                 closed_notional=float(data.get("closed_notional", 0) or 0),
                 setup_id=str(data.get("setup_id", "")),
+                bar_interval=self._valid_bar_interval(data.get("bar_interval")),
                 stop_style=str(data.get("stop_style", "")),
                 runner_trailing=bool(data.get("runner_trailing", False)),
             )
@@ -914,6 +929,7 @@ class HLExecutorAgent(BaseAgent):
             tp_targets_px=tp_targets,
             tp_fractions=tp_fractions,
             setup_id=signal.setup_id,
+            bar_interval=self._bar_interval_for_setup(signal.setup_id),
             stop_style=pre_ctx.exit_rules.stop_style if pre_ctx is not None else "",
         )
 
@@ -1233,9 +1249,23 @@ class HLExecutorAgent(BaseAgent):
         return "stop_hit"
 
     def _time_stop_elapsed(self, pos: _OpenPosition) -> bool:
-        if self._time_stop_sec <= 0 or pos.filled_ts <= 0:
+        horizon = horizon_seconds(self._time_stop_bars, pos.bar_interval)
+        if horizon <= 0 or pos.filled_ts <= 0:
             return False
-        return (time.time() - pos.filled_ts) >= self._time_stop_sec
+        return (time.time() - pos.filled_ts) >= horizon
+
+    @staticmethod
+    def _bar_interval_for_setup(setup_id: str) -> str:
+        """The strategy's clock from the registry; unknown setup -> legacy 1m."""
+        try:
+            return strategy_registry.get_meta(setup_id).bar_interval
+        except Exception:
+            return "1m"
+
+    @staticmethod
+    def _valid_bar_interval(raw: object) -> str:
+        interval = str(raw or "1m")
+        return interval if interval in KNOWN_BAR_INTERVALS else "1m"
 
     def _maybe_move_breakeven(self, pos: _OpenPosition, mark: float) -> None:
         """Move the stop to breakeven once unrealized PnL reaches breakeven_at_r (S5.2)."""
@@ -1603,8 +1633,25 @@ class HLExecutorAgent(BaseAgent):
         if count_flatten and self._circuit_breaker is not None:
             self._circuit_breaker.record_flatten()
         self._update_trade_log_exit(
-            trade_id, exit_reason, flatten_reason, exit_px, realized_r, vwap_px
+            trade_id,
+            exit_reason,
+            flatten_reason,
+            exit_px,
+            realized_r,
+            vwap_px,
+            extra_fields=self._time_stop_exit_fields(pos, exit_reason),
         )
+
+    def _time_stop_exit_fields(
+        self, pos: _OpenPosition, exit_reason: str
+    ) -> dict[str, str]:
+        """AC: a time_stop row must explain itself — the bars and clock that closed it."""
+        if exit_reason != "time_stop":
+            return {}
+        return {
+            "time_stop_bars": str(self._time_stop_bars),
+            "bar_interval": pos.bar_interval,
+        }
 
     def _flatten_position(self, sym: str, reason: str) -> None:
         """Market reduce-only flatten at the current mark. Fail-safe — never raises."""
@@ -1835,6 +1882,7 @@ class HLExecutorAgent(BaseAgent):
         exit_px: float,
         realized_r: str,
         exit_vwap_px: float | None = None,
+        extra_fields: dict[str, str] | None = None,
     ) -> None:
         """Merge the terminal lifecycle + exit facts onto the trade-log hash.
 
@@ -1866,6 +1914,7 @@ class HLExecutorAgent(BaseAgent):
                     "realized_r": realized_r,
                     "exit_vwap_px": str(exit_vwap_px if exit_vwap_px is not None else exit_px),
                     **accounting,
+                    **(extra_fields or {}),
                 },
             )
             if self._db is not None:
@@ -2167,7 +2216,10 @@ class HLExecutorAgent(BaseAgent):
             "mfe_px": journal_entry.mfe_px if journal_entry else 0.0,
             "sample_count": journal_entry.sample_count if journal_entry else 0,
             "regime_at_entry": pos.regime_at_entry,
-            "time_stop_sec": self._time_stop_sec,
+            # Derived display fact (bars x the position's clock) — the dashboard key
+            # keeps its name; the owner of the concept is exits/time_stop.py.
+            "time_stop_sec": horizon_seconds(self._time_stop_bars, pos.bar_interval),
+            "bar_interval": pos.bar_interval,
             # M0.1 tranche state (also the M0.3 restart-rehydrate source of truth).
             "initial_size": pos.initial_size,
             "tp_targets_px": list(pos.tp_targets_px),

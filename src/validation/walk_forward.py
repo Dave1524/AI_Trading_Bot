@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from domain import Candle, L2Book, Side
 from execution.paper_sim import Order
+from exits.time_stop import resolve_time_stop_bars
 from features.ta import StreamingATR
 from validation.cost_model import CostAdjustedExpectancy
 
@@ -85,6 +86,7 @@ class _Position:
     target_px: float
     stop_distance: float
     entry_ts_ms: int
+    bars_held: int = 0
 
 
 class WalkForwardRunner:
@@ -143,7 +145,12 @@ class _SimTradeEngine:
         self._paper_sim = paper_sim
         self._k_atr = float(exit_config.get("k_atr", 2.0))
         self._target_r = float(exit_config.get("target_r", exit_config.get("min_r", 2.0)))
-        self._time_stop_sec = float(exit_config.get("time_stop_sec", 0) or 0)
+        # Bars of the replayed clock, via the one owner (exits/time_stop.py) —
+        # the same count the pipeline backtester enforces, so the two harnesses
+        # cannot hold a position to different horizons (Snag #67).
+        self._time_stop_bars = resolve_time_stop_bars(
+            exit_config, context="walk-forward exit config"
+        )
         self._atr = StreamingATR(config.atr_period)
         self._highs: deque = deque(maxlen=config.breakout_lookback)
         self._lows: deque = deque(maxlen=config.breakout_lookback)
@@ -203,19 +210,16 @@ class _SimTradeEngine:
     def _manage_open(self, candle: Candle) -> None:
         pos = self._position
         exit_px = _exit_price(pos, candle)
-        if exit_px is None and self._time_expired(candle):
-            exit_px = candle.close
+        if exit_px is None:
+            pos.bars_held += 1
+            if self._time_stop_bars > 0 and pos.bars_held >= self._time_stop_bars:
+                exit_px = candle.close
         if exit_px is None:
             return
         sign = 1.0 if pos.side == Side.LONG else -1.0
         gross_r = sign * (exit_px - pos.entry_px) / pos.stop_distance
         self.trades.append(_SimTrade(gross_r=gross_r, stop_distance_pct=pos.stop_distance / pos.entry_px))
         self._position = None
-
-    def _time_expired(self, candle: Candle) -> bool:
-        if self._time_stop_sec <= 0:
-            return False
-        return (candle.exchange_ts - self._position.entry_ts_ms) / 1000.0 >= self._time_stop_sec
 
 
 def _exit_price(pos: _Position, candle: Candle) -> float | None:

@@ -119,7 +119,16 @@ def _normalize_trading_venues(venues: list[str]) -> list[str]:
 
 def _validate_config(config: GlobalConfig) -> None:
     """Validate config values. Raises ValueError on invalid values."""
+    from exits.time_stop import reject_legacy_time_stop_keys
+
     config.trading.venues = _normalize_trading_venues(list(config.trading.venues))
+    # The time stop is bars of the strategy's clock (exits/time_stop.py); a YAML
+    # still carrying the wall-clock keys fails HERE, at load — a silent map is
+    # how flat-seconds behavior would survive the rename (Snag #67).
+    reject_legacy_time_stop_keys(
+        config.hyperliquid.target_planner_config(),
+        context="hyperliquid.exits.target_planner",
+    )
     if not (0 < config.risk.max_position_pct <= 1):
         raise ValueError(f"max_position_pct must be in (0, 1], got {config.risk.max_position_pct}")
     if config.risk.max_position_pct > config.risk.max_position_pct_hard_cap:

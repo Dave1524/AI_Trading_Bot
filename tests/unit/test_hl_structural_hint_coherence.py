@@ -30,7 +30,7 @@ def _structural_plan(side: str, net_px: float) -> TargetPlan:
         partial_size_pct=0.0,
         breakeven_at_r=1.0,
         breakeven_enabled=True,
-        time_stop_sec=3600,
+        time_stop_bars=24,
         expected_net_r=1.2,
         cost_deduction_r=0.05,
         target_basis="structure",

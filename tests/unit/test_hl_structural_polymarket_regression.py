@@ -38,7 +38,7 @@ def _target_cfg() -> dict:
         "structure_target": True, "k_trail": 3.0,
         "partial_size_pct_trending": 0.0, "partial_size_pct_range": 0.5,
         "breakeven_at_r": 1.0, "breakeven_enabled": True,
-        "time_stop_sec": 3600, "time_stop_sec_range": 1800,
+        "time_stop_bars": 24,
         "entry_slippage_bps": 1.0, "exit_slippage_bps": 1.0,
         "taker_fee_entry_bps": 1.0, "taker_fee_exit_bps": 1.0, "expected_hold_hours": 4,
     }
