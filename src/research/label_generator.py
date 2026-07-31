@@ -30,7 +30,6 @@ from exits.stop_engine import StopPlan, compute_stop_plan
 from exits.target_planner import TargetPlan, compute_target_plan
 from exits.trade_intent_hints import apply_stop_hint, apply_targets_hint
 from features.online import OnlineFeatureEngine
-from market_data.candles import bar_interval_seconds
 from research.label_row import DEFAULT_VARIANT, LabeledRow
 from research.labeling import DEFAULT_ROUND_TRIP_BPS, barriers_from_plans, label_triple_barrier
 from research.null_redis_ops import NullRedisOps
@@ -53,16 +52,18 @@ class _Entry:
     entry_ts_ms: int
 
 
-def max_hold_bars_from_plan(target_plan: TargetPlan, bar_seconds: float, default: int) -> int:
-    """The vertical barrier in bars = ``time_stop_sec / bar_seconds`` (>= 1).
+def max_hold_bars_from_plan(target_plan: TargetPlan, default: int) -> int:
+    """The vertical barrier IS the plan's bar count — no arithmetic of our own.
 
-    Falls back to ``default`` when the plan disables the time stop (``time_stop_sec``
-    <= 0) or the interval is unknown — so a labeled trade always has a finite horizon.
+    The plan already speaks bars of the strategy's clock (``exits/time_stop.py``
+    owns the concept), so the old ``time_stop_sec / bar_seconds`` division is
+    gone. Falls back to ``default`` when the plan disables the time stop, so a
+    labeled trade always has a finite horizon.
     """
-    time_stop_sec = int(getattr(target_plan, "time_stop_sec", 0) or 0)
-    if time_stop_sec <= 0 or bar_seconds <= 0:
+    time_stop_bars = int(getattr(target_plan, "time_stop_bars", 0) or 0)
+    if time_stop_bars <= 0:
         return default
-    return max(1, round(time_stop_sec / bar_seconds))
+    return time_stop_bars
 
 
 class LabelGenerator:
@@ -82,10 +83,6 @@ class LabelGenerator:
         self._round_trip_bps = float(round_trip_bps)
         self._default_max_hold = int(default_max_hold_bars)
         self._variant = variant
-        self._bar_seconds = float(
-            config.get("bar_seconds")
-            or bar_interval_seconds(str(config.get("bar_interval", "1m")), default=60.0)
-        )
 
     def generate(self, source: object) -> list[LabeledRow]:
         """Scan every bar for entries, then label each — returns one row per entry.
@@ -169,7 +166,7 @@ class LabelGenerator:
         target_plan = self._target_plan(entry, stop_plan)
         if target_plan is None:
             return None
-        max_hold = max_hold_bars_from_plan(target_plan, self._bar_seconds, self._default_max_hold)
+        max_hold = max_hold_bars_from_plan(target_plan, self._default_max_hold)
         barrier = barriers_from_plans(
             entry_px=entry.entry_px,
             side=entry.signal.side,

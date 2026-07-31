@@ -32,7 +32,7 @@ def _live_agent():
 def test_shadow_keeps_its_clock_while_live_has_none() -> None:
     agent = _live_agent()
 
-    assert agent._time_stop_sec == 0, "live arm should ship with the time stop off"
+    assert agent._time_stop_bars == 0, "live arm should ship with the time stop off"
     assert agent._shadow is not None
     assert agent._shadow._time_stop_sec > 0, (
         "control arm lost its time stop — the A/B has nothing to measure against"

@@ -46,7 +46,7 @@ def _target_plan(**overrides: object) -> TargetPlan:
         partial_size_pct=0.5,
         breakeven_at_r=1.0,
         breakeven_enabled=True,
-        time_stop_sec=1800,
+        time_stop_bars=24,
         expected_net_r=2.0,
         cost_deduction_r=0.05,
         targets_px=(),

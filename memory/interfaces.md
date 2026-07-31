@@ -2341,3 +2341,28 @@ Research-only (§9). One-time-per-journal backfill that makes the honest DSR `N`
 - `dashboard_api/models/hl_daily_analysis_models.HLDailyAnalysisResponse` gains 3 optional fields (default None, so pre-A4 frozen snapshots still validate): `rMultipleNet: RMultipleDistribution | None`, `sharpeNet: float | None`, `feeDragR: float | None`. Built by `daily_analysis._net_r_block(journal_rows)` from rows carrying `net_realized_R` (NULL rows skipped → live/backfilled-only); `feeDragR = mean(gross) − mean(net)` over paired rows; `sharpeNet` None when <2 net rows.
 - Frontend `schemas/hyperliquid.ts`: `hlScorecardRowSchema.avg_net_realized_R: z.number().nullish()`; extracted `hlRMultipleDistributionSchema`; daily-analysis schema gains `rMultipleNet` (nullish object) + `sharpeNet`/`feeDragR` (nullish). `DailyAnalysisCard` leads with Net Avg R + Net Sharpe (gross demoted to a labeled sub-line + fee drag); `StrategyLeaderboardPanel` adds a "Fee R" net-drag column + a "R columns are gross" label. NULL-net → "net n/a"/"n/a" everywhere.
 - `vite.config.ts` `test.exclude` now spreads `configDefaults.exclude` + `**/.worktrees/**` + `**/worktrees/**` — `npm run test:ui` no longer sweeps stale worktree copies (matches a clean CI checkout).
+
+---
+
+## exits/time_stop.py  [B1/2026-07-31]
+LEGACY_TIME_STOP_KEYS: tuple[str, ...]         # ("time_stop_sec", "time_stop_sec_range") — REFUSED wherever resolved
+reject_legacy_time_stop_keys(config: Mapping, context="config") → None   # raises ValueError when a legacy key is present
+resolve_time_stop_bars(config: Mapping, context="config") → int          # time_stop_bars (0 = disabled); refuses legacy keys
+horizon_seconds(time_stop_bars: int, bar_interval: str) → float          # bars × bar_interval_seconds; 0.0 = disabled; raises on unknown interval
+NOTE: the ONE owner of the time-stop concept (Snag #67). Sites: target_planner (plan.time_stop_bars),
+HLExecutorAgent (per-position bar_interval), pipeline_backtester, walk_forward, config_adapter._research_frame (derives from live).
+shadow_time_stop_sec is deliberately exempt (frozen A/B control, wall-clock by design).
+
+## exits/target_planner.py change  [B1/2026-07-31]
+TargetPlan.time_stop_bars: int   # REPLACES time_stop_sec; bars of the strategy's clock, 0 = disabled
+
+## agents/hl_executor_agent.py additions  [B1/2026-07-31]
+_OpenPosition.bar_interval: str = "1m"     # the strategy's clock, resolved from registry at fill; published + rehydrated
+HLExecutorAgent._time_stop_bars: int       # replaces _time_stop_sec; from resolve_time_stop_bars(tp_cfg)
+HLExecutorAgent._bar_interval_for_setup(setup_id) → str     # registry get_meta().bar_interval; unknown → "1m"
+HLExecutorAgent._valid_bar_interval(raw) → str              # payload restore validation vs KNOWN_BAR_INTERVALS
+Position payload: + "bar_interval"; "time_stop_sec" is now a per-position DERIVED display value.
+A time_stop trade-log row additionally carries {time_stop_bars, bar_interval}.
+
+## research/label_generator.py change  [B1/2026-07-31]
+max_hold_bars_from_plan(target_plan, default) → int   # signature changed (bar_seconds param dropped); reads plan.time_stop_bars directly

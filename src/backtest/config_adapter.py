@@ -25,7 +25,10 @@ cannot happen at all: anything not overlaid resolves from the live builder.
 ``chandelier_period``, ``time_stop_bars``, ``exit_style``,
 ``require_microstructure_gates``) have no live counterpart — live has no notion of
 replaying an interval or of a simulated fill's realised cost.  They are the sim's
-own frame, not a divergence, and are documented in ``_research_frame``.
+own frame, not a divergence, and are documented in ``_research_frame``.  Two of
+them are DERIVED from live rather than declared (``taker_fee_bps`` from
+``taker_fee_entry_bps``; ``time_stop_bars`` via ``exits.time_stop`` — Snag #67),
+so the frame cannot drift from what live enforces.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from typing import Any, Mapping, Sequence
 from config.hl_runtime_defaults import build_hl_runtime_defaults, material_runtime_keys
 from config.schema import GlobalConfig
 from exits.target_planner import HONEST_SLIPPAGE_BPS_PER_LEG
+from exits.time_stop import resolve_time_stop_bars
 
 # Realised per-leg cost charged on simulated fills. 2.5 fee + 3.5 slippage = the
 # ~12 bps honest round trip CLAUDE.md names as the HL fee floor. The fee side is
@@ -182,7 +186,9 @@ def _research_frame(bar_interval: str, live: Mapping[str, Any]) -> dict[str, Any
         "taker_fee_bps": float(live["taker_fee_entry_bps"]),
         "slippage_bps": _HONEST_SLIPPAGE_BPS_PER_LEG,
         "chandelier_period": _DEFAULT_CHANDELIER_PERIOD,
-        "time_stop_bars": 0,  # 0 = disabled; bar-count time stop, not wall-clock
+        # DERIVED from live, never declared (Snag #67): the harness runs whatever
+        # horizon live enforces, expressed in bars of the strategy's clock.
+        "time_stop_bars": resolve_time_stop_bars(live, context="live runtime config"),
         "exit_style": "ratchet",  # matches live stop management; "frozen" is the A/B
         "require_microstructure_gates": True,
     }

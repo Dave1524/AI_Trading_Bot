@@ -204,18 +204,17 @@ def test_hl_generate_via_clean_candle_source() -> None:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
-    ("time_stop_sec", "bar_seconds", "default", "want"),
+    ("time_stop_bars", "default", "want"),
     [
-        (3600, 60.0, 60, 60),    # TRENDING 1h time stop at 1m bars
-        (1800, 60.0, 60, 30),    # RANGE 30m time stop at 1m bars
-        (3600, 300.0, 60, 12),   # 1h time stop at 5m bars
-        (0, 60.0, 45, 45),       # disabled time stop → default
-        (3600, 0.0, 45, 45),     # unknown interval → default
+        (60, 60, 60),   # enabled → the plan's bar count IS the barrier
+        (24, 60, 24),   # bars pass through untouched — no seconds arithmetic
+        (0, 45, 45),    # disabled time stop → default
+        (-1, 45, 45),   # malformed → default (fail-safe)
     ],
 )
-def test_hl_max_hold_bars_from_time_stop(time_stop_sec, bar_seconds, default, want) -> None:
-    plan = SimpleNamespace(time_stop_sec=time_stop_sec)
-    assert max_hold_bars_from_plan(plan, bar_seconds, default) == want
+def test_hl_max_hold_bars_from_time_stop(time_stop_bars, default, want) -> None:
+    plan = SimpleNamespace(time_stop_bars=time_stop_bars)
+    assert max_hold_bars_from_plan(plan, default) == want
 
 
 # ---------------------------------------------------------------------------

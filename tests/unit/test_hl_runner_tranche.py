@@ -82,11 +82,12 @@ class TestRunnerPersists:
 
     def test_time_stop_still_closes_a_runner(self):
         # Pin the horizon locally: shipped config disables the time stop (0), but
-        # the mechanism must keep working for anyone who re-enables it.
-        self.agent._time_stop_sec = 3600.0
+        # the mechanism must keep working for anyone who re-enables it. 60 bars of
+        # the position's 1m clock = the old 3600 s horizon.
+        self.agent._time_stop_bars = 60
         pos = self._run_to_runner()
         trade_id = pos.trade_id
-        pos.filled_ts = time.time() - (self.agent._time_stop_sec + 60)
+        pos.filled_ts = time.time() - (3600.0 + 60)
 
         # Park BETWEEN the breakeven stop and TP2 so only the time stop can fire.
         _cycle_at(self.ops, self.agent, 50_500.0)

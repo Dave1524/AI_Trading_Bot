@@ -31,8 +31,7 @@ class TestTargetPlannerConfigAccessor:
         assert tp["breakeven_enabled"] is True
         # Time stop is off in both regimes (2026-07-30). The two keys are one
         # concept split across planner and executor — they must stay in lockstep.
-        assert tp["time_stop_sec"] == 0
-        assert tp["time_stop_sec_range"] == 0
+        assert tp["time_stop_bars"] == 0
 
     def test_target_planner_config_is_a_plain_dict(self):
         cfg = load_config()
