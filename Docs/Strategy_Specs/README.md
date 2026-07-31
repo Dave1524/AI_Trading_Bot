@@ -15,6 +15,13 @@ Technical specifications derived from the [DOC-003 PolyScalper Strategy PRD](../
 | [STRAT-004](STRAT-004-liquidity-specification.md) | Liquidity Specification |
 | [STRAT-005](STRAT-005-success-metrics.md) | Success Metrics (Edge-Dependent) |
 
+### Hyperliquid — Net-Edge Reset Phase C (story 259, DRAFT — awaiting Dave's sign-off)
+
+| Spec | Title |
+| [STRAT-006](STRAT-006-hl-15m-1h-book.md) | HL 15m/1h Middle Book — book-level design (why, regime split, combined frequency) |
+| [STRAT-007](STRAT-007-hl-sr-range-reversion-15m-1h.md) | HL S/R Range Reversion — 15m/1h (RANGE candidate) |
+| [STRAT-008](STRAT-008-hl-trend-pullback-continuation-1h.md) | HL Trend Pullback-Continuation — 1h (TRENDING candidate) |
+
 ## Dependency Summary
 
 ```
