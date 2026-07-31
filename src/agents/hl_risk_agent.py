@@ -612,10 +612,23 @@ class HLRiskAgent(BaseAgent):
         Single owner for the get_meta lookup shared by the staleness ceiling, the
         stop-engine overlay, and the no-trade-zone interval scope — so the fallback
         rule can never drift between them.
+
+        C2 (Net-Edge Reset, story 258): this fallback used to be SILENT — an
+        unregistered/typo'd setup_id would be judged stale against a 1m (90s)
+        window with nothing in the logs to explain why. That is the same "dark,
+        not loud" failure class as the 06-30 warmup incident and the 07-12 P0.
+        The fallback logic is unchanged (no widening of the gate) — only made loud.
         """
         try:
             return get_meta(setup_id).bar_interval
         except (StrategyNotRegisteredError, AttributeError):
+            logger.warning(
+                "[hl_risk] setup_id=%s not registered (or missing bar_interval) — "
+                "falling back to 1m for the staleness ceiling / stop-engine overlay "
+                "/ no-trade-zone scope. A genuinely HTF setup_id here will be judged "
+                "against a 1m window, not its real interval.",
+                setup_id,
+            )
             return "1m"
 
     def _max_signal_age_ms(self, setup_id: str) -> int:

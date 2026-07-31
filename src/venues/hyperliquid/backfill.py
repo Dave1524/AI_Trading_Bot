@@ -1,15 +1,23 @@
-"""CandleBackfiller — replay recent 1m history to warm 5m/15m indicators on startup.
+"""CandleBackfiller — replay recent 1m history to warm 5m/15m/1h indicators on startup.
 
-The OnlineFeatureEngine's Streaming{ATR,EMA,ADX} for the 5m/15m timeframes warm only
-from live data: atr_5m needs 14 closed 5m bars (~70 min), ema21_5m needs 21 (~105 min),
-ema20_15m needs 20 closed 15m bars (~5 h), and adx_15m (StreamingADX(14) — the regime
-gate's HTF trend axis, HL-PR-06) needs ~30 closed 15m bars (~7.5 h) of CONTINUOUS uptime.
-Because the HL stack restarts every few hours, those indicators rarely populate from live
-data alone — which disables the Trend/Breakout strategies and, for adx_15m, silently
-stops hl:regime:current from publishing for ~1 h after every restart. Replaying ~10 h of
-1m candles through the feature engine before going live (the same aggregator path live
-15m bars use, so no train-serve skew) makes 5m/15m features — adx_15m included —
-available within seconds.
+The OnlineFeatureEngine's Streaming{ATR,EMA,ADX} and RollingRangeLevels/RollingVolumeProfile
+for the 5m/15m/1h timeframes warm only from live data: atr_5m needs 14 closed 5m bars
+(~70 min), ema21_5m needs 21 (~105 min), ema20_15m needs 20 closed 15m bars (~5 h), and
+adx_15m (StreamingADX(14) — the regime gate's HTF trend axis, HL-PR-06) needs ~30 closed
+15m bars (~7.5 h) of CONTINUOUS uptime. Because the HL stack restarts every few hours,
+those indicators rarely populate from live data alone — which disables the Trend/Breakout
+strategies and, for adx_15m, silently stops hl:regime:current from publishing for ~1 h
+after every restart.
+
+C2 (Net-Edge Reset, story 258): the range/VP families
+(RollingRangeLevels/RollingVolumeProfile, both driven by RANGE_MIN_BARS_DEFAULT=60 in
+features/range_levels.py) are the ACTUAL binding warmup constraint for HTF, not ADX —
+they need > min_bars (60) closed bars of that interval's OWN cadence before the first
+non-None (see RollingRangeLevels.update docstring), which for 1h is 61 closed 1h bars
+(~61 h), well past ADX's ~30-bar (~30 h) floor. Replaying the default lookback of 1m
+candles through the feature engine before going live (the same CandleAggregator path
+live 15m/1h bars use, so no train-serve skew) makes 5m/15m/1h features — atr/adx/bb/
+range/vp included — available within seconds instead of dark for days.
 """
 
 from __future__ import annotations
@@ -20,12 +28,17 @@ from venues.hyperliquid.normalize import candle_from_snapshot_row
 
 _INTERVAL = "1m"
 _MIN_MS = 60_000
-# The binding 15m warmup constraint is StreamingADX(14): adx_15m goes non-None only after
-# ~2*period + 2 = 30 CLOSED 15m bars (= 30*15 = 450 closed 1m min). 600 min (10 h) seeds
-# ~39 closed 15m bars — comfortable headroom past the ADX floor — so the regime gate's
-# adx_15m is warm within seconds of restart instead of dark for ~1 h. ema20_15m (20 bars)
-# is no longer the slowest 15m indicator. test_default_lookback_warms_adx_15m pins this.
-_DEFAULT_LOOKBACK_MIN = 600
+# The binding HTF warmup constraint (C2) is RollingRangeLevels/RollingVolumeProfile's
+# min_bars=60: the first non-None level needs min_bars + 1 = 61 CLOSED bars of the
+# TARGET interval's own cadence (features/range_levels.py — the same window/min_bars
+# count is reused verbatim for every interval's TA family, so 61 closed bars means
+# 61 * 60 = 3_660 closed 1m min for 1h, dwarfing StreamingADX(14)'s ~30-bar (~1_800 min)
+# floor and 15m's 61 * 15 = 915 min. 4_800 min (80 h) seeds 80 closed 1h bars / 320
+# closed 15m bars — ~1.3x headroom past the 1h range/vp floor — so atr/adx/bb/range/vp
+# are warm within seconds of restart at 15m AND 1h instead of dark for days.
+# test_default_lookback_seeds_enough_bars_for_htf_adx (+ test_default_lookback_warms_adx_15m)
+# pin this arithmetic.
+_DEFAULT_LOOKBACK_MIN = 4800
 
 # Milliseconds per HTF interval — used to translate a bar `depth` into a REST lookback
 # window. Mirrors CandleAggregator's bucket sizes (single source of truth there).
