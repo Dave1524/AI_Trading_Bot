@@ -44,6 +44,7 @@ The meta-labeling research stack (`Docs/Research_Specs/RESEARCH-001-meta-labelin
 
 **HL edge gate (the new direction's first-class numbers):**
 `hl_fee_floor`: ~12 bps honest round trip — the bar every strategy's net edge must clear. **Promotion gate** (RESEARCH-001): DSR-implied Sharpe >1 @95% · Profit Factor ≥1.5 net of 12 bps · MC ruin ≤1%.
+`fee_floor_stop_mult`: 5.0 — the **roster-admission** floor, distinct from the 3.0× entry-stop `min_stop_cost_mult`: a strategy may not enter `strategies_enabled` / `allocator_regime_rules` unless its stop floor clears 5.0 × 12 bps = 60 bps (fee-in-R ≤ 0.20). Enforced by `src/strategy/fee_floor.py` + `tests/unit/test_hl_fee_floor_guard.py` (Net-Edge Reset C1, 2026-07-31 — this is the number that retired the 1m book).
 
 ## Redis Key Schema
 
