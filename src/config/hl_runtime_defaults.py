@@ -60,6 +60,7 @@ _PROCESS_ONLY_KEYS: frozenset[str] = frozenset(
         "rehydrate_positions",
         "manual_stop_widen_allowed",
         "shadow_exits_enabled",
+        "shadow_time_stop_sec",
         "allocator_enabled",
         "allocator_interval_sec",
         "allocator_regime_poll_sec",

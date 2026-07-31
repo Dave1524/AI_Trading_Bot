@@ -81,6 +81,9 @@ class TestRunnerPersists:
         assert float(log["realized_r"]) == pytest.approx((vwap - ENTRY) / R_DIST, abs=1e-3)
 
     def test_time_stop_still_closes_a_runner(self):
+        # Pin the horizon locally: shipped config disables the time stop (0), but
+        # the mechanism must keep working for anyone who re-enables it.
+        self.agent._time_stop_sec = 3600.0
         pos = self._run_to_runner()
         trade_id = pos.trade_id
         pos.filled_ts = time.time() - (self.agent._time_stop_sec + 60)

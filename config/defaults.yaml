@@ -303,8 +303,16 @@ hyperliquid:
       partial_size_pct_range: 0.5      # 50% partial at T1 in range
       breakeven_at_r: 1.0       # move stop to breakeven when MFE reaches this R (Story 06)
       breakeven_enabled: true   # tunable (SPEC-009 S5.2); CONTESTED in trends
-      time_stop_sec: 3600       # max hold before forced exit (0 = disabled)
-      time_stop_sec_range: 1800 # tighter time stop for RANGE (decaying edge)
+      # Time stop DISABLED (2026-07-30). Both keys must move together: the planner
+      # picks per-regime (target_planner._time_stop_sec) while the executor enforces
+      # the global one (hl_executor_agent._time_stop_sec) — split one leg and the
+      # research vertical barrier diverges from what live actually holds.
+      # Why off: these were 1m-era backstops. Post-HTF re-basing setups fire on the
+      # 1d bar with structural stops 5-22% away, so a 1h clock closed 14/14 trades
+      # (2026-07-18..29) at a mean |move| of 0.25% — the stop was never reachable and
+      # the thesis never got its horizon. Exits are now stop / target / trail only.
+      time_stop_sec: 0          # max hold before forced exit (0 = disabled)
+      time_stop_sec_range: 0    # RANGE override; 0 keeps it off in both regimes
       # Cost model for the net-expectancy screen (SPEC-009 S5.1, S6) — bps fallbacks
       # when spread_bps is unavailable; live spread_bps drives slippage when present.
       entry_slippage_bps: 5.0

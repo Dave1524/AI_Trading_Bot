@@ -112,6 +112,12 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # experiment is passive bookkeeping only; it never places orders or affects
     # live PnL.  Disable to opt out of the experiment entirely.
     "shadow_exits_enabled": True,
+    # The control arm's time stop, deliberately DECOUPLED from the live one. Live
+    # disabled its time stop on 2026-07-30 (config/defaults.yaml); if the shadow
+    # inherited that, both arms would run clockless and the experiment would have
+    # no control to measure the removal against. 3600 pins the pre-2026-07-30
+    # behaviour. Set 0 to run the shadow clockless too.
+    "shadow_time_stop_sec": 3600.0,
     # Maker execution spike (fix-hl-maker-execution-spike.md). Post-only maker
     # entry path behind a config flag. Default TAKER_IOC preserves existing behavior.
     # Set order_intent="MAKER_POST_ONLY" to A/B test. Measurement: maker_fills_total
