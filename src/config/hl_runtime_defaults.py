@@ -75,6 +75,15 @@ _PROCESS_ONLY_KEYS: frozenset[str] = frozenset(
         "pre_trade_blocking",
         "sector_assignments",
         "strategies_enabled",
+        # fee_floor_stop_mult (Net-Edge Reset C1, 2026-07-31): the roster-admission
+        # guard knob. Unlike min_stop_cost_mult (SAME_AS_LIVE — read by the live
+        # AND research stop-plan arithmetic in exits.stop_engine), this key is read
+        # ONLY by the offline guard src/strategy/fee_floor.py, invoked by
+        # tests/unit/test_hl_fee_floor_guard.py. No live trade path and no backtest
+        # simulation ever reads it, so a replay has nothing to honour — same
+        # disposition shape as the other process-only keys above, for a design-time
+        # reason rather than a running-process reason.
+        "fee_floor_stop_mult",
     }
 )
 
