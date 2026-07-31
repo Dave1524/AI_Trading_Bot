@@ -10,7 +10,9 @@ Control-arm policy (mirrors executor behavior before North Star M0):
   - MFE-breakeven at breakeven_at_r × r_distance with a 0.1·ATR(entry) buffer;
   - Chandelier trail (k_trail × live atr_1m off the favorable extreme) once
     TRAILING, tighten-only — same cycle the breakeven fires;
-  - same initial stop, same time_stop_sec;
+  - same initial stop; time_stop_sec is pinned to the pre-2026-07-30 horizon via
+    ``shadow_time_stop_sec`` rather than inherited from live, which disabled its
+    own time stop — a shared value would leave the experiment without a control;
   - trigger semantics: LONG hits SL at mark ≤ stop_px, TP at mark ≥ tp_px (fills
     AT trigger price, no slippage) — mirrored for SHORT.
 """
@@ -79,8 +81,10 @@ class ShadowBookkeeper:
     """Manages virtual control positions under the legacy (pre-M0) exit policy.
 
     Driven by HLExecutorAgent each cycle; never places orders or mutates live state.
-    Trail parameters are taken from the executor config (breakeven_at_r, k_trail,
-    time_stop_sec) so the control arm exactly replicates the pre-M0 engine.
+    breakeven_at_r and k_trail are taken from the executor config so the control arm
+    replicates the pre-M0 engine. time_stop_sec is supplied SEPARATELY (from
+    ``shadow_time_stop_sec``, not the executor's own): live disabled its time stop on
+    2026-07-30, and a control arm that inherits the change under test measures nothing.
     """
 
     def __init__(

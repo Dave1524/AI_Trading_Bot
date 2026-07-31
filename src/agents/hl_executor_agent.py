@@ -283,7 +283,9 @@ class HLExecutorAgent(BaseAgent):
             ShadowBookkeeper(
                 breakeven_at_r=self._breakeven_at_r,
                 k_trail=self._k_trail,
-                time_stop_sec=self._time_stop_sec,
+                # NOT self._time_stop_sec — the control arm keeps the clock the live
+                # arm dropped, otherwise there is nothing to measure the removal against.
+                time_stop_sec=float(risk_config.get("shadow_time_stop_sec", 3600.0) or 0.0),
             )
             if bool(risk_config.get("shadow_exits_enabled", True))
             else None
