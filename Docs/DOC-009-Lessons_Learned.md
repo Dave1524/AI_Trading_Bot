@@ -6,6 +6,51 @@
 
 ---
 
+## A test tree that no gate collects is not a test suite — and its GREEN tests rot faster than its red ones (2026-08-01)
+
+📖 The 2026-08-01 spec→implementation audit found `tests/e2e/` — 3 573 lines, 13 scenario files, 9 deliberate
+`strict=True` known-bug registrations — reachable by no Makefile target. `make test` is `tests/unit/
+tests/integration/`; `make test-hl` is `tests/unit/`; `make test-slow` filters `-m "slow"`, which none of the
+scenario files carry. It had been red with 6 failures for weeks and nothing said so.
+
+✗ **The red tests were the cheap part.** Six failures is a visible, bounded problem. The expensive damage was
+that the *same* stale fixture had quietly hollowed out two tests that were **passing**: `_seed_pipeline`
+hardcoded `ev_bps=10.0` while `playbook.min_edge_buffer_bps` had been raised to `200.0`, so every seeded
+signal died at the EV gate. `test_slippage_exceeds_one_percent_reject_100_percent` then asserted "no trade
+log" — an absence the EV gate was already producing, so it would pass with the slippage logic **deleted**.
+The latency test timed a cycle that bailed out early. Deriving the EV from config turned all three red; only
+one had been red before. ➜ A suite left ungated does not decay into red. It decays into **green that proves
+nothing**, which is strictly worse because it still reports success.
+
+✗ **A test that asserts an ABSENCE proves nothing unless it names the reason.** `assert len(keys) == 0` is
+satisfied by the code under test working, by an earlier gate rejecting, by a risk veto, and by a missing
+fixture. ➜ When the expected outcome is "nothing happened", assert on the emitted *reason*
+(`executor:decisions` here), and assert the reasons that would make the test vacuous are **absent**:
+`assert "ev_below_buffer" not in reasons` is what keeps it a slippage test.
+
+✓ **Duplicating an autouse fixture per test tree guarantees the third tree gets forgotten.** `_bypass_jwt`
+was copied verbatim into `tests/unit/conftest.py` and `tests/integration/conftest.py`. When the dashboard
+routes gained `Depends(jwt_required)`, both copies were updated and `tests/e2e/` — which had no `conftest.py`
+at all — was not. ➜ Tree-wide autouse fixtures belong in the **root** `tests/conftest.py`, so there is
+nowhere left to forget. Adding a third copy would have re-armed the same trap.
+
+📖 Bypassing the auth failures unmasked a second, older defect underneath: `test_health_returns_agents` still
+asserted the **retired** hardcoded-roster contract, years after `/api/health` moved to enumerating
+`system:health:*`. ➜ A failing assertion masks every assertion after it. When a whole file fails on line 1,
+assume more is broken than the count suggests.
+
+➜ **The generalisable rule: every test directory must be named by exactly one gate command, and CI must run
+that command.** Not "is covered by our testing philosophy" — named, by path, in a target that CI invokes.
+The fix here was `make test-e2e` + a CI job, and `CLAUDE.md` now carries the four-job table because it had
+been claiming `make test-all` was the CI target, which was false.
+
+➜ **A green checkmark is only load-bearing if a red one blocks the merge.** `master` was unprotected the
+whole time (`…/branches/master/protection` → 404), so CI was advisory: nothing about "only merge green PRs"
+was enforced by anything. Gates, branch protection and the PR closure template are one mechanism, not three
+independent nice-to-haves — any one missing makes the other two decorative. (Snags #70, #71.)
+
+---
+
 ## A confirmation gate on a sparse feature must fail OPEN, or it silently disables the strategy (2026-07-22)
 
 📖 Wired the volume-profile levels into the three Tier-1 APA plugins (v_reversal / abrupte_ontsnapping /
