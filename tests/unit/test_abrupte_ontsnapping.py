@@ -700,7 +700,7 @@ class TestAllocatorWiring:
                 "VOLATILE": [],
                 "unknown": [SETUP_ID_EXPECTED],
             },
-            "allocator_min_weight_floor": 0.25,
+            "allocator_min_weight_share_of_equal": 0.25,
             "allocator_max_concurrent_strategies": 4,
             "allocator_family_overrides": {},
             "allocator_tilt_min_multiplier": 0.5,

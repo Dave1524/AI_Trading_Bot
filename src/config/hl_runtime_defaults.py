@@ -64,7 +64,7 @@ _PROCESS_ONLY_KEYS: frozenset[str] = frozenset(
         "allocator_enabled",
         "allocator_interval_sec",
         "allocator_regime_poll_sec",
-        "allocator_min_weight_floor",
+        "allocator_min_weight_share_of_equal",
         "allocator_max_concurrent_strategies",
         "allocator_max_family_heat_R",
         "allocator_family_overrides",
