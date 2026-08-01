@@ -25,7 +25,12 @@ import pytest
 # regardless of what other test modules pytest has already collected.
 import strategy.plugins  # noqa: F401
 from risk.hl_default_risk_config import DEFAULT_HL_RISK_CONFIG
-from strategy.fee_floor import fee_floor_violations, roster_setup_ids, stop_floor_bps
+from strategy.fee_floor import (
+    FeeFloorNotConfiguredError,
+    fee_floor_violations,
+    roster_setup_ids,
+    stop_floor_bps,
+)
 from strategy.hl_default_strategy_config import DEFAULT_HL_STRATEGY_CONFIG
 from strategy.plugins.funding_carry import SETUP_ID as FUNDING_CARRY_SETUP_ID
 from strategy.registry import get_meta
@@ -94,3 +99,16 @@ def test_fee_floor_stop_mult_is_live_not_decorative() -> None:
     bumped_risk_config = {**DEFAULT_HL_RISK_CONFIG, "fee_floor_stop_mult": 10.0}
     violations = fee_floor_violations(DEFAULT_HL_STRATEGY_CONFIG, bumped_risk_config)
     assert {v[0] for v in violations} == set(ROSTER_SETUP_IDS)
+
+
+def test_guard_fails_closed_when_the_knob_is_absent() -> None:
+    """A risk config without fee_floor_stop_mult must RAISE, never report "clean".
+
+    The knob used to default to 0.0, making required_bps zero so every roster
+    strategy passed trivially. A guard that cannot evaluate its input must be
+    loud, not green — an empty violations list has to mean "checked and clean".
+    """
+    unconfigured = {k: v for k, v in DEFAULT_HL_RISK_CONFIG.items() if k != "fee_floor_stop_mult"}
+
+    with pytest.raises(FeeFloorNotConfiguredError):
+        fee_floor_violations(DEFAULT_HL_STRATEGY_CONFIG, unconfigured)

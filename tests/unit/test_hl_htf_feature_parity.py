@@ -35,6 +35,9 @@ _RANGE_MIN = 3
 _N_MIN = 2000
 _BAR_MS = 60_000
 _SYMBOL = "BTC"
+# Identity/bookkeeping fields of the per-interval snapshot — not features, so they are
+# excluded when comparing the live payload against HTF_PARITY_FEATURE_KEYS.
+_SNAPSHOT_METADATA_KEYS = {"symbol", "interval", "updated_ts_ms"}
 
 
 def _candle(i: int) -> Candle:
@@ -113,6 +116,31 @@ def test_hl_htf_feature_parity_covers_non_null_features() -> None:
         last = builder.build_htf(_fixture(), interval)[-1]
         for key in ("atr", "adx", "range_high", "vp_poc", "mark_px"):
             assert last[key] is not None, f"{interval} {key!r} never warmed — parity would be vacuous"
+
+
+def test_parity_key_list_covers_every_live_htf_snapshot_field(redis_ops) -> None:
+    """HTF_PARITY_FEATURE_KEYS must EQUAL the live snapshot's candle-derived fields.
+
+    The key list is hand-declared in the research module while the live snapshot is
+    built independently in ``features/online.py::_write_htf_snapshot``. Nothing else
+    forces the two to agree, so a field added to the live snapshot would fall
+    silently OUTSIDE parity: every assertion above would stay green while no longer
+    covering the new field — coverage narrowing without a red test. Asserting set
+    EQUALITY (not a subset) also catches the reverse drift, a parity key the live
+    engine stopped publishing.
+
+    Candle-only replay, so the live-only micro/macro overlay (spread_bps,
+    funding_rate, ...) is empty by construction and cannot pollute the comparison —
+    that overlay is deliberately out of parity scope (batch replay has no book).
+    """
+    snap = _engine_htf_snapshots(redis_ops, "15m")[-1]
+    live_feature_keys = set(snap) - _SNAPSHOT_METADATA_KEYS
+
+    assert live_feature_keys == set(HTF_PARITY_FEATURE_KEYS), (
+        "live HTF snapshot fields drifted from HTF_PARITY_FEATURE_KEYS — "
+        f"live-only: {sorted(live_feature_keys - set(HTF_PARITY_FEATURE_KEYS))}, "
+        f"parity-only: {sorted(set(HTF_PARITY_FEATURE_KEYS) - live_feature_keys)}"
+    )
 
 
 def test_hl_htf_feature_parity_rejects_unsupported_interval() -> None:

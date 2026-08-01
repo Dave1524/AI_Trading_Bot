@@ -7,13 +7,18 @@ bars). Covers HLInfoClient.get_candle_snapshot and CandleBackfiller.fetch.
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from domain import Candle, Timeframe
 from features.online import OnlineFeatureEngine
-from venues.hyperliquid.backfill import _DEFAULT_LOOKBACK_MIN, CandleBackfiller
+from venues.hyperliquid.backfill import (
+    _DEFAULT_LOOKBACK_MIN,
+    _MAX_SNAPSHOT_ROWS,
+    CandleBackfiller,
+)
 from venues.hyperliquid.config import HLConfig
 from venues.hyperliquid.info_client import HLInfoClient
 
@@ -192,3 +197,45 @@ def test_default_lookback_warms_adx_15m(redis_ops):
     snap = engine.get_snapshot("BTC")
     assert snap["adx_15m"] is not None
     assert snap["adx_15m"] > 0.0
+
+
+def test_default_lookback_stays_under_the_snapshot_row_ceiling() -> None:
+    """The default lookback must fit in ONE candleSnapshot response.
+
+    `fetch` issues a single un-chunked request and HL truncates silently past
+    ~_MAX_SNAPSHOT_ROWS (measured live 2026-08-01: 4_800 min -> 4_801 rows complete,
+    6_000 min -> 5_197 rows truncated). Raising _DEFAULT_LOOKBACK_MIN past the ceiling
+    would reintroduce the dark window C2's raise exists to close — and no mocked test
+    would notice, because a fake client always returns everything it was asked for.
+    """
+    assert _DEFAULT_LOOKBACK_MIN <= _MAX_SNAPSHOT_ROWS
+
+
+def test_short_snapshot_is_logged_not_swallowed(caplog) -> None:
+    """A truncated/short snapshot must be LOUD — the venue signals it no other way."""
+    info = MagicMock()
+    info.get_candle_snapshot.return_value = [
+        _row(_MIN_MS * i, close_ms=_MIN_MS * i + _MIN_MS - 1) for i in range(10)
+    ]
+    bf = CandleBackfiller(info, lookback_min=600)
+
+    with caplog.at_level(logging.WARNING, logger="polyscalper.venues.hl.backfill"):
+        bf.fetch("BTC", _MIN_MS * 600)
+
+    assert any("returned 10 rows" in r.getMessage() for r in caplog.records), (
+        "a 10-row answer to a 600-minute request logged nothing — truncation is silent"
+    )
+
+
+def test_full_snapshot_does_not_warn(caplog) -> None:
+    """Anti-noise: a complete backfill must not log the truncation warning."""
+    info = MagicMock()
+    info.get_candle_snapshot.return_value = [
+        _row(_MIN_MS * i, close_ms=_MIN_MS * i + _MIN_MS - 1) for i in range(600)
+    ]
+    bf = CandleBackfiller(info, lookback_min=600)
+
+    with caplog.at_level(logging.WARNING, logger="polyscalper.venues.hl.backfill"):
+        bf.fetch("BTC", _MIN_MS * 600)
+
+    assert not [r for r in caplog.records if "hl_backfill" in r.getMessage()]

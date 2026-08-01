@@ -128,12 +128,44 @@ def test_one_interval_past_ceiling_is_rejected(monkeypatch, interval: str) -> No
     assert agent._is_stale_signal(_signal(age_ms, "hl_test_htf")) is True
 
 
-def test_ceiling_widens_with_interval_but_never_below_floor() -> None:
-    """Sanity check on the multiplier itself: the ceiling is monotonically >= the
-    1.5x-bar-duration floor for every known interval (guards against a future edit
-    to _STALE_INTERVAL_MULTIPLIER silently shrinking below 1.0x, which would make
-    even a bar-open signal stale)."""
+def test_ceiling_widens_with_interval_but_never_below_floor(monkeypatch) -> None:
+    """The ceiling must actually WIDEN with the interval, and never sit below the floor.
+
+    Asserting only ``_STALE_INTERVAL_MULTIPLIER >= 1.0`` (as this test originally did)
+    proves nothing about the ceiling: the multiplier could be perfectly fine while
+    ``_max_signal_age_ms`` ignored bar_interval entirely and returned the flat 30s
+    floor for every setup — which IS the 07-12 P0. So walk the real intervals in
+    ascending duration and pin both properties on the RESOLVED ceiling:
+      * strictly increasing once past the floor — the ceiling tracks the bar;
+      * never below ``stale_data_threshold_sec`` — the fast-path replay guard holds.
+    """
     assert _STALE_INTERVAL_MULTIPLIER >= 1.0
+
+    agent = _agent()
+    floor_ms = float(agent.config.risk.stale_data_threshold_sec) * 1000
+    ceilings: list[tuple[str, int]] = []
+
+    for interval in sorted(KNOWN_BAR_INTERVALS, key=bar_interval_seconds):
+        meta = StrategyMeta(
+            setup_id="hl_test_htf", display_name="Test", family="trend",
+            valid_regimes=("TRENDING",), capital_pct=0.30,
+            management_profile_key="hl_test", bar_interval=interval,
+        )
+        monkeypatch.setattr("agents.hl_risk_agent.get_meta", lambda _sid, m=meta: m)
+        ceiling = agent._max_signal_age_ms("hl_test_htf")
+        assert ceiling >= floor_ms, (
+            f"{interval}: ceiling {ceiling}ms is below the {floor_ms}ms staleness floor"
+        )
+        ceilings.append((interval, ceiling))
+
+    widened = [ms for _interval, ms in ceilings if ms > floor_ms]
+    assert widened == sorted(widened) and len(set(widened)) == len(widened), (
+        f"ceiling does not widen monotonically with interval: {ceilings}"
+    )
+    assert ceilings[-1][1] > ceilings[0][1], (
+        f"the longest interval's ceiling is not wider than the shortest — "
+        f"the gate is ignoring bar_interval: {ceilings}"
+    )
 
 
 def test_unregistered_setup_id_fallback_is_loud(caplog) -> None:

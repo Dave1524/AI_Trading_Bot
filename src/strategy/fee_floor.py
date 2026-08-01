@@ -37,9 +37,18 @@ _BPS = 10_000.0
 # reuse of this knob name so the stop floor and the entry gate never read two
 # different cost numbers.
 _DEFAULT_ROUND_TRIP_BPS = 12.0
-# 0.0 = guard disabled (no live risk dict should ship this; explicit fail-open
-# fallback only, matching min_stop_cost_mult's own disabled-by-default shape).
-_DEFAULT_FEE_FLOOR_STOP_MULT = 0.0
+
+
+class FeeFloorNotConfiguredError(ValueError):
+    """``fee_floor_stop_mult`` is missing from the risk config handed to the guard.
+
+    Fail CLOSED. This knob used to default to 0.0, which set ``required_bps`` to
+    zero and made every roster strategy trivially compliant — a guard reporting
+    "no violations" for a config it cannot actually evaluate is worse than no
+    guard, because that green is indistinguishable from a real pass. Raising
+    keeps the only two outcomes "evaluated and clean" or "loud" (C-review,
+    2026-08-01).
+    """
 
 
 def roster_setup_ids(
@@ -82,9 +91,13 @@ def fee_floor_violations(
     registered ``StrategyMeta`` (``strategy.registry.get_meta``) — a derived
     fact, never a second declaration.
     """
-    fee_floor_stop_mult = float(
-        risk_config.get("fee_floor_stop_mult", _DEFAULT_FEE_FLOOR_STOP_MULT)
-    )
+    if "fee_floor_stop_mult" not in risk_config:
+        raise FeeFloorNotConfiguredError(
+            "risk_config has no 'fee_floor_stop_mult' — the fee-floor guard cannot "
+            "evaluate this roster. Add the knob (see hl_default_risk_config.py) "
+            "rather than calling the guard with a config it cannot judge."
+        )
+    fee_floor_stop_mult = float(risk_config["fee_floor_stop_mult"])
     round_trip_bps = float(
         risk_config.get("edge_vs_cost_round_trip_bps", _DEFAULT_ROUND_TRIP_BPS)
     )
