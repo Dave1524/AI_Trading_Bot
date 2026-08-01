@@ -12,12 +12,14 @@ simulate the next release adding such a column+index and assert every init path 
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
 
 import pytest
 
+from storage import backtest_run_repo
 from storage import database as database_module
 from storage import hl_fills_repo
 from storage.database import DatabaseManager
@@ -220,4 +222,56 @@ def test_legacy_journal_rebuild_replaces_unique_constraint(tmp_path) -> None:
         "SELECT variant FROM hl_trade_journal WHERE trade_id = 'legacy_trade' ORDER BY variant"
     )
     assert [row[0] for row in cursor.fetchall()] == ["live", "shadow_trail"]
+    db.close()
+
+
+# --- the one LIVE instance: a cross-call index over a migration-only column ---
+
+
+def _pre_run_id_journal_db(tmp_path, name: str) -> DatabaseManager:
+    """A journal past the rebuild trigger (``variant`` present) but short of ``run_id``.
+
+    The shape a live DB actually had between those two releases, and the only shape in
+    which the caller-ordering invariant below is observable.
+    """
+    db = DatabaseManager(str(tmp_path / name))
+    db.execute(_LEGACY_JOURNAL_TABLE)
+    for column in ("variant TEXT DEFAULT 'live'", "n_exits INTEGER DEFAULT 1"):
+        db.execute(f"ALTER TABLE hl_trade_journal ADD COLUMN {column}")
+    db.commit()
+    assert "run_id" not in _column_names(db, "hl_trade_journal")
+    return db
+
+
+def test_backtest_runs_init_before_journal_init_raises_on_a_pre_run_id_db(tmp_path) -> None:
+    """The caller-ordering invariant, asserted rather than only commented.
+
+    ``BACKTEST_RUNS_INDEXES`` carries ``idx_hl_journal_run_id``, which targets ANOTHER
+    module's table on a column (``run_id``) that reaches a pre-existing DB only via
+    ``HL_JOURNAL_MIGRATIONS``.  ``provision`` owns order *within* a call and structurally
+    cannot own this one — it is held by ``PipelineBacktester._reset`` calling
+    ``initialize_journal`` first, and until now by a comment in ``schema.py``.
+
+    Pinning the failing direction is the point: it is what makes the passing direction
+    below a result instead of a coincidence.  ``test_backtest_run_manifest.py``'s ``db``
+    fixture calls both in the right order but against ``:memory:``, where ``run_id`` ships
+    in the base CREATE TABLE — so it would go on passing if this constraint were violated.
+    """
+    db = _pre_run_id_journal_db(tmp_path, "wrong_order.db")
+
+    with pytest.raises(sqlite3.OperationalError, match="run_id"):
+        backtest_run_repo.initialize_backtest_runs(db)
+
+    db.close()
+
+
+def test_backtest_runs_init_after_journal_init_succeeds_on_a_pre_run_id_db(tmp_path) -> None:
+    """The order the real caller uses: the migration lands first, so the index is valid."""
+    db = _pre_run_id_journal_db(tmp_path, "right_order.db")
+
+    hl_fills_repo.initialize_journal(db)
+    backtest_run_repo.initialize_backtest_runs(db)
+
+    assert "run_id" in _column_names(db, "hl_trade_journal")
+    assert "idx_hl_journal_run_id" in _index_names(db, "hl_trade_journal")
     db.close()

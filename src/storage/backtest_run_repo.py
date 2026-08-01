@@ -45,6 +45,7 @@ from backtest.run_manifest import (
     canonical_json,
 )
 from storage.database import DatabaseManager
+from storage.provisioning import provision
 from storage.schema import BACKTEST_RUNS_INDEXES, BACKTEST_RUNS_TABLE
 
 
@@ -52,17 +53,21 @@ def initialize_backtest_runs(db: DatabaseManager) -> None:
     """Create ``backtest_runs`` + its indexes idempotently; commits.
 
     Every column ships in the base ``CREATE TABLE`` (``schema.BACKTEST_RUNS_TABLE``)
-    — there is deliberately NO migrations list for this table, designing out the
-    index-before-migration ordering trap entirely (a real, dormant instance of that
-    class exists in ``hl_fills_repo.initialize_journal``; tracked separately, out of
-    scope here). Must run AFTER ``hl_trade_journal`` exists
-    (``hl_fills_repo.initialize_journal``) because one of its indexes targets that
-    table — callers (``PipelineBacktester._reset``) are responsible for the order.
+    — there is deliberately NO migrations list for this table, which is why
+    ``migrations`` below is empty. Routing through ``provision`` anyway is the point:
+    the day this table does need a migration, it inherits the correct
+    tables -> migrations -> indexes order instead of re-deriving it here.
+
+    Must run AFTER ``hl_trade_journal`` exists (``hl_fills_repo.initialize_journal``)
+    because one of its indexes targets that table — callers
+    (``PipelineBacktester._reset``) are responsible for that cross-table order.
     """
-    db.execute(BACKTEST_RUNS_TABLE)
-    for idx in BACKTEST_RUNS_INDEXES:
-        db.execute(idx)
-    db.commit()
+    provision(
+        db,
+        tables=[BACKTEST_RUNS_TABLE],
+        migrations=[],
+        indexes=BACKTEST_RUNS_INDEXES,
+    )
 
 
 def start(db: DatabaseManager, manifest: BacktestRunManifest) -> None:
