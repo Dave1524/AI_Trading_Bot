@@ -10,6 +10,7 @@ import logging
 import time
 
 from storage.database import DatabaseManager
+from storage.provisioning import provision
 from storage.schema import (
     HL_FILLS_INDEXES,
     HL_FILLS_MIGRATIONS,
@@ -24,22 +25,24 @@ logger = logging.getLogger(__name__)
 
 def initialize(db: DatabaseManager) -> None:
     """Create the HL persistence tables idempotently; safe to call on every startup."""
-    db.execute(HL_FILLS_TABLE)
-    for idx in HL_FILLS_INDEXES:
-        db.execute(idx)
-    _run_hl_fills_migrations(db)
-    db.commit()
+    provision(
+        db,
+        tables=[HL_FILLS_TABLE],
+        migrations=[("hl_fills", HL_FILLS_MIGRATIONS)],
+        indexes=HL_FILLS_INDEXES,
+    )
     initialize_journal(db)
 
 
 def initialize_journal(db: DatabaseManager) -> None:
-    """Create hl_trade_journal table + indexes idempotently; runs migrations; commits."""
-    db.execute(HL_TRADE_JOURNAL_TABLE)
-    _rebuild_hl_journal_if_needed(db)  # must precede index creation (rebuilds table)
-    for idx in HL_TRADE_JOURNAL_INDEXES:
-        db.execute(idx)
-    _run_hl_journal_migrations(db)
-    db.commit()
+    """Create hl_trade_journal idempotently; safe to call on every startup."""
+    provision(
+        db,
+        tables=[HL_TRADE_JOURNAL_TABLE],
+        rebuild=_rebuild_hl_journal_if_needed,
+        migrations=[("hl_trade_journal", HL_JOURNAL_MIGRATIONS)],
+        indexes=HL_TRADE_JOURNAL_INDEXES,
+    )
 
 
 def _rebuild_hl_journal_if_needed(db: DatabaseManager) -> None:
@@ -49,6 +52,10 @@ def _rebuild_hl_journal_if_needed(db: DatabaseManager) -> None:
     and a shadow row per trade.  SQLite does not support ALTER TABLE to change
     a column-level UNIQUE constraint, so the table is rebuilt here.  Pre-existing
     live rows are preserved with variant='live', n_exits=1, intervened=0.
+
+    Runs as ``provision``'s pre-migration rebuild hook: the legacy schema is detected by
+    the absence of ``variant``, which HL_JOURNAL_MIGRATIONS itself adds, so migrating
+    first would strand the table on the legacy UNIQUE(trade_id).
     """
     cursor = db.execute("PRAGMA table_info(hl_trade_journal)")
     cols = {row[1] for row in cursor.fetchall()}
@@ -74,26 +81,6 @@ def _rebuild_hl_journal_if_needed(db: DatabaseManager) -> None:
     )
     db.execute("DROP TABLE hl_trade_journal")
     db.execute("ALTER TABLE hl_trade_journal_rebuild RENAME TO hl_trade_journal")
-
-
-def _run_hl_fills_migrations(db: DatabaseManager) -> None:
-    """Add pre-trade columns to existing hl_fills tables if missing."""
-    cursor = db.execute("PRAGMA table_info(hl_fills)")
-    existing = {row[1] for row in cursor.fetchall()}
-    for col_name, alter_sql in HL_FILLS_MIGRATIONS:
-        if col_name not in existing:
-            db.execute(alter_sql)
-            logger.info("Migration: added column '%s' to hl_fills table", col_name)
-
-
-def _run_hl_journal_migrations(db: DatabaseManager) -> None:
-    """Add newly-introduced journal columns to existing hl_trade_journal tables if missing."""
-    cursor = db.execute("PRAGMA table_info(hl_trade_journal)")
-    existing = {row[1] for row in cursor.fetchall()}
-    for col_name, alter_sql in HL_JOURNAL_MIGRATIONS:
-        if col_name not in existing:
-            db.execute(alter_sql)
-            logger.info("Migration: added column '%s' to hl_trade_journal table", col_name)
 
 
 def _opt_float(value: object) -> float | None:
