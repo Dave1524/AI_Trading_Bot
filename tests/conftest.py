@@ -85,6 +85,38 @@ def _no_live_ws_threads():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _bypass_jwt(request):
+    """Override ``jwt_required`` on ``main.app`` so route tests need no auth token.
+
+    ONE owner for the whole test tree. It used to be copied verbatim into
+    ``tests/unit/conftest.py`` and ``tests/integration/conftest.py`` — and when
+    the dashboard routes gained ``Depends(jwt_required)``, two of the three test
+    trees were updated and ``tests/e2e/`` was not. Five ``test_dashboard.py``
+    tests have asserted ``401 == 200`` ever since, unnoticed, because no gate
+    collected ``tests/e2e/`` (DOC-010 Snag #70, audit 2026-08-01 F-class). A
+    third copy would drift the same way; the fix is that there is nowhere left
+    to forget.
+
+    Skipped for ``test_dashboard_auth.py``, which exercises the real JWT flow on
+    its own FastAPI app instance. The ``try/except`` keeps this a no-op where
+    ``dashboard_api`` cannot be imported.
+    """
+    if "test_dashboard_auth" in request.fspath.basename:
+        yield
+        return
+
+    try:
+        from dashboard_api.auth import jwt_required
+        from dashboard_api.main import app
+
+        app.dependency_overrides[jwt_required] = lambda: {"sub": "test"}
+        yield
+        app.dependency_overrides.pop(jwt_required, None)
+    except Exception:
+        yield
+
+
 @pytest.fixture
 def fake_redis_server():
     """Create a fakeredis server (shared across client instances in a test)."""
