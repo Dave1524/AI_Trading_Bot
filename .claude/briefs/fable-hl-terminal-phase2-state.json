@@ -1,0 +1,139 @@
+{
+  "runId": "dsb-hlterm-2026-06-10",
+  "file": "https://www.figma.com/design/RuwlHM52uFY7T2lRklPopz/AI_Trading_BotV2?node-id=0-1",
+  "phase": "comps-gate",
+  "step": "awaiting Dave review (STOP — no Phase 3)",
+  "fonts": {
+    "spaceGrotesk": ["Regular", "Medium", "Bold"],
+    "jetbrainsMono": ["Regular", "Medium", "Bold"],
+    "note": "Figma has NO JBM SemiBold — value/lg + value/md use JBM Medium 500 as stand-in for code's 600; flagged for comps gate"
+  },
+  "entities": {
+    "collections": {
+      "Color": "VariableCollectionId:13:2",
+      "Space": "VariableCollectionId:14:2",
+      "Radius": "VariableCollectionId:14:13"
+    },
+    "modes": { "Color.Dark": "13:0", "Color.Light": "13:1" },
+    "alphaVars": {
+      "color/accent-12": "VariableID:53:2",
+      "color/accent-25": "VariableID:53:3",
+      "color/accent-2-12": "VariableID:53:4",
+      "color/accent-2-25": "VariableID:53:5",
+      "color/success-12": "VariableID:53:6",
+      "color/success-25": "VariableID:53:7",
+      "color/danger-12": "VariableID:53:8",
+      "color/danger-25": "VariableID:53:9",
+      "color/warning-12": "VariableID:53:10",
+      "color/warning-25": "VariableID:53:11",
+      "color/live-12": "VariableID:53:12",
+      "color/live-25": "VariableID:53:13",
+      "color/accent-18": "VariableID:53:14"
+    },
+    "textStyles": {
+      "display/hero-r": "S:982f4022b3a751ffa13fba4381aa6ee4abbd7e2f,",
+      "value/lg": "S:94c139f2601e41cc5e91cc1ab2cd3a251feb41a0,",
+      "value/md": "S:1dc20798c120e34ef9ca8f93c9bfa3c76bca6241,",
+      "value/sm": "S:6a41324c7f3f9907415ea055a5ce6bcfa1b42918,",
+      "value/xs": "S:d791eb9ecac770b753db9945741b61bb77495a3c,",
+      "label/section": "S:d750aaccba421c0d1fdacbd82776e83d47b4aa65,",
+      "label/tile": "S:455c354b6c2377320d89aa6b8a6f56dfac1fdec2,",
+      "label/badge": "S:1623add706a8875b580586195662370d5206fdc3,",
+      "label/sub": "S:b5413cef8f0efb8ad10796e6a4291700a37c0b87,",
+      "label/tab": "S:b1c13ee22a53132de33819cfdebf2bbe98e0dbfa,",
+      "body/md": "S:7c2c0441ab5490ca0e514a8205367a1bc00eee76,",
+      "body/md-bold": "S:236a8874da59f0fec00a7b09517d3619d31e0aaa,",
+      "body/sm": "S:358314ebfd2db1d344228af5e84708a4e038c504,"
+    },
+    "effectStyles": {
+      "effect/panel-glass": "S:8caed6e8f3bd8f177dafc03a89070166d6dc5af7,",
+      "effect/overlay-float": "S:7fd45d16884d3fe2874cfb31983147b80d7dd8e0,"
+    },
+    "pages": {
+      "📕 Cover": "0:1",
+      "🎨 Foundations": "12:2",
+      "🧩 Components / Core": "12:3",
+      "📟 Components / Terminal": "12:4",
+      "🖥 Screens — HL Terminal": "12:5"
+    },
+    "components": {
+      "Badge": "25:14",
+      "Button": "26:42",
+      "PillTab": "27:10",
+      "StatusDot": "28:10",
+      "Input": "29:8",
+      "StatTile": "30:18",
+      "PanelHeader": "31:2",
+      "Panel": "31:5",
+      "KeyValue": "32:11",
+      "TickerStat": "34:2",
+      "Candle": "34:11",
+      "SystemRibbon": "35:16",
+      "LadderRung": "36:28",
+      "PriceLadder": "37:3",
+      "EngineStateChip": "38:35",
+      "PositionPill": "38:56",
+      "ClosePctSelector": "39:23",
+      "ActionRow": "39:52",
+      "DockTab": "40:41",
+      "PositionsRow": "40:42",
+      "EventRow": "48:60",
+      "DecisionRow": "49:53",
+      "ToastAck": "50:47"
+    },
+    "ladderRungVariants": {
+      "Target": "36:3", "Mark": "36:8", "Entry": "36:13", "Stop": "36:18", "Liq": "36:23"
+    },
+    "componentProps": {
+      "StatTile.ShowSublabel": "Show sublabel#30:0",
+      "PanelHeader.ShowMeta": "Show meta#31:0",
+      "DockTab.ShowCount": "Show count#40:0"
+    },
+    "buttonVariantNames": "Variant=Primary|Secondary|Ghost|Danger|Live, Size=Default|SM, Disabled=False|True",
+    "gotchas": [
+      "CRITICAL: a SOLID paint with a bound COLOR variable CANNOT carry paint-level opacity — Figma forces paint.opacity=1 regardless of whether you set it before or after binding (empirically tested 3 ways, all read back 1). For tints (12%/18%/25%), create dedicated alpha variables holding rgba values (a=0.12 etc) with Dark+Light modes, and bind to those. See alphaVars. The earlier ledger note claiming 'opacity before bind works' was WRONG.",
+      "createComponent() defaults to a 100x100 FIXED frame. Setting layoutMode does NOT auto-hug. Always set BOTH primaryAxisSizingMode AND counterAxisSizingMode='AUTO' (or resize to explicit dims) or the component stays 100 tall — with radius/full that renders as a giant circle/blob. Bit EngineStateChip/PositionPill/SystemRibbon/EventRow/DecisionRow/ToastAck on first build; fixed in repair pass.",
+      "set fills=[] on every layout container — default fill is white",
+      "after combineAsVariants + layoutMode on the SET, set counterAxisSizingMode='AUTO' on the set too or its height freezes"
+    ],
+    "screens": {
+      "S1 · In-Position": "58:2",
+      "S2 · Flat": "72:110",
+      "S3 · Halted": "78:145",
+      "S4 · States": "82:233"
+    }
+  },
+  "completedSteps": [
+    "phase0-discovery",
+    "scope-lock(plan written)",
+    "tooling-unblocked(use_figma available 2026-06-10)",
+    "font-verification",
+    "pages-skeleton",
+    "color-collection",
+    "space-radius-collections",
+    "text-styles",
+    "effect-styles",
+    "foundations-sheet",
+    "cover",
+    "M1-screenshot-verified",
+    "M2-core-components(9)",
+    "M2-screenshot-verified",
+    "M3-terminal-modules(14)",
+    "alpha-tint-variables(13)",
+    "sizing-repair-pass",
+    "tint-rebind-M2+M3",
+    "M3-screenshot-verified",
+    "S1-in-position(verified)",
+    "S2-flat(verified)",
+    "S3-halted(verified)",
+    "S4-states(verified)"
+  ],
+  "pendingValidations": [],
+  "milestones": {
+    "M1-foundations": "done",
+    "M2-core-components": "done",
+    "M3-terminal-modules": "done",
+    "M4-screens": "done",
+    "comps-gate": "awaiting-dave"
+  }
+}
