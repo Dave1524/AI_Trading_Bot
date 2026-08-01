@@ -2388,3 +2388,59 @@ _close_journal_entry(..., funding_usd=0.0) / _journal_net_fields(trade_id, close
 _update_trade_log_exit(..., funding_usd=0.0)
 _read_features_for_slippage RENAMED → _read_feature_snapshot(symbol) → dict
 DELETED: compute_paper_funding_usd, _paper_funding_usd, module _FUNDING_INTERVAL_HOURS (all three module copies + planner's _FUNDING_PERIODS_PER_DAY)
+
+## strategy/fee_floor.py  [C1/2026-07-31]
+Pure, no I/O. DELEGATES the floor arithmetic to `exits.stop_engine.min_stop_distance` — never re-implements it.
+roster_setup_ids(strategy_config: dict, risk_config: dict) → list[str]
+  # strategies_enabled UNION every setup_id across allocator_regime_rules values, deduped + sorted.
+  # Pure set algebra over the config dicts (no registry read) → safe to call at pytest COLLECTION time.
+stop_floor_bps(bar_interval: str, risk_config: dict) → float
+  # min_stop_distance(1.0, {**risk_config, "bar_interval": bar_interval}) * 1e4
+fee_floor_violations(strategy_config: dict, risk_config: dict) → list[tuple[str, str, float, float]]
+  # (setup_id, bar_interval, floor_bps, required_bps) for each roster strategy whose stop_floor_bps
+  # falls under risk_config["fee_floor_stop_mult"] * risk_config["edge_vs_cost_round_trip_bps"].
+  # Reads bar_interval via strategy.registry.get_meta — caller must import strategy.plugins first.
+DEFAULT_HL_RISK_CONFIG gains `fee_floor_stop_mult: 5.0` — the ROSTER-ADMISSION knob, distinct from the
+3.0x entry-stop min_stop_cost_mult. 5.0 * edge_vs_cost_round_trip_bps(12.0) = 60 bps → fee-in-R <= 0.20.
+In `_PROCESS_ONLY_KEYS` (config.hl_runtime_defaults) — no research/live-trade consumer, read only by this guard.
+
+## venues/hyperliquid/backfill.py change  [C2/2026-07-31]
+_DEFAULT_LOOKBACK_MIN: 600 → 4800 (80 h)
+  # The binding HTF warmup constraint is RollingRangeLevels/RollingVolumeProfile's
+  # min_bars=RANGE_MIN_BARS_DEFAULT (60): first non-None level needs min_bars+1 = 61 CLOSED bars of the
+  # TARGET interval's own cadence (features/range_levels.py) → ~61 h at 1h, ~15 h at 15m. MORE binding
+  # than StreamingADX(14)'s ~30 bars, which the Notion premise assumed. 4800 min seeds 80 closed 1h /
+  # 320 closed 15m bars (~1.3x headroom). Pinned by tests/unit/test_hl_htf_feature_warmup.py.
+
+## agents/hl_risk_agent.py change  [C2/2026-07-31]
+HLRiskAgent._bar_interval(setup_id) — unregistered/legacy fallback (StrategyNotRegisteredError/AttributeError
+  → "1m") now emits logger.warning naming the setup_id instead of failing silently. Fallback LOGIC unchanged;
+  no change to _max_signal_age_ms, _STALE_INTERVAL_MULTIPLIER=1.5, or any gate width — a make-the-silent-
+  path-loud fix (same class as the 06-30 warmup incident / 07-12 P0). Shared by the staleness ceiling,
+  _stop_config_for_signal and the no-trade-zone interval scope, so all three inherited it.
+  Pinned by tests/unit/test_hl_htf_staleness_gate.py::test_unregistered_setup_id_fallback_is_loud.
+
+## research/htf_feature_builder.py  [C2/2026-07-31]
+Research-only (§9). Bit-identical research↔live HTF parity, proven by tests/unit/test_hl_htf_feature_parity.py.
+HTF_PARITY_INTERVALS: frozenset[str] = {"15m", "1h"}
+  # 4h/1d parity is a follow-up; 5m deliberately excluded, matching features/online.py::_HTF_SNAPSHOT_INTERVALS
+HTF_PARITY_FEATURE_KEYS: tuple[str, ...]
+  # generic-key HTF set (atr, ema9/20/21, vwap, adx, bb_upper/mid/lower, volume, rel_volume, range_*, vp_*,
+  # mark_px) mirroring OnlineFeatureEngine._write_htf_snapshot's per-interval Redis snapshot
+  # (hl:features:{sym}:{tf}:latest). Micro/macro keys OUT of scope (live-only write-time overlay).
+build_htf(events, interval, *, range_window_bars=..., range_min_bars=..., volume_sma_window=20,
+          vp_bins=..., vp_value_area_pct=..., vp_hvn_z=..., vp_lvn_poc_fraction=...) → list[dict]
+  # one snapshot per CLOSED `interval` bar, in order. Aggregates 1m Candle events via
+  # market_data.candles.CandleAggregator (the live wall-clock bucketing) and advances the SAME per-interval
+  # TA family OnlineFeatureEngine._advance_htf_ta runs, via the shared pure features.ta / features.range_levels
+  # / features.volume_profile primitives. Raises ValueError for an interval outside HTF_PARITY_INTERVALS.
+
+## research/feature_builder.py addition  [C2/2026-07-31]
+ResearchFeatureBuilder.build_htf(events, interval) → list[dict]
+  # thin delegate to research.htf_feature_builder.build_htf, threading the instance's TA config
+  # (range_window_bars, range_min_bars, volume_sma_window, vp_*) so the HTF indicator family is
+  # constructed identically to the 1m path. HTF_PARITY_FEATURE_KEYS / HTF_PARITY_INTERVALS re-exported here.
+
+CORRECTION to `## market_data/candles.py [HL-PR-06/2026-03-09]` above: CandleAggregator already derives
+5m/15m/1h/4h/1d, not just 5m/15m as that entry states. KNOWN_BAR_INTERVALS = {1m,5m,15m,1h,4h,1d} and
+bar_interval_seconds() are the single sources of truth — unchanged by C2.

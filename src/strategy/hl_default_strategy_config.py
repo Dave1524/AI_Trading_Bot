@@ -22,12 +22,22 @@ DEFAULT_HL_STRATEGY_CONFIG: dict[str, Any] = {
     # M1: enabled strategies list — registry-driven; append a setup_id here to add
     # a strategy without any kernel change. Matches the registered @register setup_ids.
     "strategies_enabled": [
-        # hl_trend_continuation PAUSED 2026-06-20 (net-negative bleeder).
+        # ── ARCHIVED — 1m book RETIRED 2026-07-31 (C1, Net-Edge Reset) ────────────
+        # hl_trend_continuation (PAUSED 2026-06-20, net-negative bleeder) and
+        # hl_mean_reversion (SUSPENDED 2026-07-14 — B3, the active bleeder: live PF
+        # 0.59, net −$1,419, $1,269 fees on −$151 gross; no 1d path, own
+        # vol_cap_bps=100 vetoes all daily bars) are RETIRED, not merely paused: a
+        # 1-minute clock's honest ~12 bps round-trip cost is ~0.6R of the risk unit
+        # — arithmetic, not tuning, per the C1 root-cause map. This is now
+        # structural, pinned by tests/unit/test_hl_fee_floor_guard.py (parametrized
+        # over the whole roster, derived from this dict + allocator_regime_rules at
+        # collection time — a re-entry attempt now also has to clear
+        # fee_floor_stop_mult in hl_default_risk_config.py, not just this list).
+        # Code retained (trend.py / mean_reversion.py) — RESEARCH-001's meta-label
+        # SKIP re-entry and the historical harness replay still reference it.
+        # ──────────────────────────────────────────────────────────────────────────
         # hl_abrupte_ontsnapping PRUNED 2026-06-23 (Phase P — net-neg at every interval).
         # hl_onderbreking PRUNED 2026-06-23 (Phase P — NO-GO A2: fails OOS + bear at 1d).
-        # hl_mean_reversion SUSPENDED 2026-07-14 (B3 — the active bleeder: live PF 0.59,
-        #   net −$1,419, $1,269 fees on −$151 gross; no 1d path (own vol_cap_bps=100 vetoes
-        #   all daily bars). Code retained (mean_reversion.py) for a meta-label SKIP re-entry.
         # hl_breakout REMOVED 2026-07-14 (B8a — dead config: allocator-inactive everywhere
         #   since WI-5 2026-06-29, so it only spent TA compute on always-vetoed signals).
         # Re-add a setup_id here + in allocator_regime_rules to restore it.

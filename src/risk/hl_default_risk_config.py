@@ -40,6 +40,17 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     # the worst-case fee drag is <= 0.33R, lifting 1m entries off the ~12 bps fee-bleed that
     # made structural-level entries net-negative. 0.0 disables (pre-fix bare-ATR floor).
     "min_stop_cost_mult": 3.0,
+    # Fee-floor ROSTER ADMISSION guard (Net-Edge Reset C1, 2026-07-31). A separate,
+    # stricter knob from min_stop_cost_mult above: min_stop_cost_mult gates the entry
+    # stop itself (3.0x); fee_floor_stop_mult gates whether a strategy may be ON THE
+    # ROSTER at all (strategies_enabled / allocator_regime_rules), read only by the
+    # offline guard src/strategy/fee_floor.py + tests/unit/test_hl_fee_floor_guard.py —
+    # never by live trade generation. Arithmetic: floor >= 5.0 x 12 bps (
+    # edge_vs_cost_round_trip_bps) = 60 bps -> fee-in-R = round_trip_bps / floor <= 0.20.
+    # This is the number that retired the 1m book: at 5.0x, 1m's 36 bps floor (3.0x)
+    # fails and no interval below 1h can pass without C2/C4 widening its
+    # stop_params_by_interval floor first (by design — see the C1 brief).
+    "fee_floor_stop_mult": 5.0,
     # SPEC-009 S6 perps guards (Story 05)
     "liq_buffer_mult": 2.5,            # stop must be <= 1/2.5 of the liquidation distance
     "funding_r_threshold": 0.20,       # ADVISORY: flag when funding > 20% of initial R
