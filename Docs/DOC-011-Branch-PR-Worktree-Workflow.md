@@ -50,6 +50,39 @@ harmless and carry over untouched), and refuses to branch off an unrelated featu
    verifies health. Deploy is decoupled from `/finish` precisely so live trading code is
    never pushed straight from a feature branch.
 
+## Branch protection (what makes step 4 safe)
+
+Steps 1–5 only work as written if a green PR *means* something. Until 2026-08-01 `master` was
+unprotected — `gh api repos/:owner/:repo/branches/master/protection` returned **404** — so CI was
+advisory and a red build did not block a merge.
+
+Apply protection **after** the four CI jobs have run at least once on `master`. A required check
+that has never run there blocks every subsequent PR.
+
+```bash
+gh api -X PUT repos/:owner/:repo/branches/master/protection --input - <<'JSON'
+{
+  "required_status_checks": {
+    "strict": true,
+    "contexts": ["Lint (ruff)", "Tests (unit + integration)", "E2E", "Typecheck (tsc)"]
+  },
+  "enforce_admins": false,
+  "required_pull_request_reviews": null,
+  "restrictions": null,
+  "allow_force_pushes": false,
+  "allow_deletions": false
+}
+JSON
+```
+
+- `contexts` must match the **job `name:` strings** in `.github/workflows/ci.yml` exactly.
+  Rename a job and you silently drop its gate.
+- `enforce_admins: false` — Dave is the sole maintainer and needs an escape hatch.
+- `required_pull_request_reviews: null` — a solo repo cannot satisfy a review requirement; the
+  PR diff is the review surface.
+
+Verify with `gh api repos/:owner/:repo/branches/master/protection` returning 200, not 404.
+
 ## Worktree gotchas (handled by `new_worktree.sh`, listed here so the why is durable)
 
 All four stem from gitignored paths not materializing in a fresh worktree:
@@ -59,8 +92,11 @@ All four stem from gitignored paths not materializing in a fresh worktree:
 2. **`.venv`** (gitignored) — a fresh worktree has none, so `Makefile`'s
    `PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)` silently falls
    back to Homebrew `python3` → `No module named pytest`. The script symlinks it.
-3. **`.claude/briefs/`** (gitignored) — the brief you made the worktree for isn't checked
-   out. The script copies `current.md` + `<slug>.md` in.
+3. **`.claude/briefs/`** — **no longer gitignored since 2026-08-01.** A brief *is* the
+   requirement, so it must be reviewable in the PR and readable by an agent in a fresh clone
+   or worktree; untracked it was neither. Committed briefs now check out normally. The script
+   still copies `current.md` + `<slug>.md` in, which covers the brief you just wrote and have
+   not yet committed — a copy of an already-tracked file is harmless.
 4. **`data/hl_trading.db`** (gitignored) — the worktree gets an **empty** DB, so
    DB-content-dependent tests pass falsely in-worktree. After merge, re-run
    `make test-unit` on master to trust them. (`make test-hl` is also only a `test_hl_*`

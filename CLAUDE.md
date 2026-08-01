@@ -143,13 +143,24 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 - **Always `make test` / `make test-hl` / `make test-unit`** — never raw `pytest` (Makefile sets PYTHONPATH=src).
   - `make test-unit` — fastest, active development
   - `make test-hl` — the whole unit suite minus `hl_net` (network) tests. It was an `-k "test_hl"` subset until 2026-07-20, when that filter was found to deselect 1695 of 4280 tests — the entire backtest harness, exit engine, HTF work and strategies. Snag #62.
-  - `make test-slow` — Polymarket e2e (500-trade sims, docker, heartbeats); run before merge
-  - `make test-all` — full suite (CI)
+  - `make test-e2e` — the whole `tests/e2e/` tree (~6s serial; docker + canary tests self-skip without infra). **A CI gate since 2026-08-01.** Until then e2e was collected by *no* target — not `test`, not `test-hl`, not `test-slow` (the scenario files carry no `slow` marker) — and had sat red with 6 failures. Snag #70.
+  - `make test-slow` — the `slow`-marked subset of e2e only (500-trade sims, docker, heartbeats). Superseded by `test-e2e` for gating.
+  - `make test-all` — full suite. **Not what CI runs** — see below.
   - `make lint` — fast syntax/import check (~1s; Python-only, no `node_modules` needed)
   - `make typecheck` — frontend TS type-check (`tsc -b`; Snag #39). Catches `.test.ts` type errors that vitest/esbuild skip, **before** Docker's dashboard-build. Run it for frontend-touching work; needs `node_modules`.
 - Backend tests live in `tests/unit/` parallel tree (deviation from plugin's co-located default — intentional, do not migrate).
 - Frontend tests are co-located (plugin default) — run via `npm run test:ui` from repo root; type-check with `make typecheck`.
 - Fixtures: `fakeredis` for Redis, `tmp_path` for SQLite, stubbed HTTP/WS clients for venues.
+- **`tests/conftest.py` is the single owner of tree-wide autouse fixtures** (`_bypass_jwt`, the WS guards). It used to be copied per test tree; when the dashboard routes gained `Depends(jwt_required)`, `tests/unit/` and `tests/integration/` got the copy and `tests/e2e/` did not — five tests asserted `401 == 200` for weeks. Add tree-wide fixtures to the root, never to a sibling copy.
+
+**What CI actually runs** (`.github/workflows/ci.yml`) — four jobs, all four required on `master`:
+
+| Job | Command |
+| --- | --- |
+| `Lint (ruff)` | `make lint` |
+| `Tests (unit + integration)` | `make test` |
+| `E2E` | `make test-e2e` |
+| `Typecheck (tsc)` | `npm ci && make typecheck` |
 
 ## Verification (gate contract)
 
@@ -159,8 +170,9 @@ repo's own `.claude/commands/` already enforce it. Targets are listed under `## 
 
 - verify:      `make test-hl`     # default gate for HL work (active track); Polymarket briefs use `make test`
 - extra-gates: `make lint`        # fast syntax/import check (~1s). Frontend-touching briefs ALSO run `make typecheck` (tsc -b; Snag #39) — `/finish` auto-runs it when the diff includes *.ts(x)/package.json/tsconfig*.
+- extra-gates: `make test-e2e`    # ~6s. A CI job, so a red e2e blocks the merge — catch it locally instead of on the PR.
 - harness:     `python scripts/run_backtest.py --strategy <id> --source yahoo|archive`  # STRATEGY/EDGE briefs only — prove net-of-fee edge on the backtest harness, not just live paper (Roadmap cadence). Self-inserts src/ on path; no make wrapper. Code-only briefs skip this.
-- pre-merge:   `make test-slow`   # Polymarket e2e — before merge, not every loop
+- pre-merge:   none               # CI is the pre-merge gate — all four jobs must be green on the PR. Was `make test-slow` while e2e ran in no gate at all. Branch protection makes this binding rather than advisory; apply it per `Docs/DOC-011` and confirm with `gh api repos/:owner/:repo/branches/master/protection` returning 200.
 - smoke:       none               # live health is manual (`/e2e`, `/monitor`)
 - retries:     0                  # trading capital — stop on first red, never auto-retry
 - escalate:    stop and report    # failing command + diagnostic tail to Dave; never commit on red
