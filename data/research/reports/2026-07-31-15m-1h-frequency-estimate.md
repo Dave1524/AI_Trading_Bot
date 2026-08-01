@@ -3,8 +3,11 @@
 **Story:** C3 (Net-Edge Reset, Phase C) — supports Docs/Strategy_Specs/STRAT-006/007/008.
 **Tool:** `scripts/estimate_setup_frequency.py` (real HL bars via `src/backtest/hl_source.py`;
 NOT `yahoo_source`, NOT synthetic). Test: `tests/unit/test_estimate_setup_frequency.py`.
-**Verdict:** combined estimated frequency **17.14 trades/day** — clears the ≥5/day AC by a wide
-margin, but read the Limitations section below before treating that number as load-bearing.
+**Verdict:** the raw combined gate-pass rate is **17.14/day**, but that figure (a) assumes
+STRAT-007 runs on BOTH clocks, which costs two roster slots rather than one, and (b) is an upper
+bound that omits the live `l2_imbalance` confirmation. Under a realistic ~30% confirmation rate
+**no deployment clears ≥5 trades/day with room to spare, and two of the three fail outright** —
+see "Deployment scenarios" below before treating any headline number as load-bearing.
 
 ## Method
 
@@ -88,7 +91,24 @@ trades_per_day(combined)=3.045
 | STRAT-008 Trend Pullback  | 1h  | BTC+ETH | 206.92 | 9,932 | 630 | 3.045 |
 | **Book combined (STRAT-007 + STRAT-008)** | | | | | | **17.138** |
 
-**≥5 trades/day book-wide AC: MET** (17.14 ≥ 5), with the caveats below.
+## Deployment scenarios — the number is not one number
+
+The rows above are **not additive into a single book figure** until STRAT-007's clock is chosen.
+`StrategyMeta.bar_interval` holds ONE interval, so running STRAT-007 at 15m *and* 1h means two
+registered setup_ids and two roster slots (STRAT-006's concurrency note: roster 5 against
+`allocator_max_concurrent_strategies = 4`). Applying the ~30% `l2_imbalance` confirmation haircut
+from Limitations to each option:
+
+| Deployment | Roster size | Raw/day | At ~30% confirm | ≥5/day AC |
+|---|---:|---:|---:|---|
+| STRAT-007 **both** clocks + STRAT-008 | 5 | 17.138 | **5.14** | scrapes the floor |
+| STRAT-007 **15m only** + STRAT-008 | 4 | 15.099 | **4.53** | **FAILS** |
+| STRAT-007 **1h only** + STRAT-008 | 4 | 5.084 | **1.53** | **FAILS badly** |
+
+**≥5 trades/day book-wide AC: MET on the raw upper bound only.** On the realistic haircut it is
+met — barely — by exactly one deployment, and that deployment is the one that overruns the
+concurrency knob. This is the decision the C3 sign-off has to make; it is not a detail C4 can
+absorb.
 
 ## Limitations (read before trusting this number)
 
@@ -116,6 +136,15 @@ trades_per_day(combined)=3.045
   on this data — its correctness is proven by
   `tests/unit/test_estimate_setup_frequency.py::test_redelivery_does_not_inflate_frequency_estimate`
   and friends, with a synthetic 60x-redelivered bar, not by this run.
+- **Reproducible in METHOD, not in exact figures — the 15m window rolls.** Re-running the first
+  command on 2026-08-01 (one day later, identical arguments) returned `days_covered=49.70`,
+  `bars=4771`, `trades_per_day=12.214` versus this report's `50.69 / 4866 / 12.054`. Nothing
+  changed in the code — HL's `candleSnapshot` 15m retention had simply rolled ~95 bars off the
+  front of the requested window, so `--start 2026-06-09` no longer reaches 2026-06-09. (BTC's
+  gate-pass count was identical at 334 across both runs, which is what confirms the delta is data
+  retention and not logic drift.) Treat the committed numbers as a dated snapshot: the script
+  re-derives the METHOD, but an exact figure match is only expected on the 1h window, whose
+  ~207-day history is not near the retention edge.
 - **15m window is short (~51 days, one regime).** The 1h window (~207 days) is the venue's full
   reachable history: `regime_adx_key`, `stop_params_by_interval`, `allocator_max_concurrent_strategies`
   are today's live values (2026-07-31) — a config change at any of those knobs invalidates this

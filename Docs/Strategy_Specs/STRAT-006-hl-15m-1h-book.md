@@ -57,10 +57,22 @@ Today's live table (`risk/hl_default_risk_config.py`):
 | 1h  | 0.0050 | 50 bps | **NO** |
 
 **Both are below the 60 bps floor this book requires and both must be raised to `min_atr_pct >=
-0.0060` (60 bps) before either candidate can go live.** This spec states the requirement; it does
-NOT change the config — that is explicitly C4's job (Out of scope section, and the brief's
-"Files to modify" carve-out). Shipping this book with the config unchanged would silently let the
-risk agent's ATR floor undercut the fee-floor guard on the tightest bars.
+0.0065` (65 bps — see the margin note below) before either candidate can go live.** This spec
+states the requirement; it does NOT change the config — that is explicitly C4's job (Out of scope
+section, and the brief's "Files to modify" carve-out). Shipping this book with the config
+unchanged would silently let the risk agent's ATR floor undercut the fee-floor guard on the
+tightest bars.
+
+**Why 0.0065 and not 0.0060 (the bare minimum).** Two different numbers live here and must not be
+conflated: **60 bps is what the C1 guard REQUIRES**, and **65 bps is the config floor this spec
+asks C4 to SET** in order to clear that requirement with margin. The guard compares with a strict
+`<` (`strategy/fee_floor.py`), so a floor of exactly 0.0060 clears `fee_floor_stop_mult (5.0) x
+edge_vs_cost_round_trip_bps (12.0) = 60 bps` by **exactly 0.0 bps**. Any upward revision of the
+honest round-trip cost — 12.0 → 12.5 bps, well inside the range a venue fee or spread change
+could produce — lifts the requirement to 62.5 bps and turns `make test-hl` RED for every 15m/1h
+setup at once, with no warning beforehand. 0.0065 keeps `fee_in_R = 12/65 = 0.185` inside the
+≤ 0.20 ceiling while absorbing a cost revision up to 13.0 bps. Sizing a config knob to land
+exactly on a test threshold is a latent red build, not a tight design.
 
 ## How the candidates divide the regime space
 
@@ -103,11 +115,26 @@ for a VOLATILE carve-out.
   logic that treating them as fully correlated seems too conservative) but does not treat the
   question as closed.
 
-**Concurrency ceiling.** `allocator_max_concurrent_strategies = 4`; the live roster is 2
-(`hl_range_reversion`, `hl_ewmac`). Adding both new candidates brings the roster to exactly 4 —
-**fills the knob exactly, with no headroom for anything else.** This spec does NOT change the
-knob (out of scope); it is noted here so C4 and Dave both see the interaction before it becomes a
-surprise the next time a fifth setup is proposed.
+**Concurrency ceiling — and the roster-count correction.** `allocator_max_concurrent_strategies
+= 4`; the live roster is 2 (`hl_range_reversion`, `hl_ewmac`).
+
+An earlier draft of this spec said "adding both new candidates brings the roster to exactly 4."
+**That is wrong whenever STRAT-007 runs on both of its clocks.** `StrategyMeta.bar_interval` is a
+single value validated against `KNOWN_BAR_INTERVALS` (`strategy/meta.py`) — one registered setup
+declares exactly ONE interval. STRAT-007 at 15m *and* 1h is therefore **two** registered
+setup_ids, not one, so the full book is:
+
+| Deployment | New setup_ids | Total roster |
+|---|---:|---:|
+| STRAT-007 at one clock + STRAT-008 | 2 | 4 |
+| STRAT-007 at both clocks + STRAT-008 | 3 | **5** |
+
+Five is not a hard breach: the knob gates **concurrently-open distinct setups**, not roster size
+(`hl_risk_agent._check_heat` → "a NEW distinct setup is rejected once the book already holds
+`allocator_max_concurrent_strategies` distinct setups"). The practical effect is that under load
+the fifth setup to signal is simply rejected — silently, from the strategy author's point of
+view. This spec does NOT change the knob (out of scope); it is flagged so the interval decision
+below is made with the concurrency cost visible.
 
 ## Combined frequency — estimated from real HL bar history
 
@@ -116,21 +143,33 @@ Full method, exact commands, and raw output:
 Reproduce via `scripts/estimate_setup_frequency.py` (real HL bars via `src/backtest/hl_source.py`
 — not `yahoo_source`, not synthetic).
 
-| Candidate | Interval(s) | Symbols | Trades/day |
+| Candidate | Interval(s) | Symbols | Gate passes/day (upper bound) |
 |---|---|---|---:|
 | STRAT-007 Range Reversion | 15m | BTC+ETH | 12.054 |
 | STRAT-007 Range Reversion | 1h  | BTC+ETH | 2.039 |
-| **STRAT-007 combined** | | | **14.093** |
 | STRAT-008 Trend Pullback | 1h | BTC+ETH | 3.045 |
-| **Book combined** | | | **17.138** |
 
-**AC (≥5 trades/day book-wide): MET (17.14).** Read the frequency report's Limitations section
-before treating this as load-bearing — the gate proxies used to produce it omit the live
-`l2_imbalance` confirmation and the live `adx_15m` regime feed (both unavailable from OHLC-only
-history), so every number is an UPPER BOUND. The report's own sensitivity check shows the
-book-combined estimate would sit closer to ~5.1 trades/day if that confirmation passes only ~30%
-of the time downstream — comfortably above the floor today, but not by as much as the headline
-number suggests. **Frequency is not edge** — a candidate that only clears 5/day by loosening its
+**These are gate-pass upper bounds, not trade counts, and they are NOT additive across a
+deployment you have not chosen yet.** The book total depends entirely on the STRAT-007 interval
+decision above. Applying the report's own ~30% `l2_imbalance` confirmation haircut to each
+option:
+
+| Deployment | Roster | Raw/day | At ~30% confirm | ≥5/day AC |
+|---|---:|---:|---:|---|
+| STRAT-007 **both** clocks + STRAT-008 | 5 | 17.14 | **5.14** | scrapes the floor |
+| STRAT-007 **15m only** + STRAT-008 | 4 | 15.10 | **4.53** | **FAILS** |
+| STRAT-007 **1h only** + STRAT-008 | 4 | 5.08 | **1.53** | **FAILS badly** |
+
+**So the ≥5/day AC is met only on the raw upper bound, and only the both-clocks deployment
+survives a realistic confirmation haircut — at 5.14/day, i.e. at the floor, not above it.** The
+earlier "MET (17.14), comfortably above the floor" reading was too generous: it summed a
+deployment (STRAT-007 on two clocks) that the concurrency note above had simultaneously assumed
+away. This is the single most important thing to settle at sign-off — it decides whether the
+middle book clears its own reason for existing.
+
+The gate proxies omit the live `l2_imbalance` confirmation and the live `adx_15m` regime feed
+(neither is available from OHLC-only history), so every raw number is an UPPER BOUND, never a
+lower one. **Frequency is not edge** — a candidate that only clears 5/day by loosening its
 gate has bought frequency with selectivity, which is how the 1m book died. Neither candidate here
 was loosened to hit the floor; both restate the SAME numeric gate thresholds the live 1d
 `hl_range_reversion` and the standing regime classifier already use.

@@ -79,7 +79,10 @@ Agrees with C1's guard: `fee_floor_stop_mult (5.0) × edge_vs_cost_round_trip_bp
 
 | Interval | Today's floor | Required floor | Raised? |
 |---|---:|---:|:---:|
-| 1h | 50 bps (`min_atr_pct=0.0050`) | 60 bps (`min_atr_pct>=0.0060`) | **NOT YET — C4's job** |
+| 1h | 50 bps (`min_atr_pct=0.0050`) | **65 bps** (`min_atr_pct>=0.0065`) | **NOT YET — C4's job** |
+
+**Why 0.0065 and not 0.0060 (the bare minimum).** The C1 guard compares with a strict `<` (`strategy/fee_floor.py`), so a floor of exactly 0.0060 clears `fee_floor_stop_mult (5.0) x edge_vs_cost_round_trip_bps (12.0) = 60 bps` by **exactly 0.0 bps**. Any upward revision of the honest round-trip cost — 12.0 -> 12.5 bps, well inside the range a venue fee or spread change could produce — lifts the requirement to 62.5 bps and turns `make test-hl` RED for every 15m/1h setup at once, with no warning beforehand. 0.0065 (65 bps) keeps `fee_in_R = 12/65 = 0.185` inside the <= 0.20 ceiling while absorbing a cost revision up to 13.0 bps. Sizing a config knob to land exactly on a test threshold is a latent red build, not a tight design.
+
 
 This candidate's only interval is below the floor today. This spec states the requirement; it
 does not change the config (out of scope). (This candidate is 1h-only — see "Why 1h, not 15m"
