@@ -217,11 +217,15 @@ Two ways this repo has been burned:
 Codex via `AGENTS.md`). The git mechanics live in `scripts/` — never re-implement them
 inline. Each brief declares an `**Isolation:**` tier and `/implement` obeys it:
 
-- **`inline`** — quick fix / docs / config: `scripts/start_brief.sh <slug> --inline` (stays on master).
 - **`branch`** *(default)* — `scripts/start_brief.sh <slug>` → feature branch in the main tree → PR.
 - **`worktree`** — concurrent agent on this path / master must stay runnable:
   `scripts/new_worktree.sh <slug>` (handles the four gotchas: `.worktrees/` location,
   `.venv` symlink, brief copy, empty-`hl_trading.db` caveat).
+
+**`master` is protected — never `git push origin master`.** PR required, four green CI checks
+(`Lint (ruff)`, `Tests (unit + integration)`, `E2E`, `Typecheck (tsc)`), `enforce_admins` on, so a
+direct push is rejected for everyone including the owner. The third `inline` tier (commit direct to
+master) was **retired 2026-08-01** — `--inline` exits 5. A one-line fix is a one-line PR.
 
 Flow: `/plan-feature` → `/implement` (branches) → `/finish` (pushes branch + opens PR,
 **stops**) → review + merge PR → `/deploy` (post-merge VPS deploy). `/finish` never

@@ -46,11 +46,9 @@ agent — never re-implement them inline. See `Docs/DOC-011-Branch-PR-Worktree-W
   Remember (printed by the script): the worktree's `data/hl_trading.db` is **empty**, so
   DB-content tests pass falsely there — `/finish` re-validates on master after merge.
 
-- **`inline`** — quick fix; stay put:
-  ```bash
-  scripts/start_brief.sh <slug> --inline
-  ```
-  It warns if you are on master (commits land directly, no PR isolation).
+There is no `inline` tier. It was retired 2026-08-01 — `master` is protected (PR required,
+four green CI checks, enforced on admins), so committing direct is rejected for everyone.
+A brief still stamped `**Isolation:** inline` gets the `branch` tier; `--inline` exits 5.
 
 After this step you are on the right branch/tree. `/finish` will push it and open the PR.
 
@@ -248,7 +246,7 @@ SOLID audit:
   ✓ Interface boundary holds — second implementation needs only factory change
   ✓ Polymarket / Hyperliquid concerns stay separated
 
-On branch: <slug>  (worktree: .worktrees/<slug> if isolation=worktree; master if inline)
+On branch: <slug>  (worktree: .worktrees/<slug> if isolation=worktree)
 
 → Review changes, then run /finish — it pushes this branch and opens a PR.
    (or /finish .claude/briefs/<slug>.md if you used a named brief)

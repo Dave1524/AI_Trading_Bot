@@ -85,7 +85,6 @@ mechanics live in `scripts/` and are shared with Codex / any other agent — see
 
 | Tier | Pick it when | `/implement` does |
 |---|---|---|
-| `inline` | docs-only / config-only / single-file / no `src/` change (a quick fix) | stays on master, commits direct |
 | `branch` *(default)* | any normal brief-backed change, single session | `scripts/start_brief.sh <slug>` → feature branch → PR |
 | `worktree` | a concurrent agent/session shares this path, parallel agents, or master must stay runnable | `scripts/new_worktree.sh <slug>` → `.worktrees/<slug>` |
 
@@ -225,7 +224,7 @@ in the brief.
 # Brief: [Feature name]
 **Spec:** [SPEC-XXX, RESEARCH-NNN, PR id, or "N/A"]  **Track:** [HL | Polymarket]  **Date:** [YYYY-MM-DD]
 **Notion:** [task/feature page URL from step 4.5, or "N/A"]
-**Isolation:** [inline | branch | worktree — from step 4.7; default branch]  **Slug:** [filename without .md = branch name]
+**Isolation:** [branch | worktree — from step 4.7; default branch]  **Slug:** [filename without .md = branch name]
 
 ## Acceptance criteria
 [Verbatim or bullet list — testable, specific. No paraphrasing.]
@@ -312,7 +311,7 @@ Brief written to:
   .claude/briefs/current.md (for default /implement)
 
 Track: [Polymarket | HL]
-Isolation: [inline | branch | worktree]  (branch → /implement opens a feature branch + PR)
+Isolation: [branch | worktree]  (branch → /implement opens a feature branch + PR)
 Notion: [task URL or "N/A — no task linked"]
 
 Files to touch: [count]

@@ -169,7 +169,6 @@ mechanics (`Docs/DOC-011-Branch-PR-Worktree-Workflow.md`). Read the brief's
 ```bash
 scripts/start_brief.sh <slug>            # branch tier (default): feature branch in main tree
 # scripts/new_worktree.sh <slug>         # worktree tier: isolate in .worktrees/<slug>, cd there
-# scripts/start_brief.sh <slug> --inline # inline tier: stay on master (quick fix)
 ```
 
 If `start_brief.sh` exits non-zero (dirty tracked tree / unrelated branch / collision),

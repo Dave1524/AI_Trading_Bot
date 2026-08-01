@@ -5,20 +5,36 @@ The isolation policy for any brief-backed change, and the single source of truth
 to. The **mechanics live in `scripts/`**, not in any one agent's prompt files, so every
 agent runs the same code and the convention cannot drift.
 
-## The three tiers
+## The two tiers
 
 A change picks exactly one isolation tier. `/plan-feature` stamps it into the brief as
-`**Isolation:** inline | branch | worktree`; `/implement` obeys it.
+`**Isolation:** branch | worktree`; `/implement` obeys it.
 
 | Tier | When | Mechanism |
 |---|---|---|
-| **inline** | No brief — quick fix, docs/config, single file, no `src/` change | Stay on master, commit direct. This is the `/fix` path, not `/implement`. |
-| **branch** *(default)* | Any brief-backed change, single session — the 90% case | `scripts/start_brief.sh <slug>` → feature branch in the main tree → PR |
+| **branch** *(default)* | Any change — the 90% case, and now the floor | `scripts/start_brief.sh <slug>` → feature branch in the main tree → PR |
 | **worktree** | Genuine isolation: a concurrent agent/session on this same path, parallel agents, or master must stay runnable while you work | `scripts/new_worktree.sh <slug>` → `.worktrees/<slug>` with the four gotchas pre-handled |
 
 Default = **branch**. A feature branch gives the PR, the tracking, and the safety at zero
 extra cost. A worktree is the heavier tool; it earns its cost only when something else
 needs the main tree to stay on master.
+
+### The retired inline tier (2026-08-01)
+
+There used to be a third tier — `inline`: stay on master and commit direct, for a quick
+docs/config fix. **It is gone**, and `scripts/start_brief.sh <slug> --inline` now exits 5
+with the reason rather than silently succeeding.
+
+Branch protection on `master` (Snag #71) requires a PR and four green checks, and
+`enforce_admins` is on, so a direct push is rejected for **everyone including the repo
+owner**. The inline tier was a documented path that could no longer work. Keeping it would
+have meant a warning at `start_brief` time and an opaque remote rejection minutes later at
+the push.
+
+Nothing of value is lost: a one-line fix is now a one-line PR. That is a few extra seconds,
+and in exchange every change to master — including the ones that "obviously don't need it" —
+carries a diff, a CI run and a record. Those exact changes are the ones the 2026-08-01 audit
+found accumulating unreviewed.
 
 ## Mechanics (call these, don't re-implement)
 
@@ -26,9 +42,6 @@ needs the main tree to stay on master.
 # branch tier (default)
 scripts/start_brief.sh <slug>            # collision-safe; idempotent; refuses dirty tracked tree
 make start-brief slug=<slug>             # same, via make
-
-# inline tier (quick fix)
-scripts/start_brief.sh <slug> --inline   # stay put; warns if on master
 
 # worktree tier (isolation)
 scripts/new_worktree.sh <slug>           # .worktrees/<slug> + .venv symlink + brief copy + caveat
@@ -56,8 +69,23 @@ Steps 1–5 only work as written if a green PR *means* something. Until 2026-08-
 unprotected — `gh api repos/:owner/:repo/branches/master/protection` returned **404** — so CI was
 advisory and a red build did not block a merge.
 
-Apply protection **after** the four CI jobs have run at least once on `master`. A required check
-that has never run there blocks every subsequent PR.
+**Applied 2026-08-01.** Current state, verified via the API:
+
+```
+required checks: Lint (ruff) · Tests (unit + integration) · E2E · Typecheck (tsc)
+strict: true            # branch must be up to date before merging
+pr_required: true       # required approvals 0 — a solo repo cannot satisfy a review requirement
+enforce_admins: true    # binds the owner too; this is what makes a red check actually block
+force_push / deletions / linear / lock: false
+```
+
+`enforce_admins: true` is the deliberate part. Left off, the rule binds everyone *except* the
+person doing the merging — which is the wrong side of the trade when that person is also the
+only reviewer. **If CI itself breaks**, untick "Do not allow bypassing" in the branch-protection
+UI, merge the fix, re-tick: a deliberate, visible act rather than a standing exemption.
+
+To reapply from scratch (e.g. on a fork), run the command below **after** the four CI jobs have
+run at least once — a required check that has never reported blocks every subsequent PR.
 
 ```bash
 gh api -X PUT repos/:owner/:repo/branches/master/protection --input - <<'JSON'
@@ -66,8 +94,12 @@ gh api -X PUT repos/:owner/:repo/branches/master/protection --input - <<'JSON'
     "strict": true,
     "contexts": ["Lint (ruff)", "Tests (unit + integration)", "E2E", "Typecheck (tsc)"]
   },
-  "enforce_admins": false,
-  "required_pull_request_reviews": null,
+  "enforce_admins": true,
+  "required_pull_request_reviews": {
+    "required_approving_review_count": 0,
+    "dismiss_stale_reviews": false,
+    "require_code_owner_reviews": false
+  },
   "restrictions": null,
   "allow_force_pushes": false,
   "allow_deletions": false
@@ -76,12 +108,21 @@ JSON
 ```
 
 - `contexts` must match the **job `name:` strings** in `.github/workflows/ci.yml` exactly.
-  Rename a job and you silently drop its gate.
-- `enforce_admins: false` — Dave is the sole maintainer and needs an escape hatch.
-- `required_pull_request_reviews: null` — a solo repo cannot satisfy a review requirement; the
-  PR diff is the review surface.
+  Rename a job and you silently drop its gate — the rename is not an error, the check just
+  stops being required.
+- `enforce_admins: true` — see above. This is the setting that decides whether the gate is
+  real or decorative.
+- `required_approving_review_count: 0` — a solo repo cannot satisfy a review requirement, but
+  the enclosing object must still be present: it is what forces changes through a PR at all.
+  Setting the whole object to `null` leaves direct pushes to master allowed.
 
-Verify with `gh api repos/:owner/:repo/branches/master/protection` returning 200, not 404.
+Verify what actually applied, not what the settings page said:
+
+```bash
+gh api repos/:owner/:repo/branches/master/protection --jq \
+  '{checks: .required_status_checks.contexts, strict: .required_status_checks.strict,
+    pr_required: (.required_pull_request_reviews != null), admins: .enforce_admins.enabled}'
+```
 
 ## Worktree gotchas (handled by `new_worktree.sh`, listed here so the why is durable)
 

@@ -7,20 +7,26 @@
 #
 # Usage:
 #   scripts/start_brief.sh <slug>            # branch tier (default): create/switch to <slug>
-#   scripts/start_brief.sh <slug> --inline   # inline tier: stay on current branch (quick fix)
+#
+# The inline tier was RETIRED 2026-08-01. It stayed on master and committed direct, which
+# `master` branch protection now rejects for everyone, owner included (4 required checks +
+# PR required + enforce_admins). `--inline` is kept as a hard error rather than an unknown
+# flag so an agent or script still passing it gets told why, instead of failing later at
+# the push with a bare remote rejection.
 #
 # Idempotent: re-running on the same branch is a no-op. Refuses to branch from a dirty
 # TRACKED tree or while sitting on an unrelated feature branch (multi-session collision
 # guard — see Docs/DOC-011-Branch-PR-Worktree-Workflow.md).
 #
 # Exit codes: 0 ok · 2 usage · 3 unrelated-branch collision · 4 dirty tracked tree
+#             5 retired inline tier
 set -euo pipefail
 
 slug="${1:-}"
 mode="${2:-branch}"
 
 if [[ -z "$slug" ]]; then
-  echo "usage: start_brief.sh <slug> [--inline]" >&2
+  echo "usage: start_brief.sh <slug>" >&2
   exit 2
 fi
 
@@ -31,11 +37,12 @@ cd "$(git rev-parse --show-toplevel)"
 current="$(git branch --show-current)"
 
 if [[ "$mode" == "--inline" || "$mode" == "inline" ]]; then
-  echo "start_brief: inline mode — staying on '$current'."
-  if [[ "$current" == "master" || "$current" == "main" ]]; then
-    echo "start_brief: WARNING — commits will land directly on '$current' (no PR isolation)." >&2
-  fi
-  exit 0
+  echo "start_brief: REFUSING — the inline tier was retired 2026-08-01." >&2
+  echo "  It committed straight to master, which branch protection now rejects for" >&2
+  echo "  everyone (4 required checks + PR required + enforce_admins). A one-line fix" >&2
+  echo "  is a one-line PR." >&2
+  echo "  Use: scripts/start_brief.sh $slug     # branch tier" >&2
+  exit 5
 fi
 
 # --- branch tier ---
