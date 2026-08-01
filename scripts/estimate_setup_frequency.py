@@ -45,14 +45,20 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from backtest.hl_source import HLCandleSource  # noqa: E402
-
-_MS_PER_DAY = 86_400_000.0
+from backtest.bar_indicators import Bar, ema, true_range, wilder_adx  # noqa: E402
+from backtest.setup_frequency import (  # noqa: E402
+    GateEvaluation,
+    count_distinct_bars,
+    count_gate_passes,
+    days_covered,
+    dedupe_bar_evaluations,
+    trades_per_day,
+)
 
 _INTERVAL_SECONDS: dict[str, int] = {
     "15m": 900,
@@ -61,77 +67,8 @@ _INTERVAL_SECONDS: dict[str, int] = {
 
 
 # =============================================================================
-# Pure counting primitives (unit tested — tests/unit/test_estimate_setup_frequency.py)
-# =============================================================================
-
-
-@dataclass(frozen=True)
-class GateEvaluation:
-    """One gate verdict for one symbol at one bar close."""
-
-    symbol: str
-    bar_close_ts_ms: int
-    passed: bool
-
-
-def dedupe_bar_evaluations(evaluations: Iterable[GateEvaluation]) -> list[GateEvaluation]:
-    """Collapse to ONE verdict per (symbol, bar_close_ts_ms) — last write wins.
-
-    Snag #47: an evaluation source can re-deliver the same closed bar (retried
-    page fetches, a live tick flood, a WS snapshot re-send). Every counting
-    function below routes through this first, so a re-delivered bar can never
-    count twice.
-    """
-    seen: dict[tuple[str, int], bool] = {}
-    for ev in evaluations:
-        seen[(ev.symbol, ev.bar_close_ts_ms)] = ev.passed
-    return [
-        GateEvaluation(symbol=sym, bar_close_ts_ms=ts, passed=passed)
-        for (sym, ts), passed in seen.items()
-    ]
-
-
-def count_gate_passes(evaluations: Iterable[GateEvaluation]) -> int:
-    """Distinct-bar-close gate-pass count (dedupe applied first)."""
-    return sum(1 for ev in dedupe_bar_evaluations(evaluations) if ev.passed)
-
-
-def count_distinct_bars(evaluations: Iterable[GateEvaluation]) -> int:
-    """Distinct bar-close count (dedupe applied first) — the evaluation denominator."""
-    return len(dedupe_bar_evaluations(evaluations))
-
-
-def days_covered(start_ts_ms: int, end_ts_ms: int) -> float:
-    """Calendar days spanned by [start_ts_ms, end_ts_ms]. 0.0 if end <= start."""
-    if end_ts_ms <= start_ts_ms:
-        return 0.0
-    return (end_ts_ms - start_ts_ms) / _MS_PER_DAY
-
-
-def trades_per_day(gate_passes: int, days: float) -> float:
-    """gate_passes / days. 0.0 (never raises) when days <= 0."""
-    if days <= 0:
-        return 0.0
-    return gate_passes / days
-
-
-# =============================================================================
 # Real-bar loading (via backtest.hl_source.HLCandleSource — real HL bars only)
 # =============================================================================
-
-
-@dataclass(frozen=True)
-class Bar:
-    """One real, timestamped HL bar (open_ts_ms is the bar's REAL open time —
-    NOT HLCandleSource's synthetic 1-minute-spaced exchange_ts, which exists
-    only to satisfy the live CandleAggregator's clock and would misrepresent
-    both elapsed days and bar-close identity here)."""
-
-    open_ts_ms: int
-    open: float
-    high: float
-    low: float
-    close: float
 
 
 def load_real_bars(symbol: str, interval: str, start: str, end: str) -> list[Bar]:
@@ -164,91 +101,6 @@ def load_real_bars(symbol: str, interval: str, start: str, end: str) -> list[Bar
 
 
 # =============================================================================
-# Indicator primitives (simple, self-contained — approximation only, see module docstring)
-# =============================================================================
-
-
-def _true_range(prev_close: float, high: float, low: float) -> float:
-    return max(high - low, abs(high - prev_close), abs(low - prev_close))
-
-
-def _ema(values: Sequence[float], period: int) -> list[float | None]:
-    n = len(values)
-    result: list[float | None] = [None] * n
-    if n < period:
-        return result
-    k = 2.0 / (period + 1)
-    seed = sum(values[:period]) / period
-    result[period - 1] = seed
-    for i in range(period, n):
-        prev = result[i - 1]
-        assert prev is not None
-        result[i] = values[i] * k + prev * (1 - k)
-    return result
-
-
-def _wilder_adx(bars: Sequence[Bar], period: int = 14) -> list[float | None]:
-    """Wilder's ADX. Approximation for frequency estimation only (see module docstring)."""
-    n = len(bars)
-    adx: list[float | None] = [None] * n
-    if n <= period * 2:
-        return adx
-
-    plus_dm = [0.0] * n
-    minus_dm = [0.0] * n
-    tr = [0.0] * n
-    for i in range(1, n):
-        up_move = bars[i].high - bars[i - 1].high
-        down_move = bars[i - 1].low - bars[i].low
-        plus_dm[i] = up_move if (up_move > down_move and up_move > 0) else 0.0
-        minus_dm[i] = down_move if (down_move > up_move and down_move > 0) else 0.0
-        tr[i] = _true_range(bars[i - 1].close, bars[i].high, bars[i].low)
-
-    atr: list[float | None] = [None] * n
-    sm_plus: list[float | None] = [None] * n
-    sm_minus: list[float | None] = [None] * n
-    atr[period] = sum(tr[1 : period + 1])
-    sm_plus[period] = sum(plus_dm[1 : period + 1])
-    sm_minus[period] = sum(minus_dm[1 : period + 1])
-    for i in range(period + 1, n):
-        prev_atr = atr[i - 1]
-        prev_plus = sm_plus[i - 1]
-        prev_minus = sm_minus[i - 1]
-        assert prev_atr is not None and prev_plus is not None and prev_minus is not None
-        atr[i] = prev_atr - (prev_atr / period) + tr[i]
-        sm_plus[i] = prev_plus - (prev_plus / period) + plus_dm[i]
-        sm_minus[i] = prev_minus - (prev_minus / period) + minus_dm[i]
-
-    dx: list[float | None] = [None] * n
-    for i in range(period, n):
-        a = atr[i]
-        if a is None or a == 0:
-            continue
-        sp = sm_plus[i]
-        sm = sm_minus[i]
-        assert sp is not None and sm is not None
-        pdi = 100.0 * (sp / a)
-        mdi = 100.0 * (sm / a)
-        denom = pdi + mdi
-        dx[i] = 100.0 * abs(pdi - mdi) / denom if denom > 0 else 0.0
-
-    first_adx_idx = period * 2
-    if first_adx_idx >= n:
-        return adx
-    window = dx[period:first_adx_idx]
-    if any(v is None for v in window):
-        return adx
-    adx[first_adx_idx - 1] = sum(v for v in window if v is not None) / len(window)
-    for i in range(first_adx_idx, n):
-        prev_adx = adx[i - 1]
-        cur_dx = dx[i]
-        if prev_adx is None or cur_dx is None:
-            continue
-        adx[i] = (prev_adx * (period - 1) + cur_dx) / period
-    return adx
-
-
-# =============================================================================
 # Candidate gate proxies (upper-bound approximations — see module docstring)
 # =============================================================================
 
@@ -268,7 +120,7 @@ def _candidate_range_reversion(
     an upper bound on the real gate-pass rate, per the module docstring.
     """
     n = len(bars)
-    adx = _wilder_adx(bars, adx_period)
+    adx = wilder_adx(bars, adx_period)
     highs = [b.high for b in bars]
     lows = [b.low for b in bars]
     closes = [b.close for b in bars]
@@ -308,9 +160,9 @@ def _candidate_trend_pullback(
     """
     n = len(bars)
     closes = [b.close for b in bars]
-    adx = _wilder_adx(bars, adx_period)
-    ema_f = _ema(closes, ema_fast)
-    ema_s = _ema(closes, ema_slow)
+    adx = wilder_adx(bars, adx_period)
+    ema_f = ema(closes, ema_fast)
+    ema_s = ema(closes, ema_slow)
     warm = max(adx_period * 2, ema_slow, pullback_lookback + 1)
     passed = [False] * n
     for i in range(n):

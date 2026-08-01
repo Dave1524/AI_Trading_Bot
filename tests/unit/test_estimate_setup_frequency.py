@@ -1,4 +1,7 @@
-"""Unit tests for scripts/estimate_setup_frequency.py — the C3 frequency estimator.
+"""Unit tests for the C3 frequency estimator's counting core.
+
+The arithmetic lives in ``backtest.setup_frequency`` (imported directly, no
+sys.path hack); ``scripts/estimate_setup_frequency.py`` is the CLI over it.
 
 Design story (C3): this test makes the *counting logic* trustworthy, not the
 design. It exercises three pure functions with a synthetic bar series — no
@@ -15,13 +18,7 @@ bar was delivered.
 
 from __future__ import annotations
 
-import os
-import sys
-
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, _REPO_ROOT)
-
-from scripts.estimate_setup_frequency import (  # noqa: E402
+from backtest.setup_frequency import (
     GateEvaluation,
     count_distinct_bars,
     count_gate_passes,
