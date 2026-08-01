@@ -302,10 +302,13 @@ EOF
 Capture the printed PR URL for the completion checklist. If a PR already exists for this
 branch, `gh pr create` errors — that's fine; `gh pr view --json url -q .url` gets the URL.
 
-**If on `master`/`main`** (the `inline` tier — quick fix): there is no PR. Push directly:
+**If on `master`/`main`:** stop. There is no direct-push path any more — `master` is protected
+(PR required, four green CI checks, `enforce_admins` on), so `git push origin master` is rejected
+for everyone including the owner. The `inline` tier was retired 2026-08-01. Move the commits onto
+a branch and open a PR:
 
 ```bash
-git push origin HEAD
+git switch -c <slug>
 ```
 
 ## 5.5. Close out Notion tracking (if the brief links a Notion task)
@@ -385,7 +388,7 @@ master (the worktree tested against an empty `data/hl_trading.db`).
 ✓ DOC-010 updated (or skipped if no snags resolved/surfaced)
 ✓ Brief archived → .claude/briefs/<track>/archive/YYYY-MM-DD-<name>.md
 ✓ Committed and pushed → [branch name]
-✓ PR opened → [PR url]  (or "pushed to master — inline tier, no PR" / "deploy via /deploy once merged")
+✓ PR opened → [PR url]  ("deploy via /deploy once merged")
 ✓ Notion task closed → [page title] Done ([N] sub-items closed) (or skipped — no Notion task linked / update failed: <reason>)
 ✓ Deploy → NOT done by /finish — merge the PR, then run /deploy (or skipped — not deployable: <reason>)
 

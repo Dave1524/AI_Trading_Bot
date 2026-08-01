@@ -143,13 +143,16 @@ from adapters.interfaces import MarketListSource, SignalSource, RiskSource
 mechanics live in `scripts/` so Codex, Claude, and any other agent run the same code —
 do **not** re-implement branch/worktree logic inline.
 
-Three isolation tiers; a brief picks one (`**Isolation:**` field):
+Two isolation tiers; a brief picks one (`**Isolation:**` field):
 
 | Tier | When | Command |
 |---|---|---|
-| `inline` | quick fix, docs/config, single file | `scripts/start_brief.sh <slug> --inline` |
-| `branch` *(default)* | any brief-backed change | `scripts/start_brief.sh <slug>` → feature branch → PR |
+| `branch` *(default)* | any change — the floor, no exceptions | `scripts/start_brief.sh <slug>` → feature branch → PR |
 | `worktree` | a concurrent agent shares this path / master must stay runnable | `scripts/new_worktree.sh <slug>` |
+
+**Never `git push origin master`.** `master` is protected (PR required, four green CI checks,
+enforced on admins too) — a direct push is rejected for everyone including the repo owner. The
+`inline` tier that used to commit direct was retired 2026-08-01; `--inline` now exits 5.
 
 `start_brief.sh` is collision-safe and idempotent; it refuses a dirty tracked tree or an
 unrelated branch — **stop and surface** a non-zero exit, never force past it.
