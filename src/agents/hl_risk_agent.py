@@ -71,6 +71,16 @@ _APPROVAL_DEDUPE_TTL_SEC = 300
 # stale replay from an interval ago.
 _STALE_INTERVAL_MULTIPLIER = 1.5
 
+# Cost-floor knobs the stop engine reads but ``hyperliquid.exits.stop_engine`` (YAML)
+# does not declare — their one canonical home is the risk dict. Injected into the
+# live stop config below so ``min_stop_distance`` resolves the SAME floor live and in
+# research. Both have fail-open engine defaults (min_stop_cost_mult -> 0.0 = the
+# pre-fix bare-ATR floor), so omitting them silently DISABLED the cost floor on the
+# live path while the backtest applied it — a train-serve skew, not a config choice
+# (Net-Edge Reset C-review, 2026-08-01; the fix DOC-004 [2026-06-14] described never
+# actually reached the live stop path).
+_COST_FLOOR_KEYS = ("min_stop_cost_mult", "edge_vs_cost_round_trip_bps")
+
 # Phase 0 risk-based sizing (HL structural-R program) — HL-isolated sizing policy.
 # These mirror config/defaults.yaml hyperliquid.exits.sizing and are the failure-safe
 # fallback when that block omits a key (e.g. a GlobalConfig() built without YAML).
@@ -785,14 +795,21 @@ class HLRiskAgent(BaseAgent):
         return apply_targets_hint(plan, signal.targets, signal.price, signal.side.value)
 
     def _stop_config_for_signal(self, signal: "UnifiedSignal") -> dict:
-        """Build the stop-engine config dict, merging bar_interval from the strategy meta.
+        """Build the stop-engine config dict from the YAML block + the risk dict's floors.
 
-        For live 1m strategies (all current setups), setup_id.bar_interval == "1m" →
-        no overlay → stop_config byte-identical to pre-A1.  For future HTF strategies
-        (A3 deployment), the interval-specific stop floor is injected here so that
-        min_atr_pct scales with the bar's noise band rather than the 1m 10-bps floor.
+        ``hyperliquid.exits.stop_engine`` (YAML) owns the ATR/structure knobs; the risk
+        dict owns the cost floor (``_COST_FLOOR_KEYS``) and the interval overlay
+        (``stop_params_by_interval``). Both are injected here because the stop engine
+        reads them off ONE flat config dict — omitting them left the live path on the
+        engine's fail-open defaults (cost floor disabled) while research applied 3.0x.
+
+        ``setdefault`` throughout: an operator's explicit YAML value still wins, matching
+        ``build_hl_runtime_defaults``' "YAML overrides last" merge order.
         """
         stop_config = dict(self.config.hyperliquid.stop_engine_config())
+        for key in _COST_FLOOR_KEYS:
+            if key in self._risk_config:
+                stop_config.setdefault(key, self._risk_config[key])
         bar_interval = self._bar_interval(signal.setup_id)
         if bar_interval != "1m":
             stop_config["bar_interval"] = bar_interval
