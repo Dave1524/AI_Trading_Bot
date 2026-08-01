@@ -27,23 +27,6 @@ def _pin_code_revision(monkeypatch):
     monkeypatch.setenv("HL_CODE_REVISION", PINNED_CODE_REVISION)
 
 
-@pytest.fixture(autouse=True)
-def _bypass_jwt(request):
-    """Override jwt_required on main.app so route tests don't need auth tokens.
-
-    Skipped for tests in test_dashboard_auth.py, which test the real JWT flow
-    using their own FastAPI app instance.
-    """
-    if "test_dashboard_auth" in request.fspath.basename:
-        yield
-        return
-
-    try:
-        from dashboard_api.auth import jwt_required
-        from dashboard_api.main import app
-
-        app.dependency_overrides[jwt_required] = lambda: {"sub": "test"}
-        yield
-        app.dependency_overrides.pop(jwt_required, None)
-    except Exception:
-        yield
+# ``_bypass_jwt`` lives in the root ``tests/conftest.py`` — one owner for all three
+# test trees. It was duplicated here and in tests/integration/ until 2026-08-01,
+# and tests/e2e/ never got the copy at all.

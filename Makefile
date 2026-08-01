@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-integration test-slow test-all test-scenarios test-phase5-uat test-hl test-hl-net coverage lint lint-fix clean run-local start tui logs migrate preflight start-brief new-worktree
+.PHONY: test test-unit test-integration test-e2e test-slow test-all test-scenarios test-phase5-uat test-hl test-hl-net coverage lint lint-fix typecheck clean run-local start tui logs migrate preflight start-brief new-worktree
 
 # Prefer venv python when present (pyproject.toml sets pythonpath)
 PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
@@ -15,7 +15,16 @@ test-unit:
 test-integration:
 	TZ=UTC $(PYTHON) -m pytest tests/integration/ -n auto -q
 
-# Slow e2e tests (large simulations, sleep loops, docker) — run before PR/merge
+# E2E suite — a CI gate since 2026-08-01. Runs serial in ~6s; the docker and
+# canary tests skip themselves when the infrastructure is absent, so no marker
+# filter is needed. Until this target existed, tests/e2e/ was collected by NO
+# gate (not `test`, not `test-hl`, not `test-slow` — the scenario files carry no
+# `slow` marker), and sat red with 6 failures for weeks. Audit 2026-08-01.
+test-e2e:
+	TZ=UTC $(PYTHON) -m pytest tests/e2e/ -q
+
+# The `slow`-marked subset of e2e only. `test-e2e` supersedes this for gating;
+# kept for the targeted "just the long simulations" run.
 test-slow:
 	$(PYTHON) -m pytest tests/e2e/ -v -m "slow"
 

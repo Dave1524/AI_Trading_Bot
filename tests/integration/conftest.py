@@ -1,17 +1,7 @@
-"""Shared integration-test fixtures."""
+"""Shared integration-test fixtures.
 
-import pytest
-
-
-@pytest.fixture(autouse=True)
-def _bypass_jwt():
-    """Override jwt_required on main.app so integration tests don't need auth tokens."""
-    try:
-        from dashboard_api.auth import jwt_required
-        from dashboard_api.main import app
-
-        app.dependency_overrides[jwt_required] = lambda: {"sub": "test"}
-        yield
-        app.dependency_overrides.pop(jwt_required, None)
-    except Exception:
-        yield
+``_bypass_jwt`` used to live here as a verbatim copy of the one in
+``tests/unit/conftest.py``. Both now defer to the single owner in the root
+``tests/conftest.py``, which also covers ``tests/e2e/`` — the tree that never
+received a copy and went red unnoticed (audit 2026-08-01).
+"""

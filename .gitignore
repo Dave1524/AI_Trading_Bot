@@ -65,8 +65,9 @@ dist_backup/
 .hl/
 dump.rdb
 
-# Claude briefs (session tooling)
-.claude/briefs/
+# .claude/briefs/ is deliberately TRACKED. A brief is the requirement, so it has
+# to be reviewable in the PR and readable by an agent in a fresh clone or
+# worktree. Untracked, it was neither. Audit 2026-08-01.
 
 # UI-audit scratch (screenshots, playwright-mcp cache, snapshots)
 /*.png

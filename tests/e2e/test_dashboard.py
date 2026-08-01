@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dashboard_api.main import app
+from redis_layer.keys import system_health
 from tests.conftest import redis_client, redis_ops, default_config
 
 
@@ -27,15 +28,29 @@ def client_with_redis(redis_client, redis_ops, default_config):
         yield TestClient(app)
 
 
-def test_health_returns_agents(client_with_redis):
-    """GET /api/health returns redis ok and agent status."""
+def test_health_returns_agents(client_with_redis, redis_ops):
+    """GET /api/health returns redis ok and whichever agents are actually beating.
+
+    The endpoint enumerates the ``system:health:*`` keys that exist rather than
+    reporting a hardcoded roster — that change is what made it track-agnostic
+    (an HL-only run used to show every HL agent as "disconnected"). So the test
+    seeds the heartbeats it expects to see, and checks that an agent which is
+    NOT beating is absent: asserting only on seeded names would pass against a
+    hardcoded roster too.
+    """
+    redis_ops.string_set(system_health("data_pipeline"), "1700000000.0")
+    redis_ops.string_set(system_health("executor"), "1700000001.0")
+
     r = client_with_redis.get("/api/health")
     assert r.status_code == 200
     data = r.json()
     assert data["redis"] == "ok"
-    assert "agents" in data
-    assert "data_pipeline" in data["agents"]
-    assert "executor" in data["agents"]
+    assert data["agents"]["data_pipeline"] == {
+        "connected": True,
+        "last_seen": "1700000000.0",
+    }
+    assert data["agents"]["executor"]["connected"] is True
+    assert "narrative" not in data["agents"]
 
 
 def test_metrics_returns_shape(client_with_redis):
