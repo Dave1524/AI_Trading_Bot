@@ -11,7 +11,7 @@ import time
 import pytest
 
 from allocator.config import AllocationConfig
-from allocator.deterministic import compute_allocation
+from allocator.deterministic import _ALL_KNOWN_SETUPS, compute_allocation
 
 
 # ---------------------------------------------------------------------------
@@ -20,7 +20,7 @@ from allocator.deterministic import compute_allocation
 
 def _base_config(
     *,
-    min_weight_floor: float = 0.25,
+    min_weight_share: float = 0.25,
     max_concurrent: int = 4,
     min_sample: int = 10,
     tilt_band: tuple[float, float] = (0.5, 1.5),
@@ -29,7 +29,7 @@ def _base_config(
     return {
         "allocator_enabled": True,
         "allocator_interval_sec": 300.0,
-        "allocator_min_weight_floor": min_weight_floor,
+        "allocator_min_weight_share_of_equal": min_weight_share,
         "allocator_max_concurrent_strategies": max_concurrent,
         "allocator_family_overrides": {},
         "allocator_regime_rules": {
@@ -209,7 +209,7 @@ class TestExpectancyTilt:
         }
         result = compute_allocation({"BTC": "TRENDING"}, metrics, cfg, ts_ms=1000)
         # After normalization, tc should dominate but bo should still be present
-        # because min_weight_floor=0.25 (not dropped at this step)
+        # because the starvation floor is a share of an equal split (not dropped here)
         w_tc = result.weights.get("hl_trend_continuation", 1.0)
         # tc's raw multiplier was clamped at 1.5, bo at 0.5 → normalized = 1.5/(1.5+0.5) = 0.75
         # Just check that the relative ordering holds
@@ -229,36 +229,69 @@ class TestExpectancyTilt:
 # ---------------------------------------------------------------------------
 
 class TestNormalizeAndFloors:
-    def test_min_weight_floor_deactivates_sub_floor_strategy(self):
-        # Give breakout a very low expectancy so after normalization it drops below floor
-        cfg = _base_config(min_weight_floor=0.4)
-        metrics = {
-            "hl_trend_continuation": {"avg_realized_R": 2.0, "count": 50},
-            "hl_breakout": {"avg_realized_R": -2.0, "count": 50},
-        }
-        result = compute_allocation({"BTC": "TRENDING"}, metrics, cfg, ts_ms=1000)
-        # breakout should be deactivated when its weight < floor
-        w_bo = result.weights.get("hl_breakout", 0.0)
-        is_active_bo = result.active.get("hl_breakout", False)
-        # Either deactivated OR its weight is above the floor
-        if is_active_bo:
-            assert w_bo >= cfg["allocator_min_weight_floor"]
+    def test_below_average_setup_is_down_weighted_not_benched(self):
+        """A mild down-tilt must SHRINK a setup's weight, not remove it from the book.
 
-    def test_floor_deactivated_strategy_excluded_from_weights(self):
-        cfg = _base_config(min_weight_floor=0.45)
-        # Large spread forces one below floor
+        Regression (2026-08-01): the guard used to compare an absolute normalized
+        weight against 0.25, which at the 4-wide ``unknown`` set was exactly an equal
+        share — so any setup tilted below average fell under it and was benched
+        outright. That defeats the allocator's whole purpose, which is to tilt
+        weights on net-of-fee expectancy (a net-negative setup should "tilt < 1.0
+        instead of being up-weighted", not disappear).
+        """
+        cfg = _base_config()  # `unknown` is 4-wide → equal share is exactly 0.25
+        metrics = {"hl_breakout": {"avg_realized_R": -0.1, "count": 50}}  # multiplier 0.9
+        result = compute_allocation({"BTC": "unknown"}, metrics, cfg, ts_ms=1000)
+
+        assert result.active.get("hl_breakout") is True, "below-average setup was benched"
+        w_bo = result.weights["hl_breakout"]
+        w_neutral = result.weights["hl_trend_continuation"]
+        assert 0.0 < w_bo < w_neutral, "expected a reduced weight, not removal"
+
+    def test_starved_setup_is_still_benched(self):
+        """The guard must still fire for a genuinely starved setup — it is not vestigial."""
+        cfg = _base_config(tilt_band=(0.05, 1.5))
         metrics = {
-            "hl_trend_continuation": {"avg_realized_R": 2.0, "count": 50},
-            "hl_breakout": {"avg_realized_R": -1.5, "count": 50},
+            "hl_breakout": {"avg_realized_R": -50.0, "count": 50},  # clamps to 0.05
+            "hl_trend_continuation": {"avg_realized_R": 50.0, "count": 50},  # clamps to 1.5
         }
-        result = compute_allocation({"BTC": "TRENDING"}, metrics, cfg, ts_ms=1000)
-        # Active weights must all be >= floor (for active setups)
-        for sid, active in result.active.items():
-            if active:
-                w = result.weights.get(sid, 0.0)
-                assert w >= cfg["allocator_min_weight_floor"], (
-                    f"{sid} is active with weight {w} < floor {cfg['allocator_min_weight_floor']}"
-                )
+        result = compute_allocation({"BTC": "unknown"}, metrics, cfg, ts_ms=1000)
+
+        assert result.active.get("hl_breakout") is False
+        assert result.weights.get("hl_breakout", 0.0) == 0.0
+
+    @pytest.mark.parametrize("n", [2, 3, 4, 5, 6, 7])
+    def test_equal_tilt_roster_survives_intact_at_every_size(self, n):
+        """An n-wide equal-tilt book stays n-wide, for every n the cap allows.
+
+        Pins the invariant the absolute floor broke. At 0.25 absolute, every
+        candidate in a 5-wide book normalized to 0.20, all of them failed the floor,
+        and the empty-survivors fallback kept exactly ONE — a silent collapse from 5
+        setups to 1. Parametrized across roster sizes so a future roster cannot
+        re-open it: Notion C4 takes this book to 5.
+        """
+        roster = _ALL_KNOWN_SETUPS[:n]
+        cfg = _base_config(max_concurrent=n)
+        cfg["allocator_regime_rules"] = {"TRENDING": roster, "unknown": roster, "VOLATILE": []}
+
+        result = compute_allocation({"BTC": "TRENDING"}, {}, cfg, ts_ms=1000)
+
+        active = {sid for sid, is_on in result.active.items() if is_on}
+        assert active == set(roster), f"n={n} book collapsed to {sorted(active)}"
+        assert sum(result.weights[sid] for sid in active) == pytest.approx(1.0)
+
+    def test_share_at_or_above_one_degrades_to_a_single_setup(self):
+        """A misconfigured knob >= 1.0 keeps one setup rather than emptying the book.
+
+        Covers the empty-survivors fallback, which is unreachable for any sane
+        (< 1.0) share because weights sum to 1.0 and at least one must be >= the
+        mean 1/n.
+        """
+        cfg = _base_config(min_weight_share=1.5)
+        result = compute_allocation({"BTC": "unknown"}, {}, cfg, ts_ms=1000)
+
+        active = {sid for sid, is_on in result.active.items() if is_on}
+        assert len(active) == 1
 
     def test_active_weights_sum_to_one(self):
         result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
@@ -356,7 +389,9 @@ class TestVReversalAllocation:
         # No metrics → 3 equal-weight active setups in TRENDING → 1/3 each.
         result = compute_allocation({"BTC": "TRENDING"}, {}, _base_config(), ts_ms=1000)
         w = result.weights.get("hl_v_reversal", 0.0)
-        floor = _base_config()["allocator_min_weight_floor"]
+        # Effective floor is a share of an equal split, not an absolute weight:
+        # 3 candidates → equal share 1/3 → floor 0.25 × 1/3.
+        floor = _base_config()["allocator_min_weight_share_of_equal"] / 3.0
         assert w == pytest.approx(1.0 / 3.0)
         assert floor <= w <= 1.0  # active ⇒ at/above floor, never over 1.0
 

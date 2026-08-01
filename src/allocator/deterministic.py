@@ -68,7 +68,7 @@ def compute_allocation(
     AllocationConfig with source="deterministic".
     """
     regime_rules: dict[str, list[str]] = config.get("allocator_regime_rules", {})
-    min_weight_floor: float = float(config.get("allocator_min_weight_floor", 0.25))
+    min_weight_share: float = float(config.get("allocator_min_weight_share_of_equal", 0.25))
     max_concurrent: int = int(config.get("allocator_max_concurrent_strategies", 3))
     tilt_min: float = float(config.get("allocator_tilt_min_multiplier", _DEFAULT_TILT_MIN))
     tilt_max: float = float(config.get("allocator_tilt_max_multiplier", _DEFAULT_TILT_MAX))
@@ -96,7 +96,7 @@ def compute_allocation(
 
     # ── Step 3: normalize, floors, max_concurrent (portfolio-global) ─────────
     active_ids, final_weights = _normalize_and_filter(
-        raw_weights, min_weight_floor, max_concurrent
+        raw_weights, min_weight_share, max_concurrent
     )
 
     # Per-symbol active + weight maps: each configured symbol → its OWN regime's
@@ -111,7 +111,7 @@ def compute_allocation(
         label = (regime or "unknown").strip() or "unknown"
         sym_set: list[str] = regime_rules.get(label, regime_rules.get("unknown", _ALL_KNOWN_SETUPS[:]))
         sym_raw = {sid: _tilt_weight(sid, metrics, min_sample, tilt_min, tilt_max) for sid in sym_set}
-        sym_active_ids, sym_weights = _normalize_and_filter(sym_raw, min_weight_floor, max_concurrent)
+        sym_active_ids, sym_weights = _normalize_and_filter(sym_raw, min_weight_share, max_concurrent)
         # Every known setup is listed explicitly (False / 0.0 when inactive) so
         # callers never fall through to the fail-safe defaults for a known setup.
         all_for_symbol = set(_ALL_KNOWN_SETUPS) | set(sym_set)
@@ -225,10 +225,26 @@ def _tilt_weight(
 
 def _normalize_and_filter(
     raw_weights: dict[str, float],
-    min_weight_floor: float,
+    min_weight_share_of_equal: float,
     max_concurrent: int,
 ) -> tuple[set[str], dict[str, float]]:
-    """Normalize raw weights, drop sub-floor strategies, enforce top-N.
+    """Normalize raw weights, drop starved strategies, enforce top-N.
+
+    The starvation threshold is a FRACTION OF AN EQUAL SHARE, not an absolute
+    normalized weight: with ``n`` candidates an equal share is ``1/n``, so the
+    effective floor is ``min_weight_share_of_equal / n``. It therefore scales with
+    roster size — the knob answers "how far below its fair share may a setup fall
+    before we bench it rather than starve it", which is the question the guard was
+    always documented as asking.
+
+    An absolute floor could not answer that question at two roster sizes at once.
+    At 0.25 absolute it equalled a fair share exactly at n=4 (so any down-tilt
+    benched a setup) and exceeded it at n>=5 (so EVERY candidate failed, the
+    empty-survivors fallback kept one, and a 5-wide book silently collapsed to a
+    1-wide one). Expressed as a share, a sub-1.0 knob can never drop the whole
+    field: weights sum to 1.0, so at least one is always >= the mean 1/n, which is
+    above the floor. The fallback below is kept as belt-and-braces but is
+    unreachable for any ``min_weight_share_of_equal < 1.0``.
 
     Returns (active_ids, normalized_weight_dict).  active_ids is the set that
     survived both the floor filter and max_concurrent cap.
@@ -244,11 +260,14 @@ def _normalize_and_filter(
     else:
         normed = {sid: w / total for sid, w in raw_weights.items()}
 
-    # Drop strategies whose normalized weight is below the floor
-    survivors = {sid: w for sid, w in normed.items() if w >= min_weight_floor}
+    # Drop strategies starved to below their share of an equal split
+    equal_share = 1.0 / len(normed)
+    floor = min_weight_share_of_equal * equal_share
+    survivors = {sid: w for sid, w in normed.items() if w >= floor}
 
     if not survivors:
-        # All fell below floor — keep the top one to avoid empty active set
+        # Unreachable while min_weight_share_of_equal < 1.0 (see docstring); kept
+        # so a misconfigured >= 1.0 knob degrades to one setup instead of none.
         best = max(normed, key=lambda s: normed[s])
         survivors = {best: normed[best]}
 

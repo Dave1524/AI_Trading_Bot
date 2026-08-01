@@ -219,16 +219,32 @@ DEFAULT_HL_RISK_CONFIG: dict[str, Any] = {
     #     tilt loop. Active-set republish only fires when a symbol's regime LABEL
     #     changes (cheap: read + compute + one write).
     "allocator_regime_poll_sec": 60.0,
-    # allocator_min_weight_floor: minimum per-setup weight the allocator may
-    #     assign to an active setup. Guards capital fragmentation — no setup
-    #     should receive less than 25% of its normal allocation. Consumed by m3-1/m3-2.
-    "allocator_min_weight_floor": 0.25,
+    # allocator_min_weight_share_of_equal: how far below an EQUAL SHARE a setup's
+    #     normalized weight may fall before the allocator benches it instead of
+    #     starving it. A fraction, not an absolute weight: with n candidates the
+    #     effective floor is this × (1/n), so it scales with roster size. Default
+    #     0.25 = "a setup is dropped once it is down to a quarter of its fair share".
+    #     Consumed by m3-1/m3-2.
+    #
+    #     Renamed from allocator_min_weight_floor (2026-08-01), which held the same
+    #     0.25 but compared it against the absolute normalized weight. That could
+    #     only be correct at one roster size: it equalled a fair share exactly at
+    #     n=4 (any down-tilt benched a setup rather than reducing it, defeating the
+    #     expectancy tilt) and exceeded it at n>=5 (every candidate failed the floor
+    #     and the empty-survivors fallback silently collapsed the book to ONE setup).
+    #     The old name is deliberately not accepted as an alias — same value, different
+    #     meaning, so a silent carry-over would be worse than a KeyError.
+    "allocator_min_weight_share_of_equal": 0.25,
     # allocator_max_concurrent_strategies: maximum number of setups the allocator
-    #     may mark active simultaneously. Default 4 = all four current live setups
-    #     (trend_continuation, mean_reversion, breakout, v_reversal). Aligns with the
-    #     0.25 weight floor (4 × 0.25 = 1.0). At 3 the cold-start "unknown" set (4-wide)
-    #     would trim by weight and bench v_reversal on the lexicographic tie-break.
-    #     Consumed by m3-1 (active-set trim) + m3-2 (concurrency floor). Reduce to force selection.
+    #     may mark active simultaneously, applied as a top-N-by-weight trim AFTER
+    #     the starvation filter above. Consumed by m3-1 (active-set trim) + m3-2
+    #     (concurrency floor). Reduce to force selection.
+    #
+    #     Slack at today's roster: allocator_regime_rules is 1-wide for TRENDING and
+    #     RANGE and 2-wide for unknown, so the trim never binds. It becomes load-
+    #     bearing when the 15m/1h book lands (Notion C4), which also raises this to 5.
+    #     No longer coupled to the weight knob — that coupling (4 × 0.25 = 1.0) was
+    #     the arithmetic that broke at n=5.
     "allocator_max_concurrent_strategies": 4,
     # allocator_max_family_heat_R: maximum total open R allowed for a single
     #     strategy family (e.g. "momentum"). Default 2.0 R. Consumed by m3-2.
